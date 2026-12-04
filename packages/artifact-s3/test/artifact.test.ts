@@ -1,3 +1,4 @@
+import { gzipSync, gunzipSync } from "node:zlib";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
@@ -77,7 +78,12 @@ test("workspace backup files are extracted from gzip archives in memory", async 
   await writeFile(join(directory, "output", "result.csv"), "id,total\n1,42\n");
   const stream = createTar({ cwd: directory, gzip: true }, ["output"]);
   const chunks: Buffer[] = [];
-  for await (const chunk of stream) chunks.push(Buffer.from(chunk));
+  const reader = stream.getReader();
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(Buffer.from(value));
+  }
   const archive = Buffer.concat(chunks);
   const file = {
     name: "result.csv",
@@ -111,6 +117,37 @@ test("workspace backup files are extracted from gzip archives in memory", async 
     }),
     /missing from its archive/u,
   );
+  const duplicateArchive = new Uint8Array(
+    await new Response(
+      createTar({ cwd: directory, gzip: true }, [file.path, file.path]),
+    ).arrayBuffer(),
+  );
+  await assert.rejects(
+    streamWorkspaceBackupFile(duplicateArchive, file),
+    /duplicate file path/u,
+  );
+  await writeFile(join(directory, "output", "second.txt"), "second");
+  const completeArchive = Buffer.from(
+    await new Response(
+      createTar({ cwd: directory, gzip: true }, [
+        file.path,
+        "output/second.txt",
+      ]),
+    ).arrayBuffer(),
+  );
+  const damagedTar = gunzipSync(completeArchive);
+  const secondHeader = damagedTar.indexOf(Buffer.from("output/second.txt"));
+  assert.ok(secondHeader >= 512);
+  damagedTar[secondHeader + 148] = 0;
+  for (const [label, damaged] of [
+    ["corrupt header", gzipSync(damagedTar)],
+    ["truncated gzip", completeArchive.subarray(0, completeArchive.length - 8)],
+  ] as const) {
+    await assert.rejects(extractWorkspaceBackupFile(damaged, file), label);
+    await assert.rejects(streamWorkspaceBackupFile(damaged, file), label);
+  }
+  const cancelled = await streamWorkspaceBackupFile(archive, file);
+  await cancelled.cancel();
 });
 
 test("in-memory artifacts are tenant isolated and defensively copied", async () => {

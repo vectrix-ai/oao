@@ -16,6 +16,6 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "sharp": "0.35.5"
+    "sharp": "0.35.6"
   }
 }
