@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import { Readable, Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { createGunzip } from "node:zlib";
 import type * as S3Sdk from "@aws-sdk/client-s3";
 import type { S3Client } from "@aws-sdk/client-s3";
 import type { PgPool, TenantContext } from "@oao/db-postgres";
@@ -15,7 +18,7 @@ import type {
 } from "@oao/domain";
 import type { RunId, SessionId, ThreadId } from "@oao/domain";
 import type { ProviderCredentialCipher } from "@oao/provider-credentials";
-import { list as listTar } from "tar";
+import { entries as tarEntries } from "tar";
 
 export interface ArtifactLocation {
   readonly tenant: TenantIdentity;
@@ -386,67 +389,44 @@ async function scanWorkspaceBackupFile(
   if (!validWorkspaceBackupFile(file))
     throw new Error("Workspace backup file request is invalid");
   let matched = false;
-  let completed = false;
-  let extractionError: Error | undefined;
-  const parser = listTar({
-    gzip: true,
-    noResume: true,
-    strict: true,
-    onReadEntry(entry) {
-      const path = entry.path.startsWith("./")
-        ? entry.path.slice(2)
-        : entry.path;
-      if (path !== file.path) {
-        entry.resume();
-        return;
+  for await (const entry of tarEntries(archive, { strict: true })) {
+    const path = entry.path.startsWith("./") ? entry.path.slice(2) : entry.path;
+    if (path !== file.path) continue;
+    if (matched)
+      throw new Error("Workspace backup contains a duplicate file path");
+    matched = true;
+    if (entry.type !== "File" || entry.size !== file.sizeBytes)
+      throw new Error("Workspace backup file does not match its manifest");
+    let size = 0;
+    const reader = entry.body.getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > file.sizeBytes)
+          throw new Error("Workspace backup file exceeds its manifest size");
+        onChunk?.(Buffer.from(value));
       }
-      if (matched) {
-        extractionError = new Error(
-          "Workspace backup contains a duplicate file path",
-        );
-        entry.resume();
-        return;
-      }
-      matched = true;
-      if (entry.type !== "File" || entry.size !== file.sizeBytes) {
-        extractionError = new Error(
-          "Workspace backup file does not match its manifest",
-        );
-        entry.resume();
-        return;
-      }
-      let size = 0;
-      entry.on("data", (chunk: Buffer) => {
-        size += chunk.byteLength;
-        if (size > file.sizeBytes) {
-          extractionError = new Error(
-            "Workspace backup file exceeds its manifest size",
-          );
-          return;
-        }
-        onChunk?.(chunk);
-      });
-      entry.on("end", () => {
-        if (extractionError) return;
-        if (size !== file.sizeBytes) {
-          extractionError = new Error(
-            "Workspace backup file does not match its manifest",
-          );
-          return;
-        }
-        completed = true;
-      });
-      entry.resume();
-    },
-  });
-  await new Promise<void>((resolve, reject) => {
-    parser.once("error", reject);
-    parser.once("end", resolve);
-    parser.end(Buffer.from(archive));
-  });
-  if (extractionError) throw extractionError;
-  if (!matched || !completed)
+    } finally {
+      reader.releaseLock();
+    }
+    if (size !== file.sizeBytes)
+      throw new Error("Workspace backup file does not match its manifest");
+  }
+  if (!matched)
     throw new Error("Workspace backup file is missing from its archive");
+  // Tar iteration can stop at its end marker before the gzip trailer is read.
+  // Drain a separate bounded-memory inflater to verify the complete gzip too.
+  await pipeline(
+    Readable.from([archive]),
+    createGunzip(),
+    new Writable({
+      write(_chunk, _encoding, callback) {
+        callback();
+      },
+    }),
+  );
 }
 
 /**
@@ -478,64 +458,47 @@ export async function streamWorkspaceBackupFile(
   // instead make API memory usage proportional to a potentially multi-GiB
   // manifest entry, so the second decompression is the fail-closed tradeoff.
   await scanWorkspaceBackupFile(archive, file);
-  let currentEntry: { pause(): unknown; resume(): unknown } | undefined;
-  let parser: { abort(error: Error): unknown } | undefined;
-  let settled = false;
+  const entries = tarEntries(archive, { strict: true });
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  try {
+    while (true) {
+      const next = await entries.next();
+      if (next.done) break;
+      const entry = next.value;
+      const path = entry.path.startsWith("./")
+        ? entry.path.slice(2)
+        : entry.path;
+      if (path !== file.path) continue;
+      reader = entry.body.getReader();
+      break;
+    }
+  } catch (error) {
+    await entries.return?.(undefined);
+    throw error;
+  }
+  if (!reader)
+    throw new Error("Workspace backup file is missing from its archive");
+  const bodyReader = reader;
   return new ReadableStream<Uint8Array>({
-    start(controller) {
-      const tar = listTar({
-        gzip: true,
-        noResume: true,
-        strict: true,
-        onReadEntry(entry) {
-          const path = entry.path.startsWith("./")
-            ? entry.path.slice(2)
-            : entry.path;
-          if (path !== file.path) {
-            entry.resume();
-            return;
-          }
-          currentEntry = entry;
-          entry.on("data", (chunk: Buffer) => {
-            if (settled) return;
-            controller.enqueue(Uint8Array.from(chunk));
-            if ((controller.desiredSize ?? 1) <= 0) entry.pause();
-          });
-          entry.once("end", () => {
-            if (settled) return;
-            settled = true;
-            currentEntry = undefined;
-            controller.close();
-          });
-          entry.once("error", (error: Error) => {
-            if (settled) return;
-            settled = true;
-            controller.error(error);
-          });
-          entry.resume();
-        },
-      });
-      parser = tar;
-      tar.once("error", (error: Error) => {
-        if (settled) return;
-        settled = true;
+    async pull(controller) {
+      try {
+        const { done, value } = await bodyReader.read();
+        if (done) {
+          controller.close();
+          bodyReader.releaseLock();
+          await entries.return?.(undefined);
+        } else {
+          controller.enqueue(Uint8Array.from(value));
+        }
+      } catch (error) {
         controller.error(error);
-      });
-      tar.once("end", () => {
-        if (settled) return;
-        settled = true;
-        controller.error(
-          new Error("Workspace backup file is missing from its archive"),
-        );
-      });
-      queueMicrotask(() => tar.end(Buffer.from(archive)));
+        await entries.return?.(undefined);
+      }
     },
-    pull() {
-      currentEntry?.resume();
-    },
-    cancel() {
-      settled = true;
-      parser?.abort(new Error("Workspace backup file stream was cancelled"));
+    async cancel() {
+      await bodyReader.cancel();
+      bodyReader.releaseLock();
+      await entries.return?.(undefined);
     },
   });
 }

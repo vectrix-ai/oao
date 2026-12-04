@@ -684,15 +684,23 @@ unbound presets are history only.
 
 ## Bundled model catalog
 
-The runtime uses pi-ai 1.6.1. This patch improves retries for temporary provider
-failures and recognizes additional Google error finish reasons. Its catalog
-removes retired Groq models and corrects Mistral Medium 3.5 identifiers.
+The runtime uses pi-ai 1.8.0. Provider fixes preserve reasoning signatures,
+retry Google malformed responses and gateway stream failures, and narrow
+OpenRouter empty-stop retries to malformed responses. Upstream image APIs now
+distinguish `openrouter-chat-images` (Chat Completions) from `openrouter-images`
+(the images endpoint); OAO's chat routing is unchanged. The catalog adds decision
+and image models, which are not chat choices. Image usage and pricing now account
+for image output and reasoning tokens when reported by the provider.
 OpenRouter routing continues to use the Responses API. Its catalog adds GPT-6.2 Astra and GPT-6.2 Sol
 (272,000-token context window, 128,000-token output limit) to the OpenAI and
 Bedrock catalogs, and newer OpenRouter chat models. Several existing OpenRouter
 entries changed their catalog context window or output limit; a preset without
 its own limits follows the new catalog values, so set preset limits when a run
-depends on a specific size. OpenAI-compatible requests without tools omit the
+depends on a specific size. In 1.8.0, OpenRouter's `deepseek/deepseek-r1-0528`
+context grows from 128,000 to 163,840 tokens, while `z-ai/glm-4.7` shrinks from
+204,800 to 202,752. Output limits also change, including
+`meta-llama/llama-3.3-70b-instruct` from 115,200 to 32,768 tokens.
+OpenAI-compatible requests without tools omit the
 empty tools array even with tool history; older proxies that require it need
 `compat.requiresToolsWithToolHistory`. The catalog excludes realtime and
 image-only models from chat choices.

@@ -119,7 +119,9 @@ shared workspace available through an authorized delegated child session.
 
 The list is empty until the first successful backup. Download verifies the
 manifest binding, archive length, archive SHA-256, entry type, and file size
-before returning bytes as a non-cacheable attachment. A missing or corrupt
+before returning bytes as a non-cacheable attachment. Validation covers the
+complete tar listing and gzip trailer, including damaged entries after the
+requested file and truncated compressed data. A missing or corrupt
 object fails closed. OAO does not query or revive the Daytona sandbox for this
 read path.
 
