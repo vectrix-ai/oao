@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.0](https://github.com/vectrix-ai/oao/compare/v0.17.2...v0.18.0) (2026-12-07)
+
+
+### Features
+
+* **models:** add OpenRouter EU provider for Europe in-region inference ([#80](https://github.com/vectrix-ai/oao/issues/80)) ([5f4884b](https://github.com/vectrix-ai/oao/commit/5f4884baf562b66138802e9322f0e77f1a4cf1a3))
+
 ## [0.17.2](https://github.com/vectrix-ai/oao/compare/v0.17.1...v0.17.2) (2026-12-04)
 
 
