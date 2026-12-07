@@ -10,6 +10,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link } from "react-router";
+import { isOpenRouterProviderType } from "@oao/contracts";
 import { useApi } from "../api/context";
 import { listAllPages } from "../api/paginate";
 import type {
@@ -274,7 +275,7 @@ export function ModelsPage() {
           <EmptyState
             icon="⚿"
             title="No provider connections yet"
-            description="Add an OpenRouter, OpenAI, or Anthropic connection before creating a hosted model preset."
+            description="Add an OpenRouter, OpenRouter EU, OpenAI, Anthropic, xAI, or Amazon Bedrock connection before creating a hosted model preset."
             action={
               encryptionConfigured ? (
                 <Button
@@ -770,7 +771,7 @@ function CreateModelPresetDialog({
   };
 
   const routing: ModelRoutingPolicy = useMemo(() => {
-    if (provider?.providerType !== "openrouter") return {};
+    if (!isOpenRouterProviderType(provider?.providerType)) return {};
     const allowlist = providerList(providerAllowlist);
     const denylist = providerList(providerDenylist);
     const order = providerList(providerOrder);
@@ -1231,7 +1232,7 @@ function CreateModelPresetDialog({
           />
         </Field>
       </FieldRow>
-      {provider?.providerType === "openrouter" ? (
+      {isOpenRouterProviderType(provider?.providerType) ? (
         <details className="policy-details">
           <summary>
             Routing and data policy
@@ -1932,6 +1933,9 @@ function CreateProviderDialog({
           }
         >
           <option value="openrouter">OpenRouter</option>
+          <option value="openrouter-eu">
+            OpenRouter EU (Europe in-region routing)
+          </option>
           <option value="openai">OpenAI</option>
           <option value="anthropic">Anthropic</option>
           <option value="xai">xAI (Grok)</option>

@@ -28,6 +28,11 @@ export function listApprovedModelCatalog(
     ...(providerType === undefined || providerType === "openrouter"
       ? listOpenRouterStaticCatalog()
       : []),
+    // The same pinned models under the EU prefix. Only listed when asked for:
+    // the full catalog would otherwise repeat every OpenRouter model.
+    ...(providerType === "openrouter-eu"
+      ? listOpenRouterStaticCatalog("openrouter-eu")
+      : []),
     ...(providerType === undefined || providerType === "openai"
       ? listOpenAIStaticCatalog()
       : []),
@@ -51,6 +56,8 @@ export function isApprovedCatalogModel(
   return (
     ((providerType === undefined || providerType === "openrouter") &&
       isApprovedOpenRouterModel(model)) ||
+    ((providerType === undefined || providerType === "openrouter-eu") &&
+      isApprovedOpenRouterModel(model, "openrouter-eu")) ||
     ((providerType === undefined || providerType === "openai") &&
       isApprovedOpenAIModel(model)) ||
     ((providerType === undefined || providerType === "anthropic") &&

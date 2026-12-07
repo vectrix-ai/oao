@@ -1242,6 +1242,147 @@ test("OpenRouter project presets can use live model ids and saved preset referen
   assert.equal(providers.at(1)?.getModels()[0]?.id, "@preset/support-agent");
 });
 
+test("OpenRouter EU presets call the EU host with their routing policy", async () => {
+  const { providers, registry } = projectRegistry();
+  const eu = {
+    ...tenantA,
+    providerType: "openrouter-eu" as const,
+    apiKey: "sk-openrouter-eu-tenant-a",
+  };
+  const resolved = registry.activate({
+    ...eu,
+    key: "claude-sonnet-4-6-eu-v1",
+    model: "openrouter-eu/anthropic/claude-sonnet-4.6",
+    routing: { zeroDataRetention: true, providerAllowlist: ["anthropic"] },
+  });
+  assert.equal(
+    resolved.approvedModel,
+    "openrouter-eu/anthropic/claude-sonnet-4.6",
+  );
+  assert.equal(resolved.settings, null);
+  const provider = providers[0];
+  const model = provider?.getModels()[0];
+  assert.ok(provider && model);
+  assert.equal(model.id, "anthropic/claude-sonnet-4.6");
+  assert.equal(model.api, "openai-responses");
+  assert.equal(model.baseUrl, "https://eu.openrouter.ai/api/v1");
+  assert.equal(provider.name, "OpenRouter EU (claude-sonnet-4-6-eu-v1)");
+  const { sent, request } = await openRouterRequest(provider, model);
+  assert.equal(request.url, "https://eu.openrouter.ai/api/v1/responses");
+  assert.deepEqual(sent.provider, { zdr: true, only: ["anthropic"] });
+
+  // Live ids and saved preset references outside the pinned list still run
+  // on the EU host.
+  registry.activate({
+    ...eu,
+    key: "eu-live-model-v1",
+    model: "openrouter-eu/mistralai/new-model",
+    routing: {},
+  });
+  const live = providers[1]?.getModels()[0];
+  assert.equal(live?.id, "mistralai/new-model");
+  assert.equal(live?.baseUrl, "https://eu.openrouter.ai/api/v1");
+
+  assert.throws(
+    () =>
+      registry.activate({
+        ...eu,
+        key: "claude-sonnet-4-6-eu-v2",
+        model: "openrouter-eu/anthropic/claude-sonnet-4.6",
+        routing: {},
+        settings: { textFormat: "text", effort: "low" },
+      }),
+    /OpenRouter model presets do not support direct generation settings/u,
+  );
+  // A global OpenRouter reference is not an EU model, and the other way round.
+  assert.throws(
+    () =>
+      registry.activate({
+        ...eu,
+        key: "claude-sonnet-4-6-eu-v3",
+        model: "openrouter/anthropic/claude-sonnet-4.6",
+        routing: {},
+      }),
+    /pinned openrouter-eu catalog/u,
+  );
+  assert.equal(
+    isApprovedCatalogModel(
+      "openrouter-eu/anthropic/claude-sonnet-4.6",
+      "openrouter",
+    ),
+    false,
+  );
+  assert.equal(
+    isApprovedCatalogModel(
+      "openrouter-eu/anthropic/claude-sonnet-4.6",
+      "openrouter-eu",
+    ),
+    true,
+  );
+});
+
+test("OpenRouter EU live catalog lists the EU host's models under its own prefix", async () => {
+  const requests: string[] = [];
+  const fetcher = async (input: string | URL | Request) => {
+    const url = String(input);
+    requests.push(url);
+    if (url.includes("/models?"))
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              id: "mistralai/mistral-medium-3.1",
+              name: "Mistral Medium 3.1",
+              context_length: 131_072,
+              architecture: { output_modalities: ["text"] },
+              supported_parameters: ["temperature"],
+            },
+          ],
+          total_count: 1,
+        }),
+      );
+    if (url.includes("/presets?"))
+      return new Response(
+        JSON.stringify({
+          data: [{ slug: "eu-support", name: "EU support" }],
+          total_count: 1,
+        }),
+      );
+    throw new Error(`unexpected request ${url}`);
+  };
+  const catalog = await listOpenRouterModelCatalog({
+    apiKey: "sk-openrouter-eu-test",
+    providerType: "openrouter-eu",
+    fetcher: fetcher as typeof fetch,
+  });
+  assert.deepEqual(
+    catalog.map((entry) => [entry.providerType, entry.model]).sort(),
+    [
+      ["openrouter-eu", "openrouter-eu/@preset/eu-support"],
+      ["openrouter-eu", "openrouter-eu/mistralai/mistral-medium-3.1"],
+    ],
+  );
+  assert.ok(requests.length > 0);
+  assert.ok(
+    requests.every((url) => url.startsWith("https://eu.openrouter.ai/api/v1/")),
+  );
+
+  const pinned = listApprovedModelCatalog("openrouter-eu");
+  assert.ok(pinned.length > 0);
+  assert.ok(
+    pinned.every(
+      (entry) =>
+        entry.providerType === "openrouter-eu" &&
+        entry.model === `openrouter-eu/${entry.catalogId}`,
+    ),
+  );
+  assert.ok(
+    listApprovedModelCatalog().every(
+      (entry) => entry.providerType !== "openrouter-eu",
+    ),
+  );
+});
+
 test("an existing project preset wins over a later deployment key collision", () => {
   const registered: string[] = [];
   const registry = new ProjectModelPresetRegistry({

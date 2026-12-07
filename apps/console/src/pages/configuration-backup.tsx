@@ -61,6 +61,7 @@ const PROJECT_ACTIONS: Record<
 
 const MODEL_PROVIDER_LABELS: Readonly<Record<string, string>> = {
   openrouter: "OpenRouter",
+  "openrouter-eu": "OpenRouter EU",
   openai: "OpenAI",
   anthropic: "Anthropic",
   xai: "xAI",

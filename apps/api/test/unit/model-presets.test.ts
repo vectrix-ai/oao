@@ -85,7 +85,8 @@ const catalog: ModelCatalogPort = {
     model === "openai/gpt-5.6-terra" ||
     model === "anthropic/claude-sonnet-5" ||
     model === "xai/grok-4.6" ||
-    model === "bedrock/eu.anthropic.claude-sonnet-5",
+    model === "bedrock/eu.anthropic.claude-sonnet-5" ||
+    model === "openrouter-eu/anthropic/claude-sonnet-4.6",
 };
 const credentialCipher = new ProviderCredentialCipher(Buffer.alloc(32, 3));
 const organizationId = "00000000-0000-4000-8000-000000000001";
@@ -166,6 +167,23 @@ const bedrockProviderRow = {
   encryption_nonce: encryptedBedrockProviderKey.nonce,
   encryption_tag: encryptedBedrockProviderKey.tag,
   encryption_key_version: encryptedBedrockProviderKey.keyVersion,
+};
+const encryptedOpenRouterEuProviderKey = credentialCipher.encrypt(
+  "sk-openrouter-eu-live",
+  {
+    organizationId,
+    providerId,
+    providerType: "openrouter-eu",
+    keyVersion: 1,
+  },
+);
+const openRouterEuProviderRow = {
+  id: providerId,
+  provider_type: "openrouter-eu",
+  encrypted_api_key: encryptedOpenRouterEuProviderKey.ciphertext,
+  encryption_nonce: encryptedOpenRouterEuProviderKey.nonce,
+  encryption_tag: encryptedOpenRouterEuProviderKey.tag,
+  encryption_key_version: encryptedOpenRouterEuProviderKey.keyVersion,
 };
 
 interface QueryLog {
@@ -447,6 +465,31 @@ test("xAI catalog lookup uses the decrypted project provider key", async () => {
   assert.equal(response.status, 200);
   assert.equal(observedProviderType, "xai");
   assert.equal(observedApiKey, "xai-api-live");
+});
+
+test("OpenRouter EU catalog lookup uses the decrypted project provider key", async () => {
+  let observedApiKey: string | undefined;
+  let observedProviderType: string | undefined;
+  const liveCatalog: ModelCatalogPort = {
+    ...catalog,
+    listCatalog: (input) => {
+      observedApiKey = input?.apiKey;
+      observedProviderType = input?.providerType;
+      return catalog.listCatalog(input);
+    },
+  };
+  const harness = app({
+    catalog: liveCatalog,
+    rows: { "FROM oao.project_model_providers": [openRouterEuProviderRow] },
+  });
+  const { cookie, projectId } = await authenticate(harness.app);
+  const response = await harness.app.request(
+    `/v1/projects/${projectId}/model-catalog?providerId=${providerId}`,
+    { headers: { cookie } },
+  );
+  assert.equal(response.status, 200);
+  assert.equal(observedProviderType, "openrouter-eu");
+  assert.equal(observedApiKey, "sk-openrouter-eu-live");
 });
 
 test("Bedrock catalog lookup never decrypts the provider key", async () => {
@@ -921,6 +964,68 @@ test("Bedrock preset creation stores no settings and rejects generation settings
   assert.match(
     (await withSettings.json()).error.message,
     /Bedrock model presets do not support direct generation settings/u,
+  );
+});
+
+test("OpenRouter EU preset creation keeps OpenRouter routing and rejects generation settings", async () => {
+  const input = {
+    key: "claude-sonnet-4-6-eu-v1",
+    displayName: "Claude Sonnet 4.6 (EU)",
+    providerId,
+    model: "openrouter-eu/anthropic/claude-sonnet-4.6",
+    routing: { zeroDataRetention: true, providerAllowlist: ["anthropic"] },
+  };
+  const created = {
+    id: "00000000-0000-4000-8000-000000000706",
+    organization_id: organizationId,
+    project_id: projectId,
+    key: input.key,
+    display_name: input.displayName,
+    origin: "project",
+    provider_id: providerId,
+    provider_type: "openrouter-eu",
+    model: input.model,
+    routing: input.routing,
+    settings: null,
+    hosted: true,
+    available: true,
+    created_by_principal_id: "00000000-0000-4000-8000-000000000003",
+    created_at: new Date("2026-08-28T09:00:00.000Z"),
+  };
+  const harness = app({
+    catalog,
+    rows: {
+      "FROM oao.project_model_providers": [openRouterEuProviderRow],
+      "INSERT INTO oao.project_model_presets": [created],
+    },
+  });
+  const { cookie, projectId: actorProjectId } = await authenticate(harness.app);
+  const response = await harness.app.request(
+    `/v1/projects/${actorProjectId}/model-presets`,
+    createRequest(cookie, input, "openrouter-eu-model"),
+  );
+  assert.equal(response.status, 201);
+  const body = await response.json();
+  assert.equal(body.providerType, "openrouter-eu");
+  assert.deepEqual(body.routing, input.routing);
+  assert.equal(body.settings, null);
+
+  const withSettings = await harness.app.request(
+    `/v1/projects/${actorProjectId}/model-presets`,
+    createRequest(
+      cookie,
+      {
+        ...input,
+        key: "claude-sonnet-4-6-eu-v2",
+        settings: { textFormat: "text", effort: "low" },
+      },
+      "openrouter-eu-settings",
+    ),
+  );
+  assert.equal(withSettings.status, 400);
+  assert.match(
+    (await withSettings.json()).error.message,
+    /OpenRouter model presets do not support direct generation settings/u,
   );
 });
 

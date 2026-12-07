@@ -7,6 +7,7 @@ import {
 import type { AuthSession, AuthTenantAdapter } from "@oao/auth-core";
 import { readCookie } from "@oao/auth-core";
 import {
+  isOpenRouterProviderType,
   DEFAULT_ANTHROPIC_MODEL_GENERATION_SETTINGS,
   DEFAULT_OPENAI_MODEL_GENERATION_SETTINGS,
   DEFAULT_XAI_MODEL_GENERATION_SETTINGS,
@@ -5750,14 +5751,17 @@ function registerModelPresetRoutes(
                 "Selected model requires verified runtime metadata before creating a preset",
               );
             if (
-              providerType !== "openrouter" &&
+              !isOpenRouterProviderType(providerType) &&
               Object.keys(input.routing).length > 0
             )
               throw new HttpApiError(
                 "bad_request",
                 "Direct provider model presets do not support OpenRouter routing policy",
               );
-            if (providerType === "openrouter" && input.settings !== null)
+            if (
+              isOpenRouterProviderType(providerType) &&
+              input.settings !== null
+            )
               throw new HttpApiError(
                 "bad_request",
                 "OpenRouter model presets do not support direct generation settings",

@@ -420,6 +420,20 @@ test("model generation settings migrations are additive and validate safe immuta
   assert.match(bedrockSql, /bedrock\//u);
   assert.doesNotMatch(bedrockSql, /UPDATE |DELETE FROM/u);
 
+  const openRouterEuSql = await readFile(
+    new URL(
+      "../../migrations/0069_openrouter_eu_model_provider.sql",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  assert.match(
+    openRouterEuSql,
+    /provider_type IN \('openrouter', 'openrouter-eu', 'openai', 'anthropic', 'xai', 'bedrock'\)/u,
+  );
+  assert.match(openRouterEuSql, /openrouter-eu\/\(\?:@preset\/\)\?/u);
+  assert.doesNotMatch(openRouterEuSql, /UPDATE |DELETE FROM/u);
+
   const xaiSettingsSql = await readFile(
     new URL(
       "../../migrations/0033_xai_model_generation_settings.sql",

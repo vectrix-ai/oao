@@ -3,6 +3,7 @@ import type { OpenRouterRouting, Provider } from "@earendil-works/pi-ai";
 import {
   DEFAULT_ANTHROPIC_MODEL_GENERATION_SETTINGS,
   DEFAULT_OPENAI_MODEL_GENERATION_SETTINGS,
+  isOpenRouterProviderType,
   type ModelGenerationSettings,
   type ModelProviderType,
   type ModelRoutingPolicy,
@@ -192,8 +193,11 @@ function createProjectPresetProvider(input: {
   readonly settings: ModelGenerationSettings | null;
   readonly maxOutputTokens: number | null;
 }): Provider {
-  if (input.providerType === "openrouter")
-    return createOpenRouterProjectProvider(input);
+  if (isOpenRouterProviderType(input.providerType))
+    return createOpenRouterProjectProvider({
+      ...input,
+      providerType: input.providerType,
+    });
   if (input.providerType === "openai")
     return createOpenAIProjectProvider(input);
   if (input.providerType === "anthropic")
@@ -246,13 +250,13 @@ export class ProjectModelPresetRegistry {
         `Model is not present in the pinned ${input.providerType} catalog: ${input.model}`,
       );
     if (
-      input.providerType !== "openrouter" &&
+      !isOpenRouterProviderType(input.providerType) &&
       Object.keys(input.routing).length > 0
     )
       throw new Error(
         `${input.providerType} model presets do not support routing policy`,
       );
-    if (input.providerType === "openrouter" && input.settings != null)
+    if (isOpenRouterProviderType(input.providerType) && input.settings != null)
       throw new Error(
         "OpenRouter model presets do not support direct generation settings",
       );

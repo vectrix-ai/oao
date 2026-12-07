@@ -13,7 +13,7 @@ export interface SetupState {
   readonly schemaVersion: 1;
   readonly setupId: string;
   readonly providerType?:
-    "openrouter" | "openai" | "anthropic" | "xai" | "bedrock";
+    "openrouter" | "openrouter-eu" | "openai" | "anthropic" | "xai" | "bedrock";
   readonly providerId?: string;
   readonly presetId?: string;
   readonly agentId?: string;

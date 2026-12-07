@@ -19,6 +19,7 @@ export interface ProviderCredentialContext {
   readonly providerId: string;
   readonly providerType:
     | "openrouter"
+    | "openrouter-eu"
     | "openai"
     | "anthropic"
     | "xai"
