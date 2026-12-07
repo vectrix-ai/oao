@@ -1,3 +1,7 @@
+import {
+  MODEL_PRESET_MAX_PROMPT_CACHE_PREFIX_CHARS_MAX,
+  PROMPT_CACHE_PREFIX_MAX_LENGTH,
+} from "@oao/contracts";
 import type {
   ModelPreset,
   ModelPresetPrice,
@@ -205,17 +209,22 @@ export function describePrice(
 /** OAO's placeholder limits for a model its catalog does not know. */
 export const DEFAULT_MODEL_CONTEXT_WINDOW = 128_000;
 export const DEFAULT_MODEL_MAX_OUTPUT_TOKENS = 4_096;
+/** OAO's default max `promptCache.prefixChars` when a preset does not set one. */
+export const DEFAULT_PROMPT_CACHE_PREFIX_MAX_CHARS =
+  PROMPT_CACHE_PREFIX_MAX_LENGTH;
 
-/** The context window and output limit as typed, in tokens. Empty means none. */
+/** The context window, output limit (tokens), and cached prefix limit (chars) as typed. Empty means default. */
 export interface LimitsForm {
   readonly contextWindow: string;
   readonly maxOutputTokens: string;
+  readonly maxPromptCachePrefixChars: string;
 }
 
 export function limitsFormFromValues(
   values?: {
     readonly contextWindow: number | null;
     readonly maxOutputTokens: number | null;
+    readonly maxPromptCachePrefixChars?: number | null;
   } | null,
 ): LimitsForm {
   return {
@@ -223,28 +232,34 @@ export function limitsFormFromValues(
       values?.contextWindow == null ? "" : String(values.contextWindow),
     maxOutputTokens:
       values?.maxOutputTokens == null ? "" : String(values.maxOutputTokens),
+    maxPromptCachePrefixChars:
+      values?.maxPromptCachePrefixChars == null
+        ? ""
+        : String(values.maxPromptCachePrefixChars),
   };
 }
 
-function tokenCount(value: string): number | null {
+function limitCount(value: string): number | null {
   const trimmed = value.replace(/[\s,_]/gu, "");
   if (!trimmed) return null;
   return /^\d+$/u.test(trimmed) ? Number(trimmed) : Number.NaN;
 }
 
 /**
- * The limits a form holds, or what is wrong with them. Both empty is no
- * limits, so the model's catalog value, or OAO's default, applies.
+ * The limits a form holds, or what is wrong with them. Empty fields use the
+ * model's catalog value or OAO's default.
  */
 export function limitsFromForm(form: LimitsForm): {
   readonly limits: {
     readonly contextWindow: number | null;
     readonly maxOutputTokens: number | null;
+    readonly maxPromptCachePrefixChars: number | null;
   } | null;
   readonly errors: readonly string[];
 } {
-  const contextWindow = tokenCount(form.contextWindow);
-  const maxOutputTokens = tokenCount(form.maxOutputTokens);
+  const contextWindow = limitCount(form.contextWindow);
+  const maxOutputTokens = limitCount(form.maxOutputTokens);
+  const maxPromptCachePrefixChars = limitCount(form.maxPromptCachePrefixChars);
   const errors: string[] = [];
   if (
     contextWindow !== null &&
@@ -271,8 +286,21 @@ export function limitsFromForm(form: LimitsForm): {
     maxOutputTokens > contextWindow
   )
     errors.push("The output limit cannot be larger than the context window.");
+  if (
+    maxPromptCachePrefixChars !== null &&
+    (Number.isNaN(maxPromptCachePrefixChars) ||
+      maxPromptCachePrefixChars < 1 ||
+      maxPromptCachePrefixChars >
+        MODEL_PRESET_MAX_PROMPT_CACHE_PREFIX_CHARS_MAX)
+  )
+    errors.push(
+      `The prompt cache prefix limit must be a whole number from 1 to ${MODEL_PRESET_MAX_PROMPT_CACHE_PREFIX_CHARS_MAX.toLocaleString("en-US")} characters.`,
+    );
   if (errors.length > 0) return { limits: null, errors };
-  return { limits: { contextWindow, maxOutputTokens }, errors };
+  return {
+    limits: { contextWindow, maxOutputTokens, maxPromptCachePrefixChars },
+    errors,
+  };
 }
 
 /** One line for a preset's limits, naming what applies when one is not set. */
@@ -281,6 +309,7 @@ export function describeLimits(
     | {
         readonly contextWindow: number | null;
         readonly maxOutputTokens: number | null;
+        readonly maxPromptCachePrefixChars?: number | null;
       }
     | null
     | undefined,
@@ -288,10 +317,14 @@ export function describeLimits(
   const window =
     limits?.contextWindow == null
       ? "model's context window"
-      : `${limits.contextWindow.toLocaleString("en-US")} context window`;
+      : `${limits.contextWindow.toLocaleString("en-US")} token context window`;
   const output =
     limits?.maxOutputTokens == null
       ? "model's output limit"
-      : `${limits.maxOutputTokens.toLocaleString("en-US")} output limit`;
-  return `${window} · ${output}`;
+      : `${limits.maxOutputTokens.toLocaleString("en-US")} token output limit`;
+  const prefix =
+    limits?.maxPromptCachePrefixChars == null
+      ? `${DEFAULT_PROMPT_CACHE_PREFIX_MAX_CHARS.toLocaleString("en-US")} char cached prefix (default)`
+      : `${limits.maxPromptCachePrefixChars.toLocaleString("en-US")} char cached prefix`;
+  return `${window} · ${output} · ${prefix}`;
 }

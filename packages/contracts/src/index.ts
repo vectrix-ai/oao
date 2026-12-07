@@ -1786,7 +1786,7 @@ export const OAO_MCP_TOOL_CATALOG: readonly OaoMcpToolDescriptor[] = [
     name: "list_model_preset_limits",
     title: "List model preset limits",
     description:
-      "Lists a model preset's context window and output limit history, newest first. The newest applies.",
+      "Lists a model preset's context window, output limit, and prompt cache prefix limit history, newest first. The newest applies.",
     scopes: ["agent:read"],
     readOnly: true,
   },
@@ -1794,7 +1794,7 @@ export const OAO_MCP_TOOL_CATALOG: readonly OaoMcpToolDescriptor[] = [
     name: "set_model_preset_limits",
     title: "Set model preset limits",
     description:
-      "Sets a model preset's context window and output limit in tokens from its next run on, without a new agent version. A null limit uses the model's catalog value, or OAO's default.",
+      "Sets a model preset's context window and output limit in tokens (from its next run on) and prompt cache prefix limit in characters (for new sessions), without a new agent version. A null limit uses the model's catalog value or OAO's default.",
     scopes: ["project:admin"],
     readOnly: false,
   },
@@ -2140,24 +2140,32 @@ export const PromptCacheKeySchema = v.pipe(
 export const RUN_MESSAGE_MAX_LENGTH = 100_000;
 
 /**
- * The longest cached start of a session's first message
- * (`promptCache.prefixChars`).
+ * The default longest cached start of a session's first message
+ * (`promptCache.prefixChars`) when the agent's model preset does not set
+ * `maxPromptCachePrefixChars`.
  */
 export const PROMPT_CACHE_PREFIX_MAX_LENGTH = 400_000;
 
 /**
- * The longest message a run can store: a session's first message with a
- * cached start of the longest length and the longest part after it.
+ * The largest cached start (`promptCache.prefixChars`), in JavaScript string
+ * length (UTF-16 code units), a model preset can allow.
+ */
+export const MODEL_PRESET_MAX_PROMPT_CACHE_PREFIX_CHARS_MAX = 2_000_000;
+
+/**
+ * The longest message a run can store: a session's first message with the
+ * largest configurable cached start and the longest part after it.
  */
 export const RUN_INPUT_MESSAGE_MAX_LENGTH =
-  PROMPT_CACHE_PREFIX_MAX_LENGTH + RUN_MESSAGE_MAX_LENGTH;
+  MODEL_PRESET_MAX_PROMPT_CACHE_PREFIX_CHARS_MAX + RUN_MESSAGE_MAX_LENGTH;
 
 /**
  * How the model calls of a session share the provider's prompt cache with
  * other sessions. The first `prefixChars` characters of the initial message
  * are the same for every session that sends the same key. The API also
- * checks `prefixChars` against the message and against
- * {@link PROMPT_CACHE_PREFIX_MAX_LENGTH}.
+ * checks `prefixChars` against the message and against the target model
+ * preset's `maxPromptCachePrefixChars` (default
+ * {@link PROMPT_CACHE_PREFIX_MAX_LENGTH}).
  */
 export const SessionPromptCacheSchema = v.object({
   key: PromptCacheKeySchema,
@@ -3532,6 +3540,13 @@ const ModelMaxOutputTokensSchema = v.pipe(
   v.maxValue(MODEL_PRESET_MAX_OUTPUT_TOKENS_MAX),
 );
 
+const ModelMaxPromptCachePrefixCharsSchema = v.pipe(
+  v.number(),
+  v.integer(),
+  v.minValue(1),
+  v.maxValue(MODEL_PRESET_MAX_PROMPT_CACHE_PREFIX_CHARS_MAX),
+);
+
 const ModelPresetLimitEntries = {
   /**
    * The tokens a model call may hold, input and output together. Flue
@@ -3540,6 +3555,12 @@ const ModelPresetLimitEntries = {
   contextWindow: v.nullable(ModelContextWindowSchema),
   /** The most output tokens, reasoning included, a model call may write. */
   maxOutputTokens: v.nullable(ModelMaxOutputTokensSchema),
+  /**
+   * The longest cached start (`promptCache.prefixChars`), in JavaScript string
+   * length, allowed when starting a session on this preset. Null keeps OAO's
+   * default ({@link PROMPT_CACHE_PREFIX_MAX_LENGTH}).
+   */
+  maxPromptCachePrefixChars: v.nullable(ModelMaxPromptCachePrefixCharsSchema),
 };
 
 function outputFitsContextWindow(limits: {
@@ -3554,19 +3575,22 @@ function outputFitsContextWindow(limits: {
 }
 
 /**
- * A preset's own context window and output limit. A null one leaves the
- * model's catalog value in place, or OAO's default when the catalog does not
- * know the model.
+ * A preset's own context window, output limit, and prompt cache prefix limit.
+ * A null one leaves the model's catalog value or OAO's default in place.
  */
 export const ModelPresetLimitValueEntries = {
   contextWindow: v.optional(ModelPresetLimitEntries.contextWindow, null),
   maxOutputTokens: v.optional(ModelPresetLimitEntries.maxOutputTokens, null),
+  maxPromptCachePrefixChars: v.optional(
+    ModelPresetLimitEntries.maxPromptCachePrefixChars,
+    null,
+  ),
 };
 
 export const ModelPresetLimitValuesSchema = v.pipe(
   v.strictObject(ModelPresetLimitValueEntries),
   v.check(
-    outputFitsContextWindow,
+    (limits) => outputFitsContextWindow(limits),
     "maxOutputTokens must not be larger than contextWindow",
   ),
 );
@@ -4204,7 +4228,13 @@ const BackupModelPresetSchema = v.strictObject({
       v.pipe(
         v.strictObject({
           id: IdSchema,
-          ...ModelPresetLimitEntries,
+          contextWindow: ModelPresetLimitEntries.contextWindow,
+          maxOutputTokens: ModelPresetLimitEntries.maxOutputTokens,
+          /** Absent in backups made before cached prefix limits existed. */
+          maxPromptCachePrefixChars: v.optional(
+            ModelPresetLimitEntries.maxPromptCachePrefixChars,
+            null,
+          ),
           createdAt: TimestampSchema,
         }),
         v.check(

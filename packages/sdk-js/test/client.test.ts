@@ -1436,7 +1436,11 @@ test("reads and sets model preset limits", async () => {
     },
   });
   await client.listModelPresetLimits("project-1", "preset/1", { limit: 5 });
-  const limits = { contextWindow: 250_000, maxOutputTokens: 128_000 };
+  const limits = {
+    contextWindow: 250_000,
+    maxOutputTokens: 128_000,
+    maxPromptCachePrefixChars: 800_000,
+  };
   await client.setModelPresetLimits("project-1", "preset/1", limits, {
     idempotencyKey: "limits-1",
   });

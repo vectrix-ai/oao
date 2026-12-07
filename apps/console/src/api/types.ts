@@ -126,17 +126,19 @@ export interface CreateModelPresetInput {
   readonly settings?: ModelGenerationSettings | null;
   /** The preset's first price, per one million tokens in USD. */
   readonly price?: ModelPriceRates | null;
-  /** The preset's first limits, in tokens. */
+  /** The preset's first limits. */
   readonly limits?: SetModelPresetLimitsInput | null;
 }
 
 /**
- * A preset's context window and output limit, in tokens. A null one uses the
- * model's catalog value, or OAO's default when the catalog does not know it.
+ * A preset's context window and output limit (in tokens) and cached prompt
+ * prefix limit (in characters). A null value uses the model's catalog value or
+ * OAO's default.
  */
 export interface SetModelPresetLimitsInput {
   readonly contextWindow: number | null;
   readonly maxOutputTokens: number | null;
+  readonly maxPromptCachePrefixChars?: number | null;
 }
 
 export interface SetModelPresetPriceInput extends ModelPriceRates {

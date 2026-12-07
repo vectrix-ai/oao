@@ -28,6 +28,7 @@ import type {
 import {
   DEFAULT_MODEL_CONTEXT_WINDOW,
   DEFAULT_MODEL_MAX_OUTPUT_TOKENS,
+  DEFAULT_PROMPT_CACHE_PREFIX_MAX_CHARS,
   MODEL_PRESET_KEY_PATTERN,
   describeLimits,
   describePresetRouting,
@@ -766,6 +767,7 @@ function CreateModelPresetDialog({
         limitsFormFromValues({
           contextWindow: entry.contextWindow || null,
           maxOutputTokens: entry.maxOutputTokens || null,
+          maxPromptCachePrefixChars: null,
         }),
       );
   };
@@ -1191,8 +1193,8 @@ function CreateModelPresetDialog({
         form={limitsForm}
         hint={
           model && (model.contextWindow || model.maxOutputTokens)
-            ? "Tokens, prefilled with what OAO knows about the model. Change them later on the preset without a new agent version."
-            : `OAO does not know this model's limits. An empty one uses OAO's default of ${DEFAULT_MODEL_CONTEXT_WINDOW.toLocaleString("en-US")} context and ${DEFAULT_MODEL_MAX_OUTPUT_TOKENS.toLocaleString("en-US")} output tokens. Change them later on the preset.`
+            ? `Context and output tokens are prefilled from what OAO knows about the model; cached prefix defaults to ${DEFAULT_PROMPT_CACHE_PREFIX_MAX_CHARS.toLocaleString("en-US")} characters. Change them later on the preset without a new agent version.`
+            : `OAO does not know this model's token limits. Empty fields use OAO's defaults (${DEFAULT_MODEL_CONTEXT_WINDOW.toLocaleString("en-US")} context tokens, ${DEFAULT_MODEL_MAX_OUTPUT_TOKENS.toLocaleString("en-US")} output tokens, ${DEFAULT_PROMPT_CACHE_PREFIX_MAX_CHARS.toLocaleString("en-US")} cached prefix characters). Change them later on the preset.`
         }
         onChange={(next) => {
           setLimitsEdited(true);
@@ -1599,9 +1601,11 @@ function PresetLimitsFields({
       <summary>
         Limits
         <span className="policy-summary">
-          {form.contextWindow.trim() || form.maxOutputTokens.trim()
+          {form.contextWindow.trim() ||
+          form.maxOutputTokens.trim() ||
+          form.maxPromptCachePrefixChars.trim()
             ? describeLimits(limitsFromForm(form).limits)
-            : "Model defaults"}
+            : "Defaults"}
         </span>
       </summary>
       <div className="policy-body">
@@ -1640,15 +1644,36 @@ function PresetLimitsFields({
             />
           </Field>
         </FieldRow>
+        <Field
+          label="Prompt cache prefix limit"
+          hint={`Characters allowed in promptCache.prefixChars when starting a session. Leave empty for the ${DEFAULT_PROMPT_CACHE_PREFIX_MAX_CHARS.toLocaleString("en-US")}-character default.`}
+        >
+          <Input
+            aria-label="Prompt cache prefix limit"
+            inputMode="numeric"
+            className="input--mono"
+            value={form.maxPromptCachePrefixChars}
+            onChange={(event) =>
+              onChange({
+                ...form,
+                maxPromptCachePrefixChars: event.target.value,
+              })
+            }
+            placeholder={DEFAULT_PROMPT_CACHE_PREFIX_MAX_CHARS.toLocaleString(
+              "en-US",
+            )}
+          />
+        </Field>
       </div>
     </details>
   );
 }
 
 /**
- * A preset's context window and output limit can change too: new limits are
- * added to its history and apply from the preset's next run, without a new
- * agent version. A run already under way keeps the limits it started with.
+ * A preset's context window, output limit, and prompt cache prefix limit can
+ * change without a new agent version: new limits are added to its history.
+ * Token limits apply from the next run (a run already under way keeps what it
+ * started with); prompt cache prefix limits apply to new sessions.
  */
 function PresetLimitsSection({ preset }: { readonly preset: ModelPreset }) {
   const presetId = preset.id ?? "";
@@ -1673,7 +1698,9 @@ function PresetLimitsSection({ preset }: { readonly preset: ModelPreset }) {
       });
       await queryClient.invalidateQueries({ queryKey: ["model-presets"] });
       setEditing(false);
-      notify("Limits saved. They apply from the next run of this preset.");
+      notify(
+        "Limits saved. Token limits apply from the next run; cached prefix limits apply to new sessions.",
+      );
     },
   });
   if (history.isLoadingError)
@@ -1688,7 +1715,9 @@ function PresetLimitsSection({ preset }: { readonly preset: ModelPreset }) {
     );
   const hasLimits =
     current !== undefined &&
-    (current.contextWindow !== null || current.maxOutputTokens !== null);
+    (current.contextWindow !== null ||
+      current.maxOutputTokens !== null ||
+      current.maxPromptCachePrefixChars !== null);
   return (
     <section className="stack">
       <h3>Limits</h3>
@@ -1696,14 +1725,14 @@ function PresetLimitsSection({ preset }: { readonly preset: ModelPreset }) {
         {history.isPending
           ? "Loading limits…"
           : hasLimits
-            ? `${describeLimits(current)}, in tokens.`
-            : "No limits. Model calls use the model's context window and output limit, or OAO's default when it does not know the model."}
+            ? `${describeLimits(current)}.`
+            : `No custom limits. Model calls use the model's context window and output limit (or OAO's default when unknown), and sessions allow up to ${DEFAULT_PROMPT_CACHE_PREFIX_MAX_CHARS.toLocaleString("en-US")} cached prefix characters.`}
       </p>
       {editing ? (
         <>
           <PresetLimitsFields
             form={form}
-            hint="Tokens. Leave one empty to use the model's value. New limits apply from the next run; a run under way keeps the limits it started with."
+            hint="Leave a field empty to use its default. Context and output limits apply from the next run; cached prefix limits apply to new sessions."
             onChange={setForm}
           />
           {parsed.errors[0] ? <FormError>{parsed.errors[0]}</FormError> : null}
@@ -1773,7 +1802,7 @@ function PresetDetailDialog({
     <Dialog
       wide
       title={preset.displayName}
-      description="Presets are immutable so every published agent version keeps the exact model it was reviewed with. To change one, duplicate it into a new key. Only its price can change, for later model calls."
+      description="Presets are immutable so every published agent version keeps the exact model it was reviewed with. To change one, duplicate it into a new key. Only its price and limits can change."
       onClose={onClose}
       footer={
         <>

@@ -308,18 +308,20 @@ those.
 
 ## Set a model preset's limits
 
-A preset can carry two limits, in tokens:
+A preset can carry three limits:
 
-| Limit          | What it decides                                                                                                                                                                   |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Context window | How many tokens one model call may hold, input and output together. A run compacts its conversation once a call passes it minus an output reserve of `min(20,000, output limit)`. |
-| Output limit   | The most tokens, reasoning included, one model call may write. Each call asks the provider for it, or for what the context window leaves when that is less.                       |
+| Limit                     | What it decides                                                                                                                                                                                 |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Context window            | How many tokens one model call may hold, input and output together. A run compacts its conversation once a call passes it minus an output reserve of `min(20,000, output limit)`.               |
+| Output limit              | The most tokens, reasoning included, one model call may write. Each call asks the provider for it, or for what the context window leaves when that is less.                                     |
+| Prompt cache prefix limit | The most characters (JavaScript string length) allowed in `promptCache.prefixChars` when starting a session on this preset, from 1 to 2,000,000. Leave empty for the 400,000-character default. |
 
-A limit you leave empty uses the model's own value from OAO's model catalog.
+A token limit you leave empty uses the model's own value from OAO's model catalog.
 OAO does not know which model sits behind an OpenRouter saved preset, or an
 OpenRouter model outside its catalog, so for those it uses a context window of
 128,000 and an output limit of 4,096 tokens. Such a preset's calls stop at 4,096
 output tokens and compact past 123,904 tokens until you set its limits.
+Leaving **Prompt cache prefix limit** empty uses the 400,000-character default.
 
 The context window is also how you choose when long conversations compact. A
 model that accepts 1,050,000 tokens can still get a context window of 250,000:
@@ -341,11 +343,12 @@ fields start empty. Use the limits of the model the preset runs.
 
 To change limits later, open the preset and select **Change limits** (or
 **Set limits**). Like a price, the new limits are added to the preset's history
-without a new agent version or a new preset key. They apply from the preset's
-next run: a run already under way keeps the limits it started with, because a
-run resolves its model once. Clear both fields to go back to the model's own
-values. Each model call records the limits it ran with, and where each came
-from, in `debug.modelInvocations[].safeRequest.modelLimits`.
+without a new agent version or a new preset key. Context and output limits apply
+from the preset's next run (a run already under way keeps the limits it started
+with, because a run resolves its model once), and prompt cache prefix limits
+apply to new sessions. Clear a field to go back to its default. Each model call
+records the token limits it ran with, and where each came from, in
+`debug.modelInvocations[].safeRequest.modelLimits`.
 
 An Anthropic preset also has a **Max tokens** generation setting. Each of its
 calls asks for that setting, or for the output limit when that is smaller, and,
@@ -649,7 +652,11 @@ Create the preset with its first limits by adding `limits`:
   "displayName": "Sol on Azure",
   "providerId": "55555555-5555-4555-8555-555555555555",
   "model": "openrouter/@preset/azure-sol-61",
-  "limits": { "contextWindow": 250000, "maxOutputTokens": 128000 }
+  "limits": {
+    "contextWindow": 250000,
+    "maxOutputTokens": 128000,
+    "maxPromptCachePrefixChars": 800000
+  }
 }
 ```
 
@@ -660,13 +667,14 @@ curl -sS -X POST "$API/v1/projects/$PROJECT_ID/model-presets/$PRESET_ID/limits" 
   -H 'content-type: application/json' \
   -H 'idempotency-key: model-preset-limits-1' \
   -b "$COOKIE_JAR" \
-  --data '{ "contextWindow": 250000, "maxOutputTokens": 128000 }'
+  --data '{ "contextWindow": 250000, "maxOutputTokens": 128000, "maxPromptCachePrefixChars": 800000 }'
 ```
 
-Each request replaces both limits: a field left out or `null` uses the model's
-own value. `GET` on the same path lists the history, newest first, and each
-preset in `GET /model-presets` carries the limits in effect now as `limits`, or
-`null` when it never had any.
+Each request replaces all limits on the preset, so resend every limit you want
+to keep: a field left out or `null` uses the model's own value (or OAO's
+400,000-character default for `maxPromptCachePrefixChars`). `GET` on the same path lists the history, newest
+first, and each preset in `GET /model-presets` carries the limits in effect now
+as `limits`, or `null` when it never had any.
 
 ## Tenant and lifecycle guarantees
 

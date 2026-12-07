@@ -2849,8 +2849,12 @@ describe("management console", () => {
     );
     const window = dialog.getByRole("textbox", { name: "Context window" });
     const output = dialog.getByRole("textbox", { name: "Output limit" });
+    const prefix = dialog.getByRole("textbox", {
+      name: "Prompt cache prefix limit",
+    });
     expect(window).toHaveValue("200000");
     expect(output).toHaveValue("64000");
+    expect(prefix).toHaveValue("");
 
     await user.clear(output);
     await user.type(output, "300000");
@@ -2861,6 +2865,12 @@ describe("management console", () => {
     ).toBeInTheDocument();
     await user.clear(output);
     await user.type(output, "32000");
+    await user.type(prefix, "2500000");
+    expect(
+      dialog.getByText(/prompt cache prefix limit must be a whole number/u),
+    ).toBeInTheDocument();
+    await user.clear(prefix);
+    await user.type(prefix, "800000");
     await user.clear(dialog.getByRole("textbox", { name: "Preset key" }));
     await user.type(
       dialog.getByRole("textbox", { name: "Preset key" }),
@@ -2873,6 +2883,7 @@ describe("management console", () => {
     );
     expect(created?.limits?.contextWindow).toBe(200_000);
     expect(created?.limits?.maxOutputTokens).toBe(32_000);
+    expect(created?.limits?.maxPromptCachePrefixChars).toBe(800_000);
   });
 
   it("changes a preset's limits from its next run and lists their history", async () => {
@@ -2889,7 +2900,7 @@ describe("management console", () => {
         name: "Claude Sonnet 4.6 (zero retention)",
       }),
     );
-    expect(await detail.findByText(/^No limits\./u)).toBeInTheDocument();
+    expect(await detail.findByText(/^No custom limits\./u)).toBeInTheDocument();
     await user.click(detail.getByRole("button", { name: "Set limits" }));
     await user.type(
       detail.getByRole("textbox", { name: "Context window" }),
@@ -2899,10 +2910,14 @@ describe("management console", () => {
       detail.getByRole("textbox", { name: "Output limit" }),
       "128000",
     );
+    await user.type(
+      detail.getByRole("textbox", { name: "Prompt cache prefix limit" }),
+      "800,000",
+    );
     await user.click(detail.getByRole("button", { name: "Save limits" }));
     expect(
       await detail.findByText(
-        "250,000 context window · 128,000 output limit, in tokens.",
+        "250,000 token context window · 128,000 token output limit · 800,000 char cached prefix.",
       ),
     ).toBeInTheDocument();
     const preset = (await api.listModelPresets()).data.find(
@@ -2910,17 +2925,24 @@ describe("management console", () => {
     );
     expect(preset?.limits?.contextWindow).toBe(250_000);
     expect(preset?.limits?.maxOutputTokens).toBe(128_000);
+    expect(preset?.limits?.maxPromptCachePrefixChars).toBe(800_000);
 
-    // Clearing one limit leaves the model's own value for it.
+    // Clearing limits restores defaults.
     await user.click(detail.getByRole("button", { name: "Change limits" }));
     expect(detail.getByRole("textbox", { name: "Context window" })).toHaveValue(
       "250000",
     );
+    expect(
+      detail.getByRole("textbox", { name: "Prompt cache prefix limit" }),
+    ).toHaveValue("800000");
     await user.clear(detail.getByRole("textbox", { name: "Output limit" }));
+    await user.clear(
+      detail.getByRole("textbox", { name: "Prompt cache prefix limit" }),
+    );
     await user.click(detail.getByRole("button", { name: "Save limits" }));
     expect(
       await detail.findByText(
-        "250,000 context window · model's output limit, in tokens.",
+        "250,000 token context window · model's output limit · 400,000 char cached prefix (default).",
       ),
     ).toBeInTheDocument();
     expect(await api.listModelPresetLimits(preset?.id ?? "")).toHaveLength(2);
@@ -2945,9 +2967,13 @@ describe("management console", () => {
       detail.getByRole("textbox", { name: "Context window" }),
       "150000",
     );
+    await user.type(
+      detail.getByRole("textbox", { name: "Prompt cache prefix limit" }),
+      "800000",
+    );
     await user.click(detail.getByRole("button", { name: "Save limits" }));
     await detail.findByText(
-      "150,000 context window · model's output limit, in tokens.",
+      "150,000 token context window · model's output limit · 800,000 char cached prefix.",
     );
     await user.click(
       detail.getByRole("button", { name: "Duplicate as new preset" }),
@@ -2963,6 +2989,9 @@ describe("management console", () => {
     expect(dialog.getByRole("textbox", { name: "Output limit" })).toHaveValue(
       "",
     );
+    expect(
+      dialog.getByRole("textbox", { name: "Prompt cache prefix limit" }),
+    ).toHaveValue("800000");
   });
 
   it("says a preset's price failed to load rather than that it has none", async () => {

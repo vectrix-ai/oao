@@ -1255,3 +1255,23 @@ test("replayed-admission repair migration only detects, and restores forced RLS"
   // Nothing in the migration changes a thread instance.
   assert.doesNotMatch(sql, /UPDATE oao\.runtime_thread_instances/u);
 });
+
+test("prompt cache prefix limit migration adds the preset column and widens stored prefixes", async () => {
+  const sql = await readFile(
+    new URL(
+      "../../migrations/0070_model_preset_prompt_cache_prefix_limit.sql",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  assert.match(sql, /ALTER TABLE oao\.model_preset_limits/u);
+  assert.match(sql, /ADD COLUMN max_prompt_cache_prefix_chars integer/u);
+  assert.match(
+    sql,
+    /CHECK \(max_prompt_cache_prefix_chars BETWEEN 1 AND 2000000\)/u,
+  );
+  assert.match(sql, /ALTER TABLE oao\.session_prompt_caches/u);
+  assert.match(sql, /DROP CONSTRAINT session_prompt_caches_prefix_bounded/u);
+  assert.match(sql, /CHECK \(initial_prefix_chars BETWEEN 0 AND 2000000\)/u);
+  assert.doesNotMatch(sql, /DROP TABLE|DELETE FROM|UPDATE oao\./u);
+});

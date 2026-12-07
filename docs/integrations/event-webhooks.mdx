@@ -348,8 +348,9 @@ the user or assistant message named by the event's `messageId`. That is the same
 transcript text an authorized reader gets from `GET /sessions/{sessionId}`. A
 session's first message with a [stable
 start](/reference/http-api#share-the-prompt-cache-across-sessions) can hold up
-to 500,000 characters; an event larger than a batch's 256 KB goes in a batch of
-its own.
+to 500,000 characters by default (or up to 2,100,000 when the model preset
+raises `maxPromptCachePrefixChars`); an event larger than a batch's 256 KB goes
+in a batch of its own.
 
 When an assistant `message.created` event fires depends on the agent version:
 

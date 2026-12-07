@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   MODEL_PRESET_KEY_PATTERN,
+  describeLimits,
+  limitsFormFromValues,
+  limitsFromForm,
   suggestPresetKey,
 } from "../src/model-presets";
 
@@ -21,5 +24,62 @@ describe("suggestPresetKey", () => {
     const key = suggestPresetKey("4o mini", []);
     expect(key).toBe("model-4o-mini-v1");
     expect(MODEL_PRESET_KEY_PATTERN.test(key)).toBe(true);
+  });
+});
+
+describe("preset limits form", () => {
+  it("parses, validates, and describes prompt cache prefix limits", () => {
+    expect(
+      limitsFromForm(
+        limitsFormFromValues({
+          contextWindow: 250_000,
+          maxOutputTokens: 128_000,
+          maxPromptCachePrefixChars: 800_000,
+        }),
+      ),
+    ).toEqual({
+      limits: {
+        contextWindow: 250_000,
+        maxOutputTokens: 128_000,
+        maxPromptCachePrefixChars: 800_000,
+      },
+      errors: [],
+    });
+    expect(
+      limitsFromForm({
+        contextWindow: "",
+        maxOutputTokens: "",
+        maxPromptCachePrefixChars: "0",
+      }).errors,
+    ).toEqual([
+      "The prompt cache prefix limit must be a whole number from 1 to 2,000,000 characters.",
+    ]);
+    expect(
+      limitsFromForm({
+        contextWindow: "",
+        maxOutputTokens: "",
+        maxPromptCachePrefixChars: "2000001",
+      }).errors,
+    ).toEqual([
+      "The prompt cache prefix limit must be a whole number from 1 to 2,000,000 characters.",
+    ]);
+    expect(
+      describeLimits({
+        contextWindow: null,
+        maxOutputTokens: null,
+        maxPromptCachePrefixChars: null,
+      }),
+    ).toBe(
+      "model's context window · model's output limit · 400,000 char cached prefix (default)",
+    );
+    expect(
+      describeLimits({
+        contextWindow: 250_000,
+        maxOutputTokens: 128_000,
+        maxPromptCachePrefixChars: 800_000,
+      }),
+    ).toBe(
+      "250,000 token context window · 128,000 token output limit · 800,000 char cached prefix",
+    );
   });
 });

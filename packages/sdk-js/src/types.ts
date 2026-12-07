@@ -485,19 +485,26 @@ export interface CreateModelPresetInput {
   readonly settings?: ModelGenerationSettings | null;
   /** The preset's first price, per one million tokens in USD. */
   readonly price?: ModelPriceRates | null;
-  /** The preset's first limits, in tokens. */
+  /** The preset's first limits. */
   readonly limits?: SetModelPresetLimitsInput | null;
 }
 
 /**
- * A preset's context window and output limit, in tokens. A null or missing
- * one leaves the model's catalog value, or OAO's default, in place.
+ * A preset's context window and output limit (in tokens) and cached prompt
+ * prefix limit (in characters). A null or missing value leaves the model's
+ * catalog value, or OAO's default, in place.
  */
 export interface SetModelPresetLimitsInput {
   /** 1,024 to 10,000,000. Flue compacts past it minus an output reserve. */
   readonly contextWindow?: number | null;
   /** 1 to 1,000,000, and not above `contextWindow`. */
   readonly maxOutputTokens?: number | null;
+  /**
+   * 1 to 2,000,000 characters (JavaScript string length) allowed in
+   * `promptCache.prefixChars` when starting a session. Null keeps the 400,000
+   * default.
+   */
+  readonly maxPromptCachePrefixChars?: number | null;
 }
 
 export interface SetModelPresetPriceInput extends ModelPriceRates {
@@ -726,9 +733,11 @@ export interface SessionPromptCacheInput {
   readonly key: string;
   /**
    * How many characters (JavaScript string length) at the start of
-   * `initialMessage` are the same for every session with this key: at most
-   * 400,000. Above 0, `initialMessage` may hold this many characters plus up
-   * to 100,000 after them; without it the limit is 100,000 in all.
+   * `initialMessage` are the same for every session with this key: at most the
+   * target model preset's `maxPromptCachePrefixChars` (default 400,000;
+   * configurable up to 2,000,000). Above 0, `initialMessage` may hold this
+   * many characters plus up to 100,000 after them; without it the limit is
+   * 100,000 in all.
    */
   readonly prefixChars?: number;
 }

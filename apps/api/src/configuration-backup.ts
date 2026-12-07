@@ -293,6 +293,7 @@ async function exportProject(
             id: view.id,
             contextWindow: view.contextWindow,
             maxOutputTokens: view.maxOutputTokens,
+            maxPromptCachePrefixChars: view.maxPromptCachePrefixChars,
             createdAt: view.createdAt,
           };
         }),

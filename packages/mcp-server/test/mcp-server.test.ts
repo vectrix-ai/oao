@@ -303,7 +303,12 @@ test("preset limits reach their API routes", async () => {
   const presetId = "66666666-6666-4666-8666-666666666666";
   await client.callTool({
     name: "set_model_preset_limits",
-    arguments: { presetId, contextWindow: 250_000, maxOutputTokens: 128_000 },
+    arguments: {
+      presetId,
+      contextWindow: 250_000,
+      maxOutputTokens: 128_000,
+      maxPromptCachePrefixChars: 800_000,
+    },
   });
   await client.callTool({
     name: "set_model_preset_limits",
@@ -323,11 +328,13 @@ test("preset limits reach their API routes", async () => {
   assert.deepEqual(set?.body, {
     contextWindow: 250_000,
     maxOutputTokens: 128_000,
+    maxPromptCachePrefixChars: 800_000,
   });
-  // A limit left out is sent as none, so the model's own value applies.
+  // A limit left out is sent as none, so the model's own value or default applies.
   assert.deepEqual(partial?.body, {
     contextWindow: 200_000,
     maxOutputTokens: null,
+    maxPromptCachePrefixChars: null,
   });
   assert.match(
     list?.path ?? "",

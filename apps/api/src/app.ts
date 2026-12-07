@@ -37,7 +37,6 @@ import {
   parseToolResultEnvelope,
   parseUpdateEventWebhookInput,
   MANAGED_AGENT_RESERVED_TOOL_NAMES,
-  PROMPT_CACHE_PREFIX_MAX_LENGTH,
   RUN_DOCUMENT_CONTENT_TYPE_BY_EXTENSION,
   RUN_MESSAGE_MAX_LENGTH,
   parseSessionDetailInclude,
@@ -101,6 +100,7 @@ import {
 } from "./model-preset-prices.js";
 import {
   currentModelPresetLimits,
+  currentModelPresetPromptCachePrefixLimit,
   insertModelPresetLimits,
   MODEL_PRESET_LIMITS_COLUMNS,
   modelPresetLimitsView,
@@ -616,10 +616,12 @@ function parseRunMessage(
  * The optional prompt cache of a new session. `prefixChars` is a JavaScript
  * string length: the number of UTF-16 code units at the start of the
  * submitted `initialMessage` that every session with the same key shares.
+ * The upper bound on `prefixChars` depends on the target agent version's model
+ * preset and is checked once that version is resolved.
  */
 function parsePromptCache(
   value: unknown,
-): Required<SessionPromptCache> | undefined {
+): { readonly key: string; readonly prefixChars: number } | undefined {
   if (value === undefined) return undefined;
   let promptCache: SessionPromptCache;
   try {
@@ -630,22 +632,17 @@ function parsePromptCache(
       "promptCache must be an object whose key is 1 to 64 printable ASCII characters without spaces and whose optional prefixChars is a non-negative integer",
     );
   }
-  const prefixChars = promptCache.prefixChars ?? 0;
-  if (prefixChars > PROMPT_CACHE_PREFIX_MAX_LENGTH)
-    throw new HttpApiError(
-      "bad_request",
-      `The cached start of initialMessage (promptCache.prefixChars) must be at most ${PROMPT_CACHE_PREFIX_MAX_LENGTH} characters`,
-    );
-  return { key: promptCache.key, prefixChars };
+  return { key: promptCache.key, prefixChars: promptCache.prefixChars ?? 0 };
 }
 
 /**
  * The first message of a new session. With a cached start (`prefixChars`
- * above 0) the start may hold up to PROMPT_CACHE_PREFIX_MAX_LENGTH
- * characters and the rest up to RUN_MESSAGE_MAX_LENGTH, because the start is
- * read from the provider's prompt cache. Without one, the message has the
- * limit and the error text of every other run message; callers recognize an
- * OAO without the longer limit by that text.
+ * above 0) the start may hold up to the target model preset's
+ * `maxPromptCachePrefixChars` (default 400,000) characters and the rest up to
+ * RUN_MESSAGE_MAX_LENGTH, because the start is read from the provider's prompt
+ * cache. Without one, the message has the limit and the error text of every
+ * other run message; callers recognize an OAO without the longer limit by that
+ * text.
  */
 function parseInitialMessage(
   value: unknown,
@@ -5930,7 +5927,8 @@ function registerModelPresetRoutes(
             const limits =
               input.limits &&
               (input.limits.contextWindow !== null ||
-                input.limits.maxOutputTokens !== null)
+                input.limits.maxOutputTokens !== null ||
+                input.limits.maxPromptCachePrefixChars !== null)
                 ? await insertModelPresetLimits(tx, {
                     tenant: actor,
                     presetId,
@@ -6121,7 +6119,7 @@ function registerModelPresetRoutes(
       } catch {
         throw new HttpApiError(
           "bad_request",
-          "contextWindow must be null or an integer from 1024 to 10000000, maxOutputTokens null or an integer from 1 to 1000000, and maxOutputTokens not larger than contextWindow",
+          "contextWindow must be null or an integer from 1024 to 10000000, maxOutputTokens null or an integer from 1 to 1000000, maxPromptCachePrefixChars null or an integer from 1 to 2000000, and maxOutputTokens not larger than contextWindow",
         );
       }
       return dependencies.store.transaction(
@@ -6157,6 +6155,7 @@ function registerModelPresetRoutes(
                   key,
                   contextWindow: limits.contextWindow,
                   maxOutputTokens: limits.maxOutputTokens,
+                  maxPromptCachePrefixChars: limits.maxPromptCachePrefixChars,
                 },
               });
               return limits;
@@ -7895,13 +7894,17 @@ function registerRunRoutes(
                   "conflict",
                   "Agent does not have a published version",
                 );
-              const owner = await tx.query<{ id: string }>(
-                `SELECT v.id FROM oao.agent_versions v
-                 JOIN oao.agent_definitions d ON d.organization_id=v.organization_id
-                   AND d.project_id=v.project_id AND d.id=v.agent_definition_id
-                 WHERE v.organization_id=$1 AND v.project_id=$2 AND v.id=$3
-                   AND d.archived_at IS NULL
-                 FOR SHARE OF d`,
+              const owner = await tx.query<{
+                id: string;
+                model_preset: string | null;
+              }>(
+                `SELECT v.id, v.config->>'modelPreset' AS model_preset
+                   FROM oao.agent_versions v
+                   JOIN oao.agent_definitions d ON d.organization_id=v.organization_id
+                     AND d.project_id=v.project_id AND d.id=v.agent_definition_id
+                  WHERE v.organization_id=$1 AND v.project_id=$2 AND v.id=$3
+                    AND d.archived_at IS NULL
+                  FOR SHARE OF d`,
                 [actor.organizationId, actor.projectId, agentVersionId],
               );
               if (!owner.rows[0])
@@ -7909,6 +7912,19 @@ function registerRunRoutes(
               // The stored, lowercase form, so the version resolution and
               // its lookups compare one spelling of the ID.
               agentVersionId = owner.rows[0].id;
+              if (promptCache && promptCache.prefixChars > 0) {
+                const maxPrefixChars =
+                  await currentModelPresetPromptCachePrefixLimit(
+                    tx,
+                    actor,
+                    owner.rows[0].model_preset,
+                  );
+                if (promptCache.prefixChars > maxPrefixChars)
+                  throw new HttpApiError(
+                    "bad_request",
+                    `The cached start of initialMessage (promptCache.prefixChars) must be at most ${maxPrefixChars} characters`,
+                  );
+              }
               await assertAgentCanInspectRunFiles(
                 tx,
                 actor,

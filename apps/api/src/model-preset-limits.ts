@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import type { ModelPresetLimits, ModelPresetLimitValues } from "@oao/contracts";
+import {
+  PROMPT_CACHE_PREFIX_MAX_LENGTH,
+  type ModelPresetLimits,
+  type ModelPresetLimitValues,
+} from "@oao/contracts";
 import type { PgClient } from "@oao/db-postgres";
 import { publicValue } from "./http.js";
 
@@ -13,12 +17,14 @@ export interface ModelPresetLimitsRow {
   readonly preset_id: string;
   readonly context_window: number | null;
   readonly max_output_tokens: number | null;
+  readonly max_prompt_cache_prefix_chars: number | null;
   readonly created_by_principal_id: string | null;
   readonly created_at: Date;
 }
 
 export const MODEL_PRESET_LIMITS_COLUMNS = `id,preset_id,context_window,
-  max_output_tokens,created_by_principal_id,created_at`;
+  max_output_tokens,max_prompt_cache_prefix_chars,created_by_principal_id,
+  created_at`;
 
 export function modelPresetLimitsView(
   row: ModelPresetLimitsRow,
@@ -28,6 +34,7 @@ export function modelPresetLimitsView(
     presetId: row.preset_id,
     contextWindow: row.context_window,
     maxOutputTokens: row.max_output_tokens,
+    maxPromptCachePrefixChars: row.max_prompt_cache_prefix_chars,
     createdByPrincipalId: row.created_by_principal_id,
     createdAt: publicValue(row.created_at) as string,
   };
@@ -49,6 +56,41 @@ export async function currentModelPresetLimits(
   );
   return new Map(
     result.rows.map((row) => [row.preset_id, modelPresetLimitsView(row)]),
+  );
+}
+
+/**
+ * The effective `promptCache.prefixChars` limit for a preset key, falling back
+ * to {@link PROMPT_CACHE_PREFIX_MAX_LENGTH} when the preset has no custom
+ * limit or is not a project preset (for example, a deployment preset).
+ * Archived project presets still match because already-published agent
+ * versions continue to resolve them.
+ */
+export async function currentModelPresetPromptCachePrefixLimit(
+  transaction: PgClient,
+  tenant: Tenant,
+  presetKey: string | null | undefined,
+): Promise<number> {
+  if (!presetKey) return PROMPT_CACHE_PREFIX_MAX_LENGTH;
+  const result = await transaction.query<{
+    readonly max_prompt_cache_prefix_chars: number | null;
+  }>(
+    `SELECT l.max_prompt_cache_prefix_chars
+       FROM oao.project_model_presets p
+       JOIN oao.model_preset_limits l
+         ON l.organization_id=p.organization_id
+        AND l.project_id=p.project_id
+        AND l.preset_id=p.id
+      WHERE p.organization_id=$1
+        AND p.project_id=$2
+        AND p.preset_key=$3
+      ORDER BY l.created_at DESC,l.id DESC
+      LIMIT 1`,
+    [tenant.organizationId, tenant.projectId, presetKey],
+  );
+  return (
+    result.rows[0]?.max_prompt_cache_prefix_chars ??
+    PROMPT_CACHE_PREFIX_MAX_LENGTH
   );
 }
 
@@ -80,10 +122,11 @@ export async function insertModelPresetLimits(
   const result = await transaction.query<ModelPresetLimitsRow>(
     `INSERT INTO oao.model_preset_limits (
        organization_id,project_id,id,preset_id,context_window,
-       max_output_tokens,created_by_principal_id,created_at
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,
+       max_output_tokens,max_prompt_cache_prefix_chars,
+       created_by_principal_id,created_at
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,
                COALESCE(
-                 date_trunc('milliseconds',$8::timestamptz),
+                 date_trunc('milliseconds',$9::timestamptz),
                  GREATEST(
                    date_trunc('milliseconds',clock_timestamp()),
                    (SELECT max(previous.created_at) + interval '1 millisecond'
@@ -101,6 +144,7 @@ export async function insertModelPresetLimits(
       input.presetId,
       input.limits.contextWindow,
       input.limits.maxOutputTokens,
+      input.limits.maxPromptCachePrefixChars,
       input.createdByPrincipalId,
       input.createdAt ?? null,
     ],

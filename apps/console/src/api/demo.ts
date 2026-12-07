@@ -1,6 +1,7 @@
 import {
   CONFIGURATION_BACKUP_FORMAT,
   CONFIGURATION_BACKUP_FORMAT_VERSION,
+  MODEL_PRESET_MAX_PROMPT_CACHE_PREFIX_CHARS_MAX,
   canonicalMcpOrigin,
   checkConfigurationBackupReferences,
   configurationBackupCounts,
@@ -3140,7 +3141,11 @@ export class DemoConsoleApi implements ConsoleApi {
   }
 
   #assertPresetLimits(input: SetModelPresetLimitsInput): void {
-    const { contextWindow, maxOutputTokens } = input;
+    const {
+      contextWindow,
+      maxOutputTokens,
+      maxPromptCachePrefixChars = null,
+    } = input;
     if (
       contextWindow !== null &&
       (!Number.isInteger(contextWindow) ||
@@ -3167,6 +3172,16 @@ export class DemoConsoleApi implements ConsoleApi {
       throw new Error(
         "The output limit cannot be larger than the context window.",
       );
+    if (
+      maxPromptCachePrefixChars !== null &&
+      (!Number.isInteger(maxPromptCachePrefixChars) ||
+        maxPromptCachePrefixChars < 1 ||
+        maxPromptCachePrefixChars >
+          MODEL_PRESET_MAX_PROMPT_CACHE_PREFIX_CHARS_MAX)
+    )
+      throw new Error(
+        `The prompt cache prefix limit must be a whole number from 1 to ${MODEL_PRESET_MAX_PROMPT_CACHE_PREFIX_CHARS_MAX.toLocaleString("en-US")} characters.`,
+      );
   }
 
   #addPresetLimits(
@@ -3174,7 +3189,11 @@ export class DemoConsoleApi implements ConsoleApi {
     input: SetModelPresetLimitsInput,
   ): ModelPresetLimits {
     this.#assertPresetLimits(input);
-    const { contextWindow, maxOutputTokens } = input;
+    const {
+      contextWindow,
+      maxOutputTokens,
+      maxPromptCachePrefixChars = null,
+    } = input;
     this.#counter += 1;
     const now = new Date(
       Math.max(
@@ -3189,6 +3208,7 @@ export class DemoConsoleApi implements ConsoleApi {
       presetId,
       contextWindow,
       maxOutputTokens,
+      maxPromptCachePrefixChars,
       createdByPrincipalId: principalId,
       createdAt: now,
     };
@@ -3867,7 +3887,8 @@ export class DemoConsoleApi implements ConsoleApi {
     const limits =
       input.limits &&
       (input.limits.contextWindow !== null ||
-        input.limits.maxOutputTokens !== null)
+        input.limits.maxOutputTokens !== null ||
+        (input.limits.maxPromptCachePrefixChars ?? null) !== null)
         ? this.#addPresetLimits(created.id ?? "", input.limits)
         : null;
     return structuredClone({ ...created, price, limits });
@@ -4050,6 +4071,7 @@ export class DemoConsoleApi implements ConsoleApi {
                     id: limits.id,
                     contextWindow: limits.contextWindow,
                     maxOutputTokens: limits.maxOutputTokens,
+                    maxPromptCachePrefixChars: limits.maxPromptCachePrefixChars,
                     createdAt: limits.createdAt,
                   })),
               },
