@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.1](https://github.com/vectrix-ai/oao/compare/v0.19.0...v0.19.1) (2026-12-07)
+
+
+### Tests
+
+* **console:** raise Vitest testTimeout to 20s to avoid CI jsdom flakes ([#84](https://github.com/vectrix-ai/oao/issues/84)) ([9d3176b](https://github.com/vectrix-ai/oao/commit/9d3176bb691e1d6ed43f67b8c455861f67647d0a))
+
 ## [0.19.0](https://github.com/vectrix-ai/oao/compare/v0.18.0...v0.19.0) (2026-12-07)
 
 
