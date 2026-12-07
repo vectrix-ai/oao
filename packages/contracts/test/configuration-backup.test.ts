@@ -426,3 +426,34 @@ test("agents that follow each other form a cycle the backup reports", () => {
     ),
   );
 });
+
+test("model preset limits in backups support maxPromptCachePrefixChars and older backups without it", () => {
+  const backup = fixture();
+  const raw = structuredClone(backup) as unknown as {
+    projects: {
+      modelPresets: {
+        limits: Record<string, unknown>[];
+      }[];
+    }[];
+  };
+  raw.projects[0]!.modelPresets[0]!.limits = [
+    {
+      id: id(41),
+      contextWindow: 250_000,
+      maxOutputTokens: 128_000,
+      createdAt: "2026-10-16T12:00:00.000Z",
+    },
+    {
+      id: id(42),
+      contextWindow: 250_000,
+      maxOutputTokens: 128_000,
+      maxPromptCachePrefixChars: 800_000,
+      createdAt: "2026-10-17T12:00:00.000Z",
+    },
+  ];
+  const parsed = parseConfigurationBackup(raw);
+  const parsedLimits = parsed.projects[0]!.modelPresets[0]!.limits;
+  assert.equal(parsedLimits.length, 2);
+  assert.equal(parsedLimits[0]?.maxPromptCachePrefixChars, null);
+  assert.equal(parsedLimits[1]?.maxPromptCachePrefixChars, 800_000);
+});

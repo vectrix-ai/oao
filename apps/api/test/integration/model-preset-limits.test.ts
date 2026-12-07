@@ -120,10 +120,26 @@ test(
       displayName: "Limited model",
       providerId: provider.id,
       model,
-      limits: { contextWindow: 250_000, maxOutputTokens: 128_000 },
+      limits: {
+        contextWindow: 250_000,
+        maxOutputTokens: 128_000,
+        maxPromptCachePrefixChars: 800_000,
+      },
     });
     assert.equal(limited.limits?.contextWindow, 250_000);
     assert.equal(limited.limits?.maxOutputTokens, 128_000);
+    assert.equal(limited.limits?.maxPromptCachePrefixChars, 800_000);
+    // Setting only maxPromptCachePrefixChars on create still records a row.
+    const prefixOnly = await created<ModelPreset>("/model-presets", {
+      key: "prefix-only-model-v1",
+      displayName: "Prefix only model",
+      providerId: provider.id,
+      model,
+      limits: { maxPromptCachePrefixChars: 600_000 },
+    });
+    assert.equal(prefixOnly.limits?.contextWindow, null);
+    assert.equal(prefixOnly.limits?.maxOutputTokens, null);
+    assert.equal(prefixOnly.limits?.maxPromptCachePrefixChars, 600_000);
     const plain = await created<ModelPreset>("/model-presets", {
       key: "plain-model-v1",
       displayName: "Plain model",
@@ -131,13 +147,17 @@ test(
       model,
     });
     assert.equal(plain.limits, null);
-    // Limits with both values empty keep no row, so the preset is plain.
+    // Limits with all values empty keep no row, so the preset is plain.
     const empty = await created<ModelPreset>("/model-presets", {
       key: "empty-limits-model-v1",
       displayName: "Empty limits model",
       providerId: provider.id,
       model,
-      limits: { contextWindow: null, maxOutputTokens: null },
+      limits: {
+        contextWindow: null,
+        maxOutputTokens: null,
+        maxPromptCachePrefixChars: null,
+      },
     });
     assert.equal(empty.limits, null);
     for (const limits of [
@@ -145,6 +165,11 @@ test(
       { contextWindow: 10_000_001 },
       { maxOutputTokens: 0 },
       { maxOutputTokens: 1.5 },
+      { maxPromptCachePrefixChars: 0 },
+      { maxPromptCachePrefixChars: -1 },
+      { maxPromptCachePrefixChars: 2_000_001 },
+      { maxPromptCachePrefixChars: 800_000.5 },
+      { maxPromptCachePrefixChars: "800000" },
       { contextWindow: 100_000, maxOutputTokens: 100_001 },
       { contextWindow: "250000" },
       { contextWindow: 250_000, extra: 1 },
@@ -164,25 +189,38 @@ test(
     const listed = await get<{ data: ModelPreset[] }>("/model-presets");
     const byKey = new Map(listed.data.map((preset) => [preset.key, preset]));
     assert.equal(byKey.get("limited-model-v1")?.limits?.contextWindow, 250_000);
+    assert.equal(
+      byKey.get("limited-model-v1")?.limits?.maxPromptCachePrefixChars,
+      800_000,
+    );
+    assert.equal(
+      byKey.get("prefix-only-model-v1")?.limits?.maxPromptCachePrefixChars,
+      600_000,
+    );
     assert.equal(byKey.get("plain-model-v1")?.limits, null);
 
     // A change adds a row; the newest applies, and the old one stays.
     const changed = await created<ModelPresetLimits>(
       `/model-presets/${limited.id}/limits`,
-      { contextWindow: 200_000 },
+      { contextWindow: 200_000, maxPromptCachePrefixChars: 900_000 },
     );
     assert.equal(changed.contextWindow, 200_000);
     assert.equal(changed.maxOutputTokens, null);
+    assert.equal(changed.maxPromptCachePrefixChars, 900_000);
     assert.equal(changed.presetId, limited.id);
     assert.equal(changed.createdByPrincipalId, principal.id);
     const history = await get<{ data: ModelPresetLimits[] }>(
       `/model-presets/${limited.id}/limits`,
     );
     assert.deepEqual(
-      history.data.map((entry) => [entry.contextWindow, entry.maxOutputTokens]),
+      history.data.map((entry) => [
+        entry.contextWindow,
+        entry.maxOutputTokens,
+        entry.maxPromptCachePrefixChars,
+      ]),
       [
-        [200_000, null],
-        [250_000, 128_000],
+        [200_000, null, 900_000],
+        [250_000, 128_000, 800_000],
       ],
     );
     const relisted = await get<{ data: ModelPreset[] }>("/model-presets");
@@ -190,13 +228,18 @@ test(
       relisted.data.find((preset) => preset.id === limited.id)?.limits?.id,
       changed.id,
     );
-    // Clearing both goes back to the model's own values.
+    // Clearing all goes back to defaults.
     const cleared = await created<ModelPresetLimits>(
       `/model-presets/${limited.id}/limits`,
-      { contextWindow: null, maxOutputTokens: null },
+      {
+        contextWindow: null,
+        maxOutputTokens: null,
+        maxPromptCachePrefixChars: null,
+      },
     );
     assert.equal(cleared.contextWindow, null);
     assert.equal(cleared.maxOutputTokens, null);
+    assert.equal(cleared.maxPromptCachePrefixChars, null);
     // Edits right after each other still get their own, later times, so the
     // last one is the newest and the order survives a restore.
     const ordered = await get<{ data: ModelPresetLimits[] }>(
@@ -247,12 +290,127 @@ test(
         row.safe_detail.key,
         row.safe_detail.contextWindow,
         row.safe_detail.maxOutputTokens,
+        row.safe_detail.maxPromptCachePrefixChars,
       ]),
       [
-        ["limited-model-v1", 200_000, null],
-        ["limited-model-v1", null, null],
-        ["plain-model-v1", 250_000, 128_000],
+        ["limited-model-v1", 200_000, null, 900_000],
+        ["limited-model-v1", null, null, null],
+        ["plain-model-v1", 250_000, 128_000, null],
       ],
+    );
+
+    // Session creation validates promptCache.prefixChars against the target
+    // agent version's preset limit (default 400,000 when unset or cleared).
+    const disabledSandbox = {
+      enabled: false,
+      provider: "daytona",
+      network: "none",
+      capabilities: [],
+    };
+    const agent = await created<{ id: string }>("/agents", {
+      key: "prefix-limit-agent",
+      name: "Prefix limit agent",
+      config: {
+        systemPrompt: "Process the input.",
+        modelPreset: limited.key,
+        tools: [],
+        sandbox: disabledSandbox,
+        limits: { maxTurns: 16, timeoutMs: 60_000 },
+      },
+    });
+    const rest = "r".repeat(100_000);
+
+    // Currently cleared to null -> falls back to 400,000.
+    assert.equal(
+      await refused("/sessions", {
+        agentId: agent.id,
+        initialMessage: `${"p".repeat(400_001)}${rest}`,
+        promptCache: { key: "cfg:default", prefixChars: 400_001 },
+      }),
+      "The cached start of initialMessage (promptCache.prefixChars) must be at most 400000 characters",
+    );
+
+    // Raising the preset's limit to 800,000 accepts 800,000 + 100,000 and
+    // rejects 800,001 quoting the effective limit.
+    await created<ModelPresetLimits>(`/model-presets/${limited.id}/limits`, {
+      contextWindow: 250_000,
+      maxOutputTokens: 128_000,
+      maxPromptCachePrefixChars: 800_000,
+    });
+    const raised = await created<{ id: string; latestRunId: string }>(
+      "/sessions",
+      {
+        agentId: agent.id,
+        initialMessage: `${"p".repeat(800_000)}${rest}`,
+        promptCache: { key: "cfg:raised", prefixChars: 800_000 },
+      },
+    );
+    const storedRaised = await pool.query<{
+      run_message: number;
+      transcript_message: number;
+      prefix_chars: number;
+    }>(
+      `SELECT length(r.input_public->>'message') AS run_message,
+              length(m.redacted_content) AS transcript_message,
+              c.initial_prefix_chars AS prefix_chars
+         FROM oao.runs r
+         JOIN oao.messages m ON m.run_id=r.id AND m.role='user'
+         JOIN oao.session_prompt_caches c ON c.initial_run_id=r.id
+        WHERE r.id=$1`,
+      [raised.latestRunId],
+    );
+    assert.deepEqual(storedRaised.rows, [
+      {
+        run_message: 900_000,
+        transcript_message: 900_000,
+        prefix_chars: 800_000,
+      },
+    ]);
+    assert.equal(
+      await refused("/sessions", {
+        agentId: agent.id,
+        initialMessage: `${"p".repeat(800_001)}${rest}`,
+        promptCache: { key: "cfg:raised", prefixChars: 800_001 },
+      }),
+      "The cached start of initialMessage (promptCache.prefixChars) must be at most 800000 characters",
+    );
+    // Callers without promptCache.prefixChars still hit the 100,000 limit.
+    assert.equal(
+      await refused("/sessions", {
+        agentId: agent.id,
+        initialMessage: "m".repeat(100_001),
+      }),
+      "initialMessage must be a non-empty string of at most 100000 characters",
+    );
+
+    // Lowering below 400,000 enforces the lower limit; clearing restores 400,000.
+    await created<ModelPresetLimits>(`/model-presets/${limited.id}/limits`, {
+      maxPromptCachePrefixChars: 200_000,
+    });
+    assert.equal(
+      await refused("/sessions", {
+        agentId: agent.id,
+        initialMessage: `${"p".repeat(200_001)}ok`,
+        promptCache: { key: "cfg:lowered", prefixChars: 200_001 },
+      }),
+      "The cached start of initialMessage (promptCache.prefixChars) must be at most 200000 characters",
+    );
+    await created<ModelPresetLimits>(`/model-presets/${limited.id}/limits`, {
+      maxPromptCachePrefixChars: null,
+    });
+    const backToDefault = await created<{ id: string }>("/sessions", {
+      agentId: agent.id,
+      initialMessage: `${"p".repeat(400_000)}ok`,
+      promptCache: { key: "cfg:restored", prefixChars: 400_000 },
+    });
+    assert.ok(backToDefault.id);
+    assert.equal(
+      await refused("/sessions", {
+        agentId: agent.id,
+        initialMessage: `${"p".repeat(400_001)}ok`,
+        promptCache: { key: "cfg:restored", prefixChars: 400_001 },
+      }),
+      "The cached start of initialMessage (promptCache.prefixChars) must be at most 400000 characters",
     );
   },
 );

@@ -239,7 +239,11 @@ async function seedSource(
           outputUsdPerMillion: 15,
         },
       },
-      limits: { contextWindow: 250_000, maxOutputTokens: 128_000 },
+      limits: {
+        contextWindow: 250_000,
+        maxOutputTokens: 128_000,
+        maxPromptCachePrefixChars: 800_000,
+      },
     },
     201,
   );
@@ -1219,8 +1223,9 @@ test(
           backedUpPreset?.limits.map((limits) => [
             limits.contextWindow,
             limits.maxOutputTokens,
+            limits.maxPromptCachePrefixChars,
           ]),
-          [[250_000, 128_000]],
+          [[250_000, 128_000, 800_000]],
         );
         const restored = await download(targetApp, target.organizationId);
         assert.deepEqual(

@@ -251,20 +251,26 @@ were given. A catalog entry carries `listPrice` where OAO knows
 the model's list price. See
 [Set a model preset's price](/models/adding-models#set-a-model-presets-price).
 
-A preset's limits are `contextWindow`, an integer from 1,024 to 10,000,000, and
-`maxOutputTokens`, an integer from 1 to 1,000,000 that is not larger than
-`contextWindow`; either can be `null`, which uses the model's catalog value, or
-128,000 and 4,096 for a model the catalog does not know, such as an OpenRouter
-saved preset. `POST /model-presets` accepts them as `limits`; each preset in the
-list returns the latest as `limits` (`{ id, presetId, contextWindow,
-maxOutputTokens, createdByPrincipalId, createdAt }`), or `null` when it never
-had any. `POST /model-presets/{id}/limits` takes `{ contextWindow,
-maxOutputTokens }`, where a field left out counts as `null`, adds a row to the
-preset's append-only history, and returns it with `201`; out-of-range values
-return `400` and an unknown or archived preset `404`. New limits apply from the
-preset's next run without a new agent version; a run already under way keeps
-its limits. Each model call records them in
-`debug.modelInvocations[].safeRequest.modelLimits`. See
+A preset's limits are `contextWindow`, an integer from 1,024 to 10,000,000
+tokens; `maxOutputTokens`, an integer from 1 to 1,000,000 tokens that is not
+larger than `contextWindow`; and `maxPromptCachePrefixChars`, an integer from
+1 to 2,000,000 characters (JavaScript string length) capping
+`promptCache.prefixChars` when starting a session. Any field can be `null`,
+which uses the model's catalog value (or 128,000 and 4,096 tokens for a model
+the catalog does not know, such as an OpenRouter saved preset) and 400,000
+characters for `maxPromptCachePrefixChars`. `POST /model-presets` accepts them
+as `limits`; each preset in the list returns the latest as `limits`
+(`{ id, presetId, contextWindow, maxOutputTokens, maxPromptCachePrefixChars,
+createdByPrincipalId, createdAt }`), or `null` when it never had any.
+`POST /model-presets/{id}/limits` takes `{ contextWindow, maxOutputTokens,
+maxPromptCachePrefixChars }` (include every limit you want to keep; a field
+left out counts as `null`), adds a row to the preset's append-only history, and
+returns it with `201`;
+out-of-range values return `400` and an unknown or archived preset `404`. New
+token limits apply from the preset's next run without a new agent version (a
+run already under way keeps its limits), and new `maxPromptCachePrefixChars`
+values apply immediately to new sessions. Each model call records its token
+limits in `debug.modelInvocations[].safeRequest.modelLimits`. See
 [Set a model preset's limits](/models/adding-models#set-a-model-presets-limits).
 
 `DELETE /model-presets/{id}` archives a project preset and returns
@@ -838,10 +844,10 @@ optional `promptCache` object to the create body:
 }
 ```
 
-| Field         | Rules                                                                                                                                                                                                                                                               |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `key`         | Required. 1 to 64 printable ASCII characters without spaces. Every model call of the session, its follow-up runs included, sends it to the provider as cache and routing key.                                                                                       |
-| `prefixChars` | Optional integer from 0 to the length of `initialMessage` and at most 400,000, counted as JavaScript string length. That many characters at the start of `initialMessage` must be identical for every session that sends the same key. Absent or 0 marks no prefix. |
+| Field         | Rules                                                                                                                                                                                                                                                                                                                                                             |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `key`         | Required. 1 to 64 printable ASCII characters without spaces. Every model call of the session, its follow-up runs included, sends it to the provider as cache and routing key.                                                                                                                                                                                     |
+| `prefixChars` | Optional integer from 0 to the length of `initialMessage` and at most the target model preset's `maxPromptCachePrefixChars` (default 400,000; configurable up to 2,000,000), counted as JavaScript string length. That many characters at the start of `initialMessage` must be identical for every session that sends the same key. Absent or 0 marks no prefix. |
 
 OAO stores the setting with the session; session reads do not return it. It
 applies only to models OAO calls through OpenRouter. A value that breaks these
@@ -854,19 +860,19 @@ caching](/models/adding-models#prompt-caching) for what the provider caches.
 A stable start lets the first message be longer, because the model reads that
 start from the cache. Lengths are JavaScript string lengths (UTF-16 code units):
 
-| Session                | `initialMessage` limit                                                                                  |
-| ---------------------- | ------------------------------------------------------------------------------------------------------- |
-| `prefixChars` above 0  | The first `prefixChars` characters at most 400,000, and the rest at most 100,000: up to 500,000 in all. |
-| No `prefixChars`, or 0 | 100,000, as for every run message.                                                                      |
+| Session                | `initialMessage` limit                                                                                                                                |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prefixChars` above 0  | The first `prefixChars` characters at most the preset's `maxPromptCachePrefixChars` (default 400,000; up to 2,000,000), and the rest at most 100,000. |
+| No `prefixChars`, or 0 | 100,000, as for every run message.                                                                                                                    |
 
 A part over its limit returns `400` with code `bad_request` and one of these
 messages:
 
-| Part over its limit              | `error.message`                                                                                  |
-| -------------------------------- | ------------------------------------------------------------------------------------------------ |
-| The stable start                 | `The cached start of initialMessage (promptCache.prefixChars) must be at most 400000 characters` |
-| The rest, after the stable start | `The rest of initialMessage after promptCache.prefixChars must be at most 100000 characters`     |
-| A message without a stable start | `initialMessage must be a non-empty string of at most 100000 characters`                         |
+| Part over its limit              | `error.message`                                                                                                         |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| The stable start                 | `The cached start of initialMessage (promptCache.prefixChars) must be at most <limit> characters` (`400000` by default) |
+| The rest, after the stable start | `The rest of initialMessage after promptCache.prefixChars must be at most 100000 characters`                            |
+| A message without a stable start | `initialMessage must be a non-empty string of at most 100000 characters`                                                |
 
 The last message is the one every OAO version returns, so a client can tell an
 OAO without the longer limit by it and send a shorter message. Follow-up runs

@@ -27,6 +27,7 @@ import {
   parseSessionPromptCache,
   ManagedAgentInstanceDataSchema,
   ManagedRunInputV1Schema,
+  MODEL_PRESET_MAX_PROMPT_CACHE_PREFIX_CHARS_MAX,
   PROMPT_CACHE_PREFIX_MAX_LENGTH,
   RUN_INPUT_MESSAGE_MAX_LENGTH,
   RUN_MESSAGE_MAX_LENGTH,
@@ -1400,23 +1401,38 @@ test("a model preset price is complete, non-negative, and may have long-context 
   );
 });
 
-test("preset limits are optional token counts, with the output not above the window", () => {
+test("preset limits are optional token and cached-prefix counts, with the output not above the window", () => {
   assert.deepEqual(parseSetModelPresetLimitsInput({}), {
     contextWindow: null,
     maxOutputTokens: null,
+    maxPromptCachePrefixChars: null,
   });
   assert.deepEqual(
     parseSetModelPresetLimitsInput({
       contextWindow: 250_000,
       maxOutputTokens: 128_000,
+      maxPromptCachePrefixChars: 800_000,
     }),
-    { contextWindow: 250_000, maxOutputTokens: 128_000 },
+    {
+      contextWindow: 250_000,
+      maxOutputTokens: 128_000,
+      maxPromptCachePrefixChars: 800_000,
+    },
   );
   assert.deepEqual(
     parseSetModelPresetLimitsInput({ maxOutputTokens: 64_000 }),
     {
       contextWindow: null,
       maxOutputTokens: 64_000,
+      maxPromptCachePrefixChars: null,
+    },
+  );
+  assert.deepEqual(
+    parseSetModelPresetLimitsInput({ maxPromptCachePrefixChars: 2_000_000 }),
+    {
+      contextWindow: null,
+      maxOutputTokens: null,
+      maxPromptCachePrefixChars: 2_000_000,
     },
   );
   for (const input of [
@@ -1425,6 +1441,11 @@ test("preset limits are optional token counts, with the output not above the win
     { contextWindow: 250_000.5 },
     { maxOutputTokens: 0 },
     { maxOutputTokens: 1_000_001 },
+    { maxPromptCachePrefixChars: 0 },
+    { maxPromptCachePrefixChars: -1 },
+    { maxPromptCachePrefixChars: 2_000_001 },
+    { maxPromptCachePrefixChars: 800_000.5 },
+    { maxPromptCachePrefixChars: "800000" },
     { contextWindow: 100_000, maxOutputTokens: 100_001 },
     { contextWindow: "250000" },
     { contextWindow: 250_000, other: true },
@@ -1512,16 +1533,17 @@ test("a session prompt cache key is printable ASCII and its prefix a non-negativ
     },
   );
   assert.equal(PROMPT_CACHE_PREFIX_MAX_LENGTH, 400_000);
+  assert.equal(MODEL_PRESET_MAX_PROMPT_CACHE_PREFIX_CHARS_MAX, 2_000_000);
   assert.equal(RUN_MESSAGE_MAX_LENGTH, 100_000);
-  // A stored run keeps a first message with the longest start and rest.
-  assert.equal(RUN_INPUT_MESSAGE_MAX_LENGTH, 500_000);
+  // A stored run keeps a first message with the largest configurable start and rest.
+  assert.equal(RUN_INPUT_MESSAGE_MAX_LENGTH, 2_100_000);
   assert.equal(
-    v.safeParse(ManagedRunInputV1Schema, { message: "m".repeat(500_000) })
+    v.safeParse(ManagedRunInputV1Schema, { message: "m".repeat(2_100_000) })
       .success,
     true,
   );
   assert.equal(
-    v.safeParse(ManagedRunInputV1Schema, { message: "m".repeat(500_001) })
+    v.safeParse(ManagedRunInputV1Schema, { message: "m".repeat(2_100_001) })
       .success,
     false,
   );

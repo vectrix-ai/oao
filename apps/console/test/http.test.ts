@@ -1017,6 +1017,7 @@ describe("HTTP console adapter", () => {
       presetId: "preset/1",
       contextWindow: 250_000,
       maxOutputTokens: 128_000,
+      maxPromptCachePrefixChars: 800_000,
       createdByPrincipalId: CONTEXT.principal.id,
       createdAt: "2026-11-13T00:00:00.000Z",
     };
@@ -1045,7 +1046,11 @@ describe("HTTP console adapter", () => {
     expect(fetchMock.mock.calls.at(-1)?.[0]).toBe(
       `/v1/projects/${PROJECT_ID}/model-presets/preset%2F1/limits?limit=200&cursor=older%2Flimits`,
     );
-    const input = { contextWindow: 250_000, maxOutputTokens: null };
+    const input = {
+      contextWindow: 250_000,
+      maxOutputTokens: null,
+      maxPromptCachePrefixChars: 800_000,
+    };
     await api.setModelPresetLimits("preset/1", input);
     const init = fetchMock.mock.calls.at(-1)?.[1] as RequestInit;
     expect(fetchMock.mock.calls.at(-1)?.[0]).toBe(
