@@ -48,7 +48,7 @@ model.
 
 1. Open **Models**.
 2. Select **Add provider**.
-3. Choose **OpenRouter**, **OpenRouter EU (EU-only inference)**, **OpenAI**,
+3. Choose **OpenRouter**, **OpenRouter EU (Europe in-region routing)**, **OpenAI**,
    **Anthropic**, **xAI (Grok)**, or **Amazon Bedrock**.
 4. Enter a stable project-local key, display name, and API key.
 5. Select **Add provider**.
@@ -157,22 +157,30 @@ contract; OAO's versioned agent tools remain available.
 ### OpenRouter EU
 
 Use OpenRouter EU when prompts and completions must be processed inside Europe.
-It is OpenRouter's API on its EU host, `https://eu.openrouter.ai/api/v1`:
-OpenRouter sends each request only to providers inside the region and fails
-the request rather than send it elsewhere when no provider there can serve it.
-A plain **OpenRouter** connection uses the global host, which may route a
-request to any region.
+It is OpenRouter's API on its EU host, `https://eu.openrouter.ai/api/v1`, where
+Europe means the EU/EEA, the UK, and Switzerland. OpenRouter sends each request
+only to its shared provider endpoints in that region and fails the request
+rather than send it elsewhere when none of them can serve it. A plain
+**OpenRouter** connection uses the global host, which may route a request to
+any region.
+
+The guarantee covers OpenRouter's shared endpoints. A request served by your
+own bring-your-own-key (BYOK) deployment, such as an Azure OpenAI resource
+added to your OpenRouter account, runs wherever you provisioned that
+deployment. Keep those deployments in a European region; OpenRouter cannot move
+them. See
+[BYOK with in-region routing](https://openrouter.ai/docs/guides/features/in-region-routing#byok-with-in-region-routing).
 
 1. Make sure your OpenRouter account is on a plan that includes EU in-region
    routing. OpenRouter offers it on its Business and Enterprise plans; see
    [OpenRouter's in-region routing guide](https://openrouter.ai/docs/guides/features/in-region-routing).
 2. Create an OpenRouter API key, or reuse an existing one: the same key works
    on both hosts.
-3. Add a provider of type **OpenRouter EU (EU-only inference)** and paste the
+3. Add a provider of type **OpenRouter EU (Europe in-region routing)** and paste the
    key as the API key.
 
 OAO reads the catalog from the EU host's `/models` and `/presets`, so the
-**Model** picker offers only the models OpenRouter can serve in the EU.
+**Model** picker offers only the models OpenRouter can serve in Europe.
 Presets store the model as `openrouter-eu/<model>`, for example
 `openrouter-eu/mistralai/mistral-medium-3.1`, and saved OpenRouter presets as
 `openrouter-eu/@preset/<slug>`. Every model call goes to the EU host, with the
@@ -183,14 +191,15 @@ as for OpenRouter.
   hosts. To move an agent from OpenRouter to OpenRouter EU, add an
   OpenRouter EU connection, create a new preset from it, and publish a new
   agent version.
-- An upstream allowlist or preference order that names a provider without an
-  EU endpoint makes every request fail. Pin a regional endpoint by its regional
-  slug, for example `amazon-bedrock/eu-west-1`; OpenRouter does not pin a
-  regional endpoint from a bare slug such as `amazon-bedrock`.
+- An upstream allowlist or preference order that names only providers without
+  a European endpoint makes every request fail. OAO's routing policy accepts
+  plain provider slugs such as `amazon-bedrock`, which do not pin one of a
+  provider's regional endpoints; OpenRouter's regional slugs, such as
+  `amazon-bedrock/eu-west-1`, cannot be saved in a preset yet.
 - OpenRouter documents features that the EU host does not offer, such as
   server-side web search and file tools. OAO's agent tools do not depend on
   them.
-- To make sure a key can only be used in the EU, restrict its allowed data
+- To make sure a key can only be used in Europe, restrict its allowed data
   regions to Europe in an OpenRouter guardrail. Requests to the global host
   with that key are then refused.
 
@@ -485,7 +494,7 @@ project provider key server-side and fetches OpenRouter's live `/models` catalog
 plus saved `/presets`, exposing saved presets as `openrouter/@preset/<slug>`
 options. OpenRouter EU connections read the same two lists from
 `https://eu.openrouter.ai/api/v1`, which lists only the models OpenRouter can
-serve in the EU, as `openrouter-eu/<model>` and
+serve in Europe, as `openrouter-eu/<model>` and
 `openrouter-eu/@preset/<slug>`. For direct OpenAI and Anthropic connections, OAO decrypts the selected
 project key server-side and fetches the provider's live `/v1/models` catalog.
 For xAI, OAO fetches `/v1/language-models` and exposes text-output entries as
@@ -692,8 +701,8 @@ Search `/model-catalog` with the intended provider connection. OpenRouter,
 OpenRouter EU, OpenAI, Anthropic, xAI, and Amazon Bedrock use separate catalogs
 and prefixes. If an OpenRouter model or saved preset is missing, confirm the
 provider API key can read the OpenRouter catalog. If a model is missing from an
-OpenRouter EU connection, OpenRouter has no provider that serves it inside the
-EU; check
+OpenRouter EU connection, OpenRouter has no provider that serves it inside
+Europe; check
 [OpenRouter's EU model list](https://openrouter.ai/models?region=eu). If every
 OpenRouter EU call fails while the same key works on OpenRouter, confirm the
 account's plan includes EU in-region routing. If a direct OpenAI model is missing, confirm the selected key can list

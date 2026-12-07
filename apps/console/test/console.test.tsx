@@ -3515,7 +3515,7 @@ describe("management console", () => {
       "openrouter-eu",
     );
     expect(create.getByLabelText("Provider type")).toHaveDisplayValue(
-      "OpenRouter EU (EU-only inference)",
+      "OpenRouter EU (Europe in-region routing)",
     );
     await user.type(create.getByLabelText(/^Connection key/u), "openrouter-eu");
     await user.type(create.getByLabelText("Display name"), "OpenRouter EU");

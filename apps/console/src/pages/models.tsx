@@ -1934,7 +1934,7 @@ function CreateProviderDialog({
         >
           <option value="openrouter">OpenRouter</option>
           <option value="openrouter-eu">
-            OpenRouter EU (EU-only inference)
+            OpenRouter EU (Europe in-region routing)
           </option>
           <option value="openai">OpenAI</option>
           <option value="anthropic">Anthropic</option>

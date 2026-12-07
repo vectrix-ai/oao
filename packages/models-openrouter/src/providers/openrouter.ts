@@ -39,9 +39,10 @@ export const OPENROUTER_EU_PREFIX = "openrouter-eu/";
 const OPENROUTER_API_URL = "https://openrouter.ai/api/v1";
 /**
  * OpenRouter's EU in-region host. It takes the same API key, model IDs, and
- * request shape as the global host, routes only to providers inside the EU,
- * and fails a request rather than send it out of the region. Its `/models`
- * lists only the models it can serve there. OpenRouter offers it on its
+ * request shape as the global host, routes only to OpenRouter's shared
+ * provider endpoints in Europe (the EU/EEA, the UK, and Switzerland) or the
+ * account's own BYOK deployments, and fails a request rather than send it out
+ * of the region. Its `/models` lists only the models it can serve there. OpenRouter offers it on its
  * Business and Enterprise plans.
  */
 const OPENROUTER_EU_API_URL = "https://eu.openrouter.ai/api/v1";
@@ -71,13 +72,6 @@ const OPENROUTER_ENDPOINTS: Readonly<
     label: "OpenRouter EU",
   },
 };
-
-/** The API base URL a project connection of this OpenRouter type calls. */
-export function openRouterBaseUrl(
-  providerType: OpenRouterProviderType,
-): string {
-  return OPENROUTER_ENDPOINTS[providerType].baseUrl;
-}
 
 type OpenRouterModel = Model<"openai-responses">;
 

@@ -338,8 +338,9 @@ not require a hard-coded OAO catalog update, but reasoning controls appear only
 after OAO can identify the model's supported effort levels.
 
 OpenRouter EU (`openrouter-eu`) connections call OpenRouter's EU host,
-`https://eu.openrouter.ai/api/v1`, which serves requests only from providers
-inside the EU. Their catalog lists the models that host can serve as
+`https://eu.openrouter.ai/api/v1`, which serves requests only from OpenRouter's
+shared provider endpoints in Europe (the EU/EEA, the UK, and Switzerland) or
+from your own BYOK deployments. Their catalog lists the models that host can serve as
 `openrouter-eu/<model>` and saved presets as `openrouter-eu/@preset/<slug>`.
 Their presets take the same routing policy as OpenRouter presets and reject
 `settings` with `400`. See

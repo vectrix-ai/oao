@@ -359,7 +359,10 @@ export async function runSetup(options: SetupOptions): Promise<SetupResult> {
     const providerType = (state.providerType ??
       (await io.select("Choose a model provider", [
         { label: "OpenRouter", value: "openrouter" },
-        { label: "OpenRouter EU (EU-only inference)", value: "openrouter-eu" },
+        {
+          label: "OpenRouter EU (Europe in-region routing)",
+          value: "openrouter-eu",
+        },
         { label: "OpenAI", value: "openai" },
         { label: "Anthropic", value: "anthropic" },
         { label: "xAI (Grok)", value: "xai" },

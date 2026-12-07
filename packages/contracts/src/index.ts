@@ -3892,9 +3892,10 @@ export type ModelProviderType = v.InferOutput<typeof ModelProviderTypeSchema>;
 
 /**
  * Provider types served by OpenRouter. `openrouter-eu` is the same API on
- * OpenRouter's EU host, which routes every request to providers inside the
- * EU and fails rather than leave the region; it shares OpenRouter's routing
- * policy and preset references.
+ * OpenRouter's EU host, which routes requests only to its shared provider
+ * endpoints in Europe (or the account's own BYOK deployments) and fails
+ * rather than leave the region; it shares OpenRouter's routing policy and
+ * preset references.
  */
 export type OpenRouterProviderType = Extract<
   ModelProviderType,

@@ -26,7 +26,7 @@ and stream their progress into your application.
   [current limitations](docs/reference/mvp-limitations.mdx) for sandbox
   residency caveats.
 - **Any model provider, per agent.** Connect **OpenRouter** (including
-  open-weight models, and **OpenRouter EU** for EU-only inference), **OpenAI**, **Anthropic**, **xAI (Grok)**, or **Amazon Bedrock**, then give
+  open-weight models, and **OpenRouter EU** for inference routed inside Europe), **OpenAI**, **Anthropic**, **xAI (Grok)**, or **Amazon Bedrock**, then give
   each agent the model preset that fits its job. A coordinator on one provider
   can delegate to agents on another.
 - **Plain HTTP + SSE API.** Create sessions, submit turns, and resume live event
