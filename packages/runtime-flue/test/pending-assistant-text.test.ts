@@ -547,3 +547,56 @@ test("a Harness Operation commits its turn's text before its scratch conversatio
   assert.deepEqual(output, { output: { shipmentReference: "S-1" } });
   assert.deepEqual(order, ["commit:Extracting the shipment.", "scratch"]);
 });
+
+test("publishAllForSubmission flushes pre-steer text and replyAfterCommittedText keeps only post-steer text", async () => {
+  const pending = runtimeTesting.createPendingAssistantText();
+  const committed: {
+    readonly toolCallId: string;
+    readonly text: string;
+  }[] = [];
+  pending.observe(
+    turn("steer-sub-1", [
+      { type: "text", text: "Checking order 100 first." },
+      { type: "toolCall", id: "tool-1", name: "lookup" },
+    ]),
+  );
+  await pending.publishAllForSubmission(
+    "steer-sub-1",
+    "steer:00000000-0000-4000-8000-0000000000aa",
+    async (segments) => {
+      committed.push(...segments);
+      return true;
+    },
+  );
+  assert.deepEqual(committed, [
+    {
+      toolCallId: "steer:00000000-0000-4000-8000-0000000000aa",
+      text: "Checking order 100 first.",
+    },
+  ]);
+  assert.equal(pending.endsWithReply("steer-sub-1"), false);
+
+  // A subsequent model turn after steering produces the post-steer reply.
+  pending.observe(
+    turn("steer-sub-1", [
+      { type: "text", text: "Switched to order 200 and finished." },
+    ]),
+  );
+  assert.equal(pending.endsWithReply("steer-sub-1"), true);
+
+  // Whether Flue's reply.text contains both turns joined or only the last turn,
+  // replyAfterCommittedText must return only the post-steer reply without duplicating pre-steer text.
+  const { replyAfterCommittedText } = runtimeTesting;
+  const joinedReply =
+    "Checking order 100 first.\n\nSwitched to order 200 and finished.";
+  assert.equal(
+    replyAfterCommittedText(joinedReply, ["Checking order 100 first."]),
+    "Switched to order 200 and finished.",
+  );
+  assert.equal(
+    replyAfterCommittedText("Switched to order 200 and finished.", [
+      "Checking order 100 first.",
+    ]),
+    "Switched to order 200 and finished.",
+  );
+});

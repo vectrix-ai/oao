@@ -782,11 +782,16 @@ function workspaceFiles(
   for (const message of transcript) {
     const runId = text(message.runId);
     if (!runId) continue;
+    const steeringMessageId = text(message.steeringMessageId);
     const attachments = Array.isArray(message.files) ? message.files : [];
     for (const item of attachments) {
       const attachment = record(item);
       const name = text(attachment.fileName ?? attachment.name);
-      const file = workspacePath(`.oao/attachments/${runId}/${name}`);
+      const file = workspacePath(
+        steeringMessageId
+          ? `.oao/attachments/${runId}/steering/${steeringMessageId}/${name}`
+          : `.oao/attachments/${runId}/${name}`,
+      );
       if (!file) continue;
       const existing = files.get(file.path);
       const storageProviderId = text(attachment.storageProviderId);
@@ -909,12 +914,19 @@ function sessionDetail(
           };
         },
       );
+      const deliveryKind = text(message.deliveryKind);
       return {
         id: text(message.id, `message-${index}`),
         kind: timelineKind(role),
         source: "message",
         title:
-          role === "user" ? "User" : role === "tool" ? "Tool" : "Assistant",
+          role === "user"
+            ? deliveryKind === "steer"
+              ? "User (steer)"
+              : "User"
+            : role === "tool"
+              ? "Tool"
+              : "Assistant",
         summary: text(message.redactedContent, "Redacted message"),
         createdAt: text(message.createdAt, summary.createdAt),
         durationMs: null,
@@ -1456,6 +1468,52 @@ function sessionDetail(
     suggestion: sessionSuggestion(value.suggestion),
     runs,
     transcript: transcriptRecords,
+    steeringMessages: (Array.isArray(value.steeringMessages)
+      ? value.steeringMessages
+      : []
+    ).map((entry) => {
+      const steer = record(entry);
+      const rawState = text(steer.state, "queued");
+      const state =
+        rawState === "queued" ||
+        rawState === "dispatched" ||
+        rawState === "applied" ||
+        rawState === "promoted" ||
+        rawState === "cancelled"
+          ? rawState
+          : "queued";
+      const rawWaitingOn = steer.waitingOn;
+      const waitingOn =
+        rawWaitingOn === "approval" ||
+        rawWaitingOn === "tool_call" ||
+        rawWaitingOn === "delegation"
+          ? rawWaitingOn
+          : null;
+      return {
+        id: text(steer.id),
+        organizationId: text(steer.organizationId),
+        projectId: text(steer.projectId),
+        runId: text(steer.runId),
+        threadId: text(steer.threadId),
+        sessionId: text(steer.sessionId, summary.id),
+        messageId: text(steer.messageId),
+        createdByPrincipalId: text(steer.createdByPrincipalId),
+        mode: text(steer.mode) === "interrupt" ? "interrupt" : "steer",
+        onSettled:
+          text(steer.onSettled) === "create_run" ? "create_run" : "reject",
+        cancelPendingApprovals: steer.cancelPendingApprovals === true,
+        state,
+        waitingOn,
+        promotedRunId:
+          typeof steer.promotedRunId === "string" ? steer.promotedRunId : null,
+        redactedContent: text(steer.redactedContent),
+        createdAt: text(steer.createdAt, summary.createdAt),
+        dispatchedAt:
+          typeof steer.dispatchedAt === "string" ? steer.dispatchedAt : null,
+        appliedAt: typeof steer.appliedAt === "string" ? steer.appliedAt : null,
+        updatedAt: text(steer.updatedAt, summary.createdAt),
+      };
+    }),
     pendingWork: Array.isArray(value.pendingWork)
       ? value.pendingWork.map(record)
       : [],
@@ -2113,6 +2171,10 @@ export class HttpConsoleApi implements ConsoleApi {
         body: JSON.stringify({
           message: input.message,
           ...(input.files?.length ? { files: input.files } : {}),
+          ...(input.mode ? { mode: input.mode } : {}),
+          ...(input.cancelPendingApprovals
+            ? { cancelPendingApprovals: true }
+            : {}),
         }),
       },
     );

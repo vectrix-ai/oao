@@ -1072,15 +1072,21 @@ Open a session and use:
   time. The overview boxes active timers in a red live status badge with a play
   icon, and the detail view colors its active counter red as well. The timer
   updates every second while the run is active and freezes when the run settles.
-- The message composer for another durable run after the latest run settles.
-  Select **Send** or press <kbd>Command</kbd>+<kbd>Enter</kbd>; Enter by itself
-  adds a new line. On viewports 1024px wide or narrower, or 820px tall or
-  shorter, the composer starts
-  minimized as a single **Send a message to the agent** bar so it does not
-  cover the transcript; select it to open the form, and use **Minimize
-  composer** to fold it away again. A draft and any attached files survive
-  minimizing. The session header is also more compact there: the ID eyebrow is
-  hidden and the fact strip scrolls horizontally in one row.
+- The message composer stays available both after a run settles and while a run
+  is active. On an active run, choose a delivery mode: **Steer active run**
+  (injects at the next turn boundary, with an opt-in checkbox to deny pending
+  approvals when the run is waiting for approval), **Queue follow-up run**
+  (runs after earlier runs settle), or **Interrupt & replace** (cancels the
+  active run and starts a priority replacement run). Pending steering messages
+  appear above the message box with their state and wait reason until applied.
+  Select **Send** (or **Steer** / **Queue** / **Interrupt**) or press
+  <kbd>Command</kbd>+<kbd>Enter</kbd>; Enter by itself adds a new line. On
+  viewports 1024px wide or narrower, or 820px tall or shorter, the composer
+  starts minimized as a single bar so it does not cover the transcript; select
+  it to open the form, and use **Minimize composer** to fold it away again. A
+  draft and any attached files survive minimizing. The session header is also
+  more compact there: the ID eyebrow is hidden and the fact strip scrolls
+  horizontally in one row.
 - **Debug** for a chronological waterfall assembled from timeline entries,
   public product events, model invocations, caller tool calls, sandbox commands,
   approvals, and sandboxes. Sandbox activity includes its model-facing

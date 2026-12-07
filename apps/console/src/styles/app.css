@@ -2109,6 +2109,73 @@ code.mcp-connection-card-subtitle {
 .composer--waiting p {
   margin: 0;
 }
+.composer-live {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  font-size: 12px;
+  color: var(--text-2);
+}
+.composer-live-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.composer-live-status svg {
+  flex: none;
+  color: var(--text-3);
+}
+.composer-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--text-3);
+}
+.composer-mode .select {
+  width: auto;
+  min-width: 170px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  font-size: 12px;
+}
+.composer-approval-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: 12px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.composer-pending-steers {
+  display: grid;
+  gap: 6px;
+  padding: var(--sp-2);
+  border: var(--bw-control) dashed var(--line);
+  background: var(--surface-2);
+}
+.composer-pending-steer {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: 12px;
+  min-width: 0;
+}
+.composer-pending-steer-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.composer-pending-steer-wait {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-3);
+}
 
 /* ---------- Session panel ---------- */
 .session-panel {
