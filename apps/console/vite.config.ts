@@ -45,6 +45,10 @@ export default defineConfig(({ mode }) => {
       setupFiles: "./test/setup.ts",
       include: ["test/**/*.test.ts", "test/**/*.test.tsx"],
       css: true,
+      // Multi-dialog jsdom flows with full CSS parsing take ~1-1.5s locally
+      // and can cross Vitest's 5s default under parallel CI load (leaving
+      // in-flight userEvent.type calls to leak keystrokes into the next test).
+      testTimeout: 20_000,
     },
   };
 });
