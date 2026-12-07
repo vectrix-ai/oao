@@ -13,6 +13,7 @@ import type {
   ModelCatalogEntry,
   ModelPriceRates,
   ModelRoutingPolicy,
+  OpenRouterProviderType,
 } from "@oao/contracts";
 import * as v from "valibot";
 import {
@@ -34,9 +35,49 @@ import {
 } from "./shared.js";
 
 export const OPENROUTER_PREFIX = "openrouter/";
-const OPENROUTER_PRESET_PREFIX = "openrouter/@preset/";
+export const OPENROUTER_EU_PREFIX = "openrouter-eu/";
 const OPENROUTER_API_URL = "https://openrouter.ai/api/v1";
+/**
+ * OpenRouter's EU in-region host. It takes the same API key, model IDs, and
+ * request shape as the global host, routes only to providers inside the EU,
+ * and fails a request rather than send it out of the region. Its `/models`
+ * lists only the models it can serve there. OpenRouter offers it on its
+ * Business and Enterprise plans.
+ */
+const OPENROUTER_EU_API_URL = "https://eu.openrouter.ai/api/v1";
 const OPENROUTER_PAGE_SIZE = 1_000;
+
+interface OpenRouterEndpoint {
+  readonly providerType: OpenRouterProviderType;
+  /** Prefix of the approved model reference, such as `openrouter/`. */
+  readonly prefix: string;
+  readonly baseUrl: string;
+  readonly label: string;
+}
+
+const OPENROUTER_ENDPOINTS: Readonly<
+  Record<OpenRouterProviderType, OpenRouterEndpoint>
+> = {
+  openrouter: {
+    providerType: "openrouter",
+    prefix: OPENROUTER_PREFIX,
+    baseUrl: OPENROUTER_API_URL,
+    label: "OpenRouter",
+  },
+  "openrouter-eu": {
+    providerType: "openrouter-eu",
+    prefix: OPENROUTER_EU_PREFIX,
+    baseUrl: OPENROUTER_EU_API_URL,
+    label: "OpenRouter EU",
+  },
+};
+
+/** The API base URL a project connection of this OpenRouter type calls. */
+export function openRouterBaseUrl(
+  providerType: OpenRouterProviderType,
+): string {
+  return OPENROUTER_ENDPOINTS[providerType].baseUrl;
+}
 
 type OpenRouterModel = Model<"openai-responses">;
 
@@ -299,11 +340,12 @@ interface OpenRouterModelResponse {
 }
 
 async function openRouterJson(
+  baseUrl: string,
   path: string,
   apiKey: string,
   fetcher: Fetcher,
 ): Promise<OpenRouterModelResponse> {
-  const response = await fetcher(`${OPENROUTER_API_URL}${path}`, {
+  const response = await fetcher(`${baseUrl}${path}`, {
     headers: {
       accept: "application/json",
       authorization: `Bearer ${apiKey}`,
@@ -320,6 +362,7 @@ async function openRouterJson(
 }
 
 async function openRouterPages(
+  baseUrl: string,
   path: string,
   apiKey: string,
   fetcher: Fetcher,
@@ -329,6 +372,7 @@ async function openRouterPages(
   for (let offset = 0; ; offset += pageSize) {
     const separator = path.includes("?") ? "&" : "?";
     const page = await openRouterJson(
+      baseUrl,
       `${path}${separator}offset=${offset}&limit=${pageSize}`,
       apiKey,
       fetcher,
@@ -369,7 +413,10 @@ function openRouterListPrice(value: unknown): ModelPriceRates | undefined {
   };
 }
 
-function openRouterModelEntry(input: unknown): ModelCatalogEntry | undefined {
+function openRouterModelEntry(
+  endpoint: OpenRouterEndpoint,
+  input: unknown,
+): ModelCatalogEntry | undefined {
   const model = record(input);
   if (!model) return undefined;
   const catalogId = stringValue(model.id);
@@ -381,8 +428,8 @@ function openRouterModelEntry(input: unknown): ModelCatalogEntry | undefined {
   if (output.length > 0 && !output.includes("text")) return undefined;
   const listPrice = openRouterListPrice(model.pricing);
   return {
-    providerType: "openrouter",
-    model: `${OPENROUTER_PREFIX}${catalogId}`,
+    providerType: endpoint.providerType,
+    model: `${endpoint.prefix}${catalogId}`,
     catalogId,
     name,
     contextWindow:
@@ -397,15 +444,18 @@ function openRouterModelEntry(input: unknown): ModelCatalogEntry | undefined {
   };
 }
 
-function openRouterPresetEntry(input: unknown): ModelCatalogEntry | undefined {
+function openRouterPresetEntry(
+  endpoint: OpenRouterEndpoint,
+  input: unknown,
+): ModelCatalogEntry | undefined {
   const preset = record(input);
   if (!preset) return undefined;
   const slug = stringValue(preset.slug);
   const name = stringValue(preset.name) ?? slug;
   if (!slug) return undefined;
   return {
-    providerType: "openrouter",
-    model: `${OPENROUTER_PRESET_PREFIX}${slug}`,
+    providerType: endpoint.providerType,
+    model: `${endpoint.prefix}@preset/${slug}`,
     catalogId: `@preset/${slug}`,
     name: `Preset: ${name}`,
     contextWindow: null,
@@ -422,27 +472,37 @@ export async function listOpenRouterModelCatalog(input: {
   readonly search?: string;
   readonly limit?: number;
   readonly fetcher?: Fetcher;
+  /** Defaults to the global `openrouter` host. */
+  readonly providerType?: OpenRouterProviderType;
 }): Promise<readonly ModelCatalogEntry[]> {
   const fetcher = input.fetcher ?? fetch;
+  const endpoint = OPENROUTER_ENDPOINTS[input.providerType ?? "openrouter"];
   const [models, presets] = await Promise.all([
     openRouterPages(
+      endpoint.baseUrl,
       "/models?output_modalities=text",
       input.apiKey,
       fetcher,
       OPENROUTER_PAGE_SIZE,
     ),
-    openRouterPages("/presets", input.apiKey, fetcher, 100).catch(() => []),
+    openRouterPages(
+      endpoint.baseUrl,
+      "/presets",
+      input.apiKey,
+      fetcher,
+      100,
+    ).catch(() => []),
   ]);
   // OpenRouter can list a saved preset in both, and only /models has its price
   // and context size, so that entry replaces the /presets one.
   const entriesByModel = new Map(
     [
       ...presets.flatMap((item) => {
-        const entry = openRouterPresetEntry(item);
+        const entry = openRouterPresetEntry(endpoint, item);
         return entry ? [entry] : [];
       }),
       ...models.flatMap((item) => {
-        const entry = openRouterModelEntry(item);
+        const entry = openRouterModelEntry(endpoint, item);
         return entry ? [entry] : [];
       }),
     ].map((entry) => [entry.model, entry]),
@@ -453,20 +513,25 @@ export async function listOpenRouterModelCatalog(input: {
   return entries.slice(0, input.limit ?? entries.length);
 }
 
-export function listOpenRouterStaticCatalog(): readonly ModelCatalogEntry[] {
+export function listOpenRouterStaticCatalog(
+  providerType: OpenRouterProviderType = "openrouter",
+): readonly ModelCatalogEntry[] {
+  const endpoint = OPENROUTER_ENDPOINTS[providerType];
   return openRouterModels().map((model) =>
     staticCatalogEntry({
-      providerType: "openrouter",
-      prefix: OPENROUTER_PREFIX,
+      providerType: endpoint.providerType,
+      prefix: endpoint.prefix,
       model,
     }),
   );
 }
 
-function openRouterCatalogId(model: string): string | undefined {
-  return model.startsWith(OPENROUTER_PREFIX)
-    ? model.slice(OPENROUTER_PREFIX.length)
-    : undefined;
+function openRouterCatalogId(
+  model: string,
+  providerType: OpenRouterProviderType,
+): string | undefined {
+  const { prefix } = OPENROUTER_ENDPOINTS[providerType];
+  return model.startsWith(prefix) ? model.slice(prefix.length) : undefined;
 }
 
 function isValidOpenRouterCatalogId(value: string | undefined): boolean {
@@ -477,12 +542,15 @@ function isValidOpenRouterCatalogId(value: string | undefined): boolean {
 }
 
 export function isPinnedOpenRouterModel(model: string): boolean {
-  const catalogId = openRouterCatalogId(model);
+  const catalogId = openRouterCatalogId(model, "openrouter");
   return catalogId !== undefined && OPENROUTER_MODEL_IDS.has(catalogId);
 }
 
-export function isApprovedOpenRouterModel(model: string): boolean {
-  const catalogId = openRouterCatalogId(model);
+export function isApprovedOpenRouterModel(
+  model: string,
+  providerType: OpenRouterProviderType = "openrouter",
+): boolean {
+  const catalogId = openRouterCatalogId(model, providerType);
   return (
     catalogId !== undefined &&
     (OPENROUTER_MODEL_IDS.has(catalogId) ||
@@ -519,13 +587,14 @@ export function toOpenRouterRouting(
 function dynamicOpenRouterModel(input: {
   readonly providerId: string;
   readonly catalogId: string;
+  readonly baseUrl: string;
 }): OpenRouterModel {
   const staticModel = openRouterModels().find(
     (model) => model.id === input.catalogId,
   );
   return deepFreeze(
     staticModel
-      ? { ...staticModel, provider: input.providerId }
+      ? { ...staticModel, provider: input.providerId, baseUrl: input.baseUrl }
       : {
           id: input.catalogId,
           name: input.catalogId.startsWith("@preset/")
@@ -533,7 +602,7 @@ function dynamicOpenRouterModel(input: {
             : input.catalogId,
           api: "openai-responses",
           provider: input.providerId,
-          baseUrl: OPENROUTER_API_URL,
+          baseUrl: input.baseUrl,
           // A preset or unpinned model decides its reasoning on OpenRouter.
           reasoning: false,
           input: ["text"],
@@ -551,17 +620,26 @@ function dynamicOpenRouterModel(input: {
 export function createOpenRouterProjectProvider(
   input: CreateProjectProviderInput & {
     readonly routing: OpenRouterRouting | undefined;
+    /** Defaults to the global `openrouter` host. */
+    readonly providerType?: OpenRouterProviderType;
   },
 ): Provider<"openai-responses"> {
   const native = openrouterProvider();
+  const endpoint = OPENROUTER_ENDPOINTS[input.providerType ?? "openrouter"];
   return withOpenRouterRequests(
     createProvider({
       id: input.providerId,
-      name: `${native.name} (${input.label})`,
-      baseUrl: OPENROUTER_API_URL,
+      name: `${endpoint.label} (${input.label})`,
+      baseUrl: endpoint.baseUrl,
       ...(native.headers ? { headers: native.headers } : {}),
-      auth: credentialAuth("openrouter", input.apiKey),
-      models: [dynamicOpenRouterModel(input)],
+      auth: credentialAuth(endpoint.providerType, input.apiKey),
+      models: [
+        dynamicOpenRouterModel({
+          providerId: input.providerId,
+          catalogId: input.catalogId,
+          baseUrl: endpoint.baseUrl,
+        }),
+      ],
       api: openAIResponsesApi(),
     }),
     input.routing,

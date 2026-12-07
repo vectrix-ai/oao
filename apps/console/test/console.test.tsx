@@ -3490,6 +3490,83 @@ describe("management console", () => {
     expect(document.body.textContent).not.toContain("sk-openai-rotated-value");
   });
 
+  it("adds an OpenRouter EU provider whose presets keep OpenRouter routing controls", async () => {
+    class EuTrackingApi extends DemoConsoleApi {
+      lastPresetInput:
+        Parameters<DemoConsoleApi["createModelPreset"]>[0] | undefined;
+      override async createModelPreset(
+        input: Parameters<DemoConsoleApi["createModelPreset"]>[0],
+      ) {
+        this.lastPresetInput = input;
+        return super.createModelPreset(input);
+      }
+    }
+    const user = userEvent.setup();
+    const api = new EuTrackingApi({ eventDelayMs: 60_000 });
+    renderConsole("/models", api);
+    await user.click(
+      await screen.findByRole("button", { name: "Add provider" }),
+    );
+    const create = within(
+      screen.getByRole("dialog", { name: "Add model provider" }),
+    );
+    await user.selectOptions(
+      create.getByLabelText("Provider type"),
+      "openrouter-eu",
+    );
+    expect(create.getByLabelText("Provider type")).toHaveDisplayValue(
+      "OpenRouter EU (EU-only inference)",
+    );
+    await user.type(create.getByLabelText(/^Connection key/u), "openrouter-eu");
+    await user.type(create.getByLabelText("Display name"), "OpenRouter EU");
+    await user.type(
+      create.getByLabelText(/^API key/u),
+      "sk-or-eu-secret-value",
+    );
+    await user.click(create.getByRole("button", { name: "Add provider" }));
+    expect(await screen.findByText("OpenRouter EU")).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("sk-or-eu-secret-value");
+
+    await user.click(screen.getByRole("button", { name: "Add model preset" }));
+    const preset = within(
+      screen.getByRole("dialog", { name: "Add model preset" }),
+    );
+    const euOption = preset.getByRole("option", {
+      name: "OpenRouter EU — openrouter-eu",
+    }) as HTMLOptionElement;
+    await user.selectOptions(
+      preset.getByLabelText("Provider connection"),
+      euOption.value,
+    );
+    const model = preset.getByRole("combobox", { name: /^Model/u });
+    await user.click(model);
+    await user.type(model, "mistral");
+    await user.click(
+      await preset.findByRole("option", { name: /Mistral Medium 3\.1/u }),
+    );
+    expect(
+      preset.getByText(/^openrouter-eu\/mistralai\/mistral-medium-3\.1/u),
+    ).toBeInTheDocument();
+    expect(
+      preset.queryByText(
+        /Direct provider presets use their selected connection/u,
+      ),
+    ).not.toBeInTheDocument();
+    await user.click(preset.getByText("Routing and data policy"));
+    await user.selectOptions(
+      preset.getByLabelText("Zero data retention"),
+      "yes",
+    );
+    await user.click(preset.getByRole("button", { name: "Add model preset" }));
+    await waitFor(() =>
+      expect(api.lastPresetInput?.model).toBe(
+        "openrouter-eu/mistralai/mistral-medium-3.1",
+      ),
+    );
+    expect(api.lastPresetInput?.routing).toEqual({ zeroDataRetention: true });
+    expect(api.lastPresetInput?.settings ?? null).toBeNull();
+  });
+
   it("adds an Anthropic provider and saves capability-aware Claude settings", async () => {
     class AnthropicTrackingApi extends DemoConsoleApi {
       anthropicCatalogLoads = 0;

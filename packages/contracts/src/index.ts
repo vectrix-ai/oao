@@ -2526,6 +2526,7 @@ export const ModelRoutingPolicySchema = v.strictObject({
 export const ModelPresetOriginSchema = v.picklist(["deployment", "project"]);
 export const ModelProviderTypeSchema = v.picklist([
   "openrouter",
+  "openrouter-eu",
   "openai",
   "anthropic",
   "xai",
@@ -3713,8 +3714,8 @@ export const CreateModelPresetInputSchema = v.strictObject({
     v.minLength(1),
     v.maxLength(300),
     v.regex(
-      /^(?:openrouter\/(?:@preset\/)?[a-zA-Z0-9~][a-zA-Z0-9._:~/-]*|(?:openai|anthropic|xai|bedrock)\/[a-z0-9~][a-z0-9._:~/-]*)$/u,
-      "model must be an approved OpenRouter, OpenAI, Anthropic, xAI, or Bedrock model or OpenRouter preset reference",
+      /^(?:openrouter(?:-eu)?\/(?:@preset\/)?[a-zA-Z0-9~][a-zA-Z0-9._:~/-]*|(?:openai|anthropic|xai|bedrock)\/[a-z0-9~][a-z0-9._:~/-]*)$/u,
+      "model must be an approved OpenRouter, OpenRouter EU, OpenAI, Anthropic, xAI, or Bedrock model or OpenRouter preset reference",
     ),
   ),
   routing: v.optional(ModelRoutingPolicySchema, {}),
@@ -3888,6 +3889,23 @@ export type PublicPrincipal = v.InferOutput<typeof PublicPrincipalSchema>;
 export type AuthLogoutResult = v.InferOutput<typeof AuthLogoutResultSchema>;
 export type ModelPresetOrigin = v.InferOutput<typeof ModelPresetOriginSchema>;
 export type ModelProviderType = v.InferOutput<typeof ModelProviderTypeSchema>;
+
+/**
+ * Provider types served by OpenRouter. `openrouter-eu` is the same API on
+ * OpenRouter's EU host, which routes every request to providers inside the
+ * EU and fails rather than leave the region; it shares OpenRouter's routing
+ * policy and preset references.
+ */
+export type OpenRouterProviderType = Extract<
+  ModelProviderType,
+  "openrouter" | "openrouter-eu"
+>;
+
+export function isOpenRouterProviderType(
+  providerType: string | null | undefined,
+): providerType is OpenRouterProviderType {
+  return providerType === "openrouter" || providerType === "openrouter-eu";
+}
 export type McpTransport = v.InferOutput<typeof McpTransportSchema>;
 export type McpLifecycleStatus = v.InferOutput<typeof McpLifecycleStatusSchema>;
 export type McpCredentialKind = v.InferOutput<typeof McpCredentialKindSchema>;

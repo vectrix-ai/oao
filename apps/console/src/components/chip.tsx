@@ -24,6 +24,7 @@ const toneByStatus: Record<string, ChipTone> = {
   openai: "info",
   anthropic: "info",
   openrouter: "info",
+  "openrouter-eu": "info",
   xai: "info",
   bedrock: "info",
   project: "info",

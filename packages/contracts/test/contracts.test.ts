@@ -44,6 +44,8 @@ import {
   mcpDestinationContains,
   mcpPathWithin,
   CreateProjectInputSchema,
+  ModelProviderTypeSchema,
+  isOpenRouterProviderType,
 } from "../src/index.js";
 
 const id = "00000000-0000-4000-8000-000000000001";
@@ -577,6 +579,32 @@ test("model preset input requires a versioned key and supported routing", () => 
       model: "xai/grok-4.6",
     }).model,
     "xai/grok-4.6",
+  );
+  assert.equal(
+    parseCreateModelPresetInput({
+      key: "claude-sonnet-4-6-eu-v1",
+      displayName: "Claude Sonnet 4.6 (EU)",
+      providerId: "55555555-5555-4555-8555-555555555555",
+      model: "openrouter-eu/anthropic/claude-sonnet-4.6",
+    }).model,
+    "openrouter-eu/anthropic/claude-sonnet-4.6",
+  );
+  assert.equal(
+    parseCreateModelPresetInput({
+      key: "eu-support-v1",
+      displayName: "EU support preset",
+      providerId: "55555555-5555-4555-8555-555555555555",
+      model: "openrouter-eu/@preset/eu-support",
+    }).model,
+    "openrouter-eu/@preset/eu-support",
+  );
+  assert.throws(() =>
+    parseCreateModelPresetInput({
+      key: "eu-typo-v1",
+      displayName: "Typo",
+      providerId: "55555555-5555-4555-8555-555555555555",
+      model: "openrouter-us/anthropic/claude-sonnet-4.6",
+    }),
   );
   assert.equal(
     parseCreateModelPresetInput({
@@ -1509,4 +1537,16 @@ test("EventStreamFromSchema accepts beginning and now only", () => {
   assert.equal(v.parse(EventStreamFromSchema, "beginning"), "beginning");
   assert.equal(v.parse(EventStreamFromSchema, "now"), "now");
   assert.equal(v.safeParse(EventStreamFromSchema, "latest").success, false);
+});
+
+test("OpenRouter EU is its own provider type served by OpenRouter", () => {
+  assert.equal(
+    v.parse(ModelProviderTypeSchema, "openrouter-eu"),
+    "openrouter-eu",
+  );
+  assert.equal(isOpenRouterProviderType("openrouter"), true);
+  assert.equal(isOpenRouterProviderType("openrouter-eu"), true);
+  assert.equal(isOpenRouterProviderType("openai"), false);
+  assert.equal(isOpenRouterProviderType(undefined), false);
+  assert.equal(isOpenRouterProviderType(null), false);
 });

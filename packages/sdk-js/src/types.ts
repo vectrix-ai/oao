@@ -521,14 +521,14 @@ export interface ModelPresetPage extends Page<ModelPreset> {
 export interface ModelCatalogPage extends Page<ModelCatalogEntry> {
   readonly providerId: string;
   readonly providerType:
-    "openrouter" | "openai" | "anthropic" | "xai" | "bedrock";
+    "openrouter" | "openrouter-eu" | "openai" | "anthropic" | "xai" | "bedrock";
 }
 
 export interface CreateProjectModelProviderInput {
   readonly key: string;
   readonly displayName: string;
   readonly providerType:
-    "openrouter" | "openai" | "anthropic" | "xai" | "bedrock";
+    "openrouter" | "openrouter-eu" | "openai" | "anthropic" | "xai" | "bedrock";
   readonly apiKey: string;
 }
 

@@ -3,6 +3,7 @@ import {
   InMemoryArtifactAdapter,
   ProjectArtifactStoreResolver,
 } from "@oao/artifact-s3";
+import { isOpenRouterProviderType } from "@oao/contracts";
 import { createPool, migrate, PostgresWakeNotifier } from "@oao/db-postgres";
 import {
   isApprovedCatalogModel,
@@ -105,8 +106,11 @@ const app = createApiApp({
         ...(input?.search ? { search: input.search } : {}),
         ...(input?.limit === undefined ? {} : { limit: input.limit }),
       };
-      if (input?.providerType === "openrouter")
-        return listOpenRouterModelCatalog(catalogInput);
+      if (isOpenRouterProviderType(input?.providerType))
+        return listOpenRouterModelCatalog({
+          ...catalogInput,
+          providerType: input.providerType,
+        });
       if (input?.providerType === "openai")
         return listOpenAIModelCatalog(catalogInput);
       if (input?.providerType === "anthropic")
@@ -119,19 +123,19 @@ const app = createApiApp({
       const apiKey = input?.apiKey;
       if (
         apiKey &&
-        (providerType === "openrouter" ||
+        (isOpenRouterProviderType(providerType) ||
           providerType === "openai" ||
           providerType === "anthropic" ||
           providerType === "xai")
       ) {
-        const listCatalog =
-          providerType === "openrouter"
-            ? listOpenRouterModelCatalog
-            : providerType === "openai"
-              ? listOpenAIModelCatalog
-              : providerType === "anthropic"
-                ? listAnthropicModelCatalog
-                : listXAIModelCatalog;
+        const listCatalog = isOpenRouterProviderType(providerType)
+          ? (input: { readonly apiKey: string; readonly search: string }) =>
+              listOpenRouterModelCatalog({ ...input, providerType })
+          : providerType === "openai"
+            ? listOpenAIModelCatalog
+            : providerType === "anthropic"
+              ? listAnthropicModelCatalog
+              : listXAIModelCatalog;
         const catalog = await listCatalog({
           apiKey,
           search: model,

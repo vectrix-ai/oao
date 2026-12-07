@@ -353,7 +353,7 @@ Runtime execution requires an organization-shared model provider and a
 organization-shared Daytona provider. There is no credential-free fake execution
 profile.
 
-### OpenRouter, OpenAI, Anthropic, xAI, and Amazon Bedrock models
+### OpenRouter, OpenRouter EU, OpenAI, Anthropic, xAI, and Amazon Bedrock models
 
 Generate one platform encryption key and set it for both the API and runtime:
 
@@ -365,7 +365,7 @@ openssl rand -base64 32
 OAO_CREDENTIAL_ENCRYPTION_KEY=replace-with-generated-base64-value
 ```
 
-Restart the API and runtime, then add an OpenRouter, OpenAI, Anthropic, xAI, or Amazon Bedrock provider on the
+Restart the API and runtime, then add an OpenRouter, OpenRouter EU, OpenAI, Anthropic, xAI, or Amazon Bedrock provider on the
 console **Models** page. Enter provider API keys there; OAO encrypts them before
 storing them in PostgreSQL for the current organization and project. Add a
 model preset linked to that connection. The model selector loads the live
@@ -383,7 +383,9 @@ output-token ceiling, and a supported effort level. Supported direct xAI
 reasoning presets pin text output and a documented Grok reasoning effort. The
 runtime applies these settings to every session using that preset. Amazon
 Bedrock connections take a Bedrock API key and follow the runtime's `AWS_REGION`;
-see [Amazon Bedrock](/models/adding-models#amazon-bedrock).
+see [Amazon Bedrock](/models/adding-models#amazon-bedrock). OpenRouter EU
+connections take an OpenRouter API key and send every model call to
+OpenRouter's EU host; see [OpenRouter EU](/models/adding-models#openrouter-eu).
 
 <Warning>
   Do not set `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,

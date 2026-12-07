@@ -136,7 +136,8 @@ async function readCatalog(
 async function ensureProvider(
   api: SetupApi,
   projectId: string,
-  providerType: "openrouter" | "openai" | "anthropic" | "xai" | "bedrock",
+  providerType:
+    "openrouter" | "openrouter-eu" | "openai" | "anthropic" | "xai" | "bedrock",
   io: SetupIo,
   state: SetupState,
 ): Promise<{
@@ -152,13 +153,15 @@ async function ensureProvider(
     const providerName =
       providerType === "openrouter"
         ? "OpenRouter"
-        : providerType === "openai"
-          ? "OpenAI"
-          : providerType === "anthropic"
-            ? "Anthropic"
-            : providerType === "xai"
-              ? "xAI (Grok)"
-              : "Amazon Bedrock";
+        : providerType === "openrouter-eu"
+          ? "OpenRouter EU"
+          : providerType === "openai"
+            ? "OpenAI"
+            : providerType === "anthropic"
+              ? "Anthropic"
+              : providerType === "xai"
+                ? "xAI (Grok)"
+                : "Amazon Bedrock";
     let apiKey: string | undefined;
     do {
       apiKey = await io.secret(`${providerName} API key`);
@@ -356,11 +359,18 @@ export async function runSetup(options: SetupOptions): Promise<SetupResult> {
     const providerType = (state.providerType ??
       (await io.select("Choose a model provider", [
         { label: "OpenRouter", value: "openrouter" },
+        { label: "OpenRouter EU (EU-only inference)", value: "openrouter-eu" },
         { label: "OpenAI", value: "openai" },
         { label: "Anthropic", value: "anthropic" },
         { label: "xAI (Grok)", value: "xai" },
         { label: "Amazon Bedrock", value: "bedrock" },
-      ]))) as "openrouter" | "openai" | "anthropic" | "xai" | "bedrock";
+      ]))) as
+      | "openrouter"
+      | "openrouter-eu"
+      | "openai"
+      | "anthropic"
+      | "xai"
+      | "bedrock";
     state = { ...state, providerType };
     await saveSetupState(repositoryRoot, state);
     const { provider, catalog } = await ensureProvider(

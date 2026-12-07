@@ -190,7 +190,7 @@ test(
     try {
       await t.test("migration applies cleanly and is idempotent", async () => {
         const first = await migrate(pool);
-        assert.equal(first.applied.length + first.alreadyApplied.length, 67);
+        assert.equal(first.applied.length + first.alreadyApplied.length, 68);
         const second = await migrate(pool);
         assert.deepEqual(second.alreadyApplied, [
           "0001_foundation.sql",
@@ -260,6 +260,7 @@ test(
           "0066_model_preset_limits.sql",
           "0067_runtime_wake_push.sql",
           "0068_replayed_admission_repairs.sql",
+          "0069_openrouter_eu_model_provider.sql",
         ]);
         await seed(pool);
       });
