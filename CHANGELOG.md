@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.0](https://github.com/vectrix-ai/oao/compare/v0.18.0...v0.19.0) (2026-12-07)
+
+
+### Features
+
+* **models:** make promptCache.prefixChars limit configurable per model preset ([#82](https://github.com/vectrix-ai/oao/issues/82)) ([0074c1a](https://github.com/vectrix-ai/oao/commit/0074c1a21abe9f9acbc8a4473694cf86c2a881b2))
+
 ## [0.18.0](https://github.com/vectrix-ai/oao/compare/v0.17.2...v0.18.0) (2026-12-07)
 
 
