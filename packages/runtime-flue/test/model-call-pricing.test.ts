@@ -109,7 +109,39 @@ test("falls back to the catalog's cost without a preset price", async () => {
       cacheWriteMicrounits: 150_000,
       outputMicrounits: 200_000,
     },
+    inputUsdPerMillion: (usage.cost.input / usage.input) * 1_000_000,
   });
+});
+
+test("records unrounded inputUsdPerMillion for small uncached input alongside large cache reads", async () => {
+  // 1 uncached input token at $0.60/M rounds to 1 microunit ($1.00/M if derived
+  // from rounded inputMicrounits), which would skew savings on 100k cached tokens
+  // by 40,000 microunits. Storing the unrounded rate keeps savings exact.
+  const pricing = await modelCallPricing(
+    database([]),
+    dispatch,
+    {
+      input: 1,
+      output: 100,
+      cacheRead: 100_000,
+      cacheWrite: 0,
+      cost: {
+        input: 0.0000006,
+        output: 0.0003,
+        cacheRead: 0.006,
+        cacheWrite: 0,
+        total: 0.0063006,
+      },
+    },
+    new Date(),
+    "anthropic/claude-haiku-4.5",
+    "1h",
+  );
+  assert.equal(pricing.snapshot.source, "catalog");
+  assert.equal(pricing.snapshot.cacheWriteTtl, "1h");
+  assert.ok(
+    Math.abs((pricing.snapshot.inputUsdPerMillion as number) - 0.6) < 1e-9,
+  );
 });
 
 test("says so when nothing can price the call", async () => {

@@ -7,11 +7,18 @@
 -- completions for the same agent/model/hour spread lock contention across 4
 -- rows while keeping read cardinality tiny.
 
-CREATE FUNCTION oao.extract_cache_write_ttl(p_snapshot jsonb) RETURNS text
+SET LOCAL lock_timeout = '5s';
+
+CREATE FUNCTION oao.extract_cache_write_ttl(
+  p_snapshot jsonb,
+  p_safe_request jsonb DEFAULT NULL
+) RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
   SELECT CASE
     WHEN p_snapshot->>'cacheWriteTtl' IN ('1h', '12h', '24h')
       THEN p_snapshot->>'cacheWriteTtl'
+    WHEN p_safe_request->'modelLimits'->>'promptCacheTtl' IN ('1h', '12h', '24h')
+      THEN p_safe_request->'modelLimits'->>'promptCacheTtl'
     ELSE 'default'
   END
 $$;
@@ -98,6 +105,7 @@ CREATE TABLE oao.model_usage_hourly (
   cache_read_cost_microunits bigint NOT NULL DEFAULT 0 CHECK (cache_read_cost_microunits >= 0),
   cache_write_cost_microunits bigint NOT NULL DEFAULT 0 CHECK (cache_write_cost_microunits >= 0),
   output_cost_microunits bigint NOT NULL DEFAULT 0 CHECK (output_cost_microunits >= 0),
+  cached_calls bigint NOT NULL DEFAULT 0 CHECK (cached_calls >= 0),
   estimated_cache_savings_microunits bigint NOT NULL DEFAULT 0,
   cache_savings_calls bigint NOT NULL DEFAULT 0 CHECK (cache_savings_calls >= 0),
   duration_ms bigint NOT NULL DEFAULT 0 CHECK (duration_ms >= 0),
@@ -148,6 +156,7 @@ CREATE TABLE oao.model_usage_daily (
   cache_read_cost_microunits bigint NOT NULL DEFAULT 0 CHECK (cache_read_cost_microunits >= 0),
   cache_write_cost_microunits bigint NOT NULL DEFAULT 0 CHECK (cache_write_cost_microunits >= 0),
   output_cost_microunits bigint NOT NULL DEFAULT 0 CHECK (output_cost_microunits >= 0),
+  cached_calls bigint NOT NULL DEFAULT 0 CHECK (cached_calls >= 0),
   estimated_cache_savings_microunits bigint NOT NULL DEFAULT 0,
   cache_savings_calls bigint NOT NULL DEFAULT 0 CHECK (cache_savings_calls >= 0),
   duration_ms bigint NOT NULL DEFAULT 0 CHECK (duration_ms >= 0),
@@ -185,9 +194,9 @@ CREATE POLICY tenant_isolation ON oao.model_usage_daily
 
 GRANT SELECT, INSERT, UPDATE ON oao.model_usage_hourly, oao.model_usage_daily TO oao_app;
 
-REVOKE ALL ON FUNCTION oao.extract_cache_write_ttl(jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION oao.extract_cache_write_ttl(jsonb,jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION oao.extract_invocation_cache_savings(bigint,bigint,bigint,jsonb) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION oao.extract_cache_write_ttl(jsonb) TO oao_app;
+GRANT EXECUTE ON FUNCTION oao.extract_cache_write_ttl(jsonb,jsonb) TO oao_app;
 GRANT EXECUTE ON FUNCTION oao.extract_invocation_cache_savings(bigint,bigint,bigint,jsonb) TO oao_app;
 
 CREATE FUNCTION oao.record_model_usage_rollup() RETURNS trigger
@@ -216,6 +225,7 @@ DECLARE
   v_cache_read_cost bigint := 0;
   v_cache_write_cost bigint := 0;
   v_output_cost bigint := 0;
+  v_cached_call bigint;
   v_savings bigint;
   v_savings_delta bigint := 0;
   v_savings_calls bigint := 0;
@@ -239,7 +249,7 @@ BEGIN
   v_bucket_hour := date_trunc('hour', NEW.started_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC';
   v_bucket_day := (NEW.started_at AT TIME ZONE 'UTC')::date;
   v_shard := (hashtext(NEW.run_id::text) & 3)::smallint;
-  v_ttl := oao.extract_cache_write_ttl(NEW.pricing_snapshot);
+  v_ttl := oao.extract_cache_write_ttl(NEW.pricing_snapshot, NEW.safe_request);
 
   v_input := COALESCE(NEW.input_tokens, 0);
   v_cache_read := COALESCE(NEW.cache_read_tokens, 0);
@@ -247,6 +257,7 @@ BEGIN
   v_output := COALESCE(NEW.output_tokens, 0);
   v_cost := COALESCE(NEW.cost_microunits, 0);
   v_failed := CASE WHEN NEW.status = 'failed' THEN 1 ELSE 0 END;
+  -- Counts first model invocation attempts; approximate if concurrent calls both claim attempt = 1.
   v_run_delta := CASE WHEN NEW.attempt = 1 THEN 1 ELSE 0 END;
 
   v_unpriced := CASE
@@ -272,6 +283,7 @@ BEGIN
     v_output_cost := GREATEST(0, COALESCE((NEW.pricing_snapshot->'costByKind'->>'outputMicrounits')::bigint, 0));
   END IF;
 
+  v_cached_call := CASE WHEN (v_cache_read + v_cache_write) > 0 THEN 1 ELSE 0 END;
   v_savings := oao.extract_invocation_cache_savings(v_input, v_cache_read, v_cache_write, NEW.pricing_snapshot);
   IF v_savings IS NOT NULL THEN
     v_savings_delta := v_savings;
@@ -289,7 +301,7 @@ BEGIN
     cost_microunits, unpriced_calls, priced_calls, cost_split_calls,
     provider_reported_calls, unavailable_usage_calls,
     input_cost_microunits, cache_read_cost_microunits, cache_write_cost_microunits, output_cost_microunits,
-    estimated_cache_savings_microunits, cache_savings_calls, duration_ms
+    cached_calls, estimated_cache_savings_microunits, cache_savings_calls, duration_ms
   ) VALUES (
     NEW.organization_id, NEW.project_id, v_bucket_hour, v_agent_id, v_model_preset, NEW.model_key, v_ttl, v_shard,
     1, v_failed, v_run_delta,
@@ -297,7 +309,7 @@ BEGIN
     v_cost, v_unpriced, v_priced, v_cost_split_delta,
     v_provider_reported, v_unavailable,
     v_input_cost, v_cache_read_cost, v_cache_write_cost, v_output_cost,
-    v_savings_delta, v_savings_calls, v_duration_ms
+    v_cached_call, v_savings_delta, v_savings_calls, v_duration_ms
   )
   ON CONFLICT (
     organization_id, project_id, bucket_hour, agent_id, model_preset, model_key, cache_write_ttl, shard
@@ -319,6 +331,7 @@ BEGIN
     cache_read_cost_microunits = oao.model_usage_hourly.cache_read_cost_microunits + EXCLUDED.cache_read_cost_microunits,
     cache_write_cost_microunits = oao.model_usage_hourly.cache_write_cost_microunits + EXCLUDED.cache_write_cost_microunits,
     output_cost_microunits = oao.model_usage_hourly.output_cost_microunits + EXCLUDED.output_cost_microunits,
+    cached_calls = oao.model_usage_hourly.cached_calls + EXCLUDED.cached_calls,
     estimated_cache_savings_microunits = oao.model_usage_hourly.estimated_cache_savings_microunits + EXCLUDED.estimated_cache_savings_microunits,
     cache_savings_calls = oao.model_usage_hourly.cache_savings_calls + EXCLUDED.cache_savings_calls,
     duration_ms = oao.model_usage_hourly.duration_ms + EXCLUDED.duration_ms;
@@ -330,7 +343,7 @@ BEGIN
     cost_microunits, unpriced_calls, priced_calls, cost_split_calls,
     provider_reported_calls, unavailable_usage_calls,
     input_cost_microunits, cache_read_cost_microunits, cache_write_cost_microunits, output_cost_microunits,
-    estimated_cache_savings_microunits, cache_savings_calls, duration_ms
+    cached_calls, estimated_cache_savings_microunits, cache_savings_calls, duration_ms
   ) VALUES (
     NEW.organization_id, NEW.project_id, v_bucket_day, v_agent_id, v_model_preset, NEW.model_key, v_ttl, v_shard,
     1, v_failed, v_run_delta,
@@ -338,7 +351,7 @@ BEGIN
     v_cost, v_unpriced, v_priced, v_cost_split_delta,
     v_provider_reported, v_unavailable,
     v_input_cost, v_cache_read_cost, v_cache_write_cost, v_output_cost,
-    v_savings_delta, v_savings_calls, v_duration_ms
+    v_cached_call, v_savings_delta, v_savings_calls, v_duration_ms
   )
   ON CONFLICT (
     organization_id, project_id, bucket_day, agent_id, model_preset, model_key, cache_write_ttl, shard
@@ -360,6 +373,7 @@ BEGIN
     cache_read_cost_microunits = oao.model_usage_daily.cache_read_cost_microunits + EXCLUDED.cache_read_cost_microunits,
     cache_write_cost_microunits = oao.model_usage_daily.cache_write_cost_microunits + EXCLUDED.cache_write_cost_microunits,
     output_cost_microunits = oao.model_usage_daily.output_cost_microunits + EXCLUDED.output_cost_microunits,
+    cached_calls = oao.model_usage_daily.cached_calls + EXCLUDED.cached_calls,
     estimated_cache_savings_microunits = oao.model_usage_daily.estimated_cache_savings_microunits + EXCLUDED.estimated_cache_savings_microunits,
     cache_savings_calls = oao.model_usage_daily.cache_savings_calls + EXCLUDED.cache_savings_calls,
     duration_ms = oao.model_usage_daily.duration_ms + EXCLUDED.duration_ms;
@@ -375,166 +389,199 @@ CREATE TRIGGER model_invocations_usage_rollup
 AFTER INSERT ON oao.model_invocations
 FOR EACH ROW EXECUTE FUNCTION oao.record_model_usage_rollup();
 
--- Backfill existing model_invocations into both rollup tables.
--- The backfill crosses tenants. On Cloud SQL the migration role owns these
--- tables but is not exempt from forced row-level security, so FORCE RLS is
--- lifted inside this transaction only and restored immediately after.
-ALTER TABLE oao.model_invocations NO FORCE ROW LEVEL SECURITY;
-ALTER TABLE oao.runs NO FORCE ROW LEVEL SECURITY;
-ALTER TABLE oao.agent_versions NO FORCE ROW LEVEL SECURITY;
-ALTER TABLE oao.model_usage_hourly NO FORCE ROW LEVEL SECURITY;
-ALTER TABLE oao.model_usage_daily NO FORCE ROW LEVEL SECURITY;
+-- Backfill existing model_invocations per project without relaxing FORCE RLS
+-- or taking AccessExclusiveLock on oao.runs, oao.agent_versions, or
+-- oao.model_invocations. Enumerate projects through oao_auth (which holds
+-- cross-tenant SELECT on oao.projects under Cloud SQL) and run each tenant
+-- backfill with its RLS tenant settings active.
+DO $$
+DECLARE
+  migration_role name := current_user;
+  granted_membership boolean := NOT pg_has_role(current_user, 'oao_auth', 'SET');
+  saved_org text := current_setting('oao.organization_id', true);
+  saved_project text := current_setting('oao.project_id', true);
+  project_org_ids uuid[];
+  project_ids uuid[];
+  i integer;
+BEGIN
+  IF granted_membership THEN
+    EXECUTE format('GRANT oao_auth TO %I WITH SET TRUE, INHERIT TRUE', migration_role);
+  END IF;
 
-WITH enriched AS (
+  SET LOCAL ROLE oao_auth;
   SELECT
-    m.organization_id,
-    m.project_id,
-    date_trunc('hour', m.started_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS bucket_hour,
-    (m.started_at AT TIME ZONE 'UTC')::date AS bucket_day,
-    v.agent_definition_id AS agent_id,
-    COALESCE(v.config->>'modelPreset', '') AS model_preset,
-    m.model_key,
-    oao.extract_cache_write_ttl(m.pricing_snapshot) AS cache_write_ttl,
-    (hashtext(m.run_id::text) & 3)::smallint AS shard,
-    CASE WHEN m.status = 'failed' THEN 1 ELSE 0 END AS failed,
-    CASE WHEN m.attempt = 1 THEN 1 ELSE 0 END AS is_first_run_call,
-    COALESCE(m.input_tokens, 0) AS input_tokens,
-    COALESCE(m.cache_read_tokens, 0) AS cache_read_tokens,
-    COALESCE(m.cache_write_tokens, 0) AS cache_write_tokens,
-    COALESCE(m.output_tokens, 0) AS output_tokens,
-    COALESCE(m.cost_microunits, 0) AS cost_microunits,
-    CASE
-      WHEN COALESCE(m.cost_microunits, 0) = 0
-       AND (
-         COALESCE(m.input_tokens, 0) + COALESCE(m.output_tokens, 0)
-         + COALESCE(m.cache_read_tokens, 0) + COALESCE(m.cache_write_tokens, 0)
-       ) > 0
-       AND COALESCE(m.pricing_snapshot->>'source', '') <> 'preset_price'
-        THEN 1
-      ELSE 0
-    END AS unpriced,
-    CASE WHEN COALESCE(m.cost_microunits, 0) > 0 THEN 1 ELSE 0 END AS priced,
-    CASE
-      WHEN COALESCE(m.cost_microunits, 0) > 0
-       AND m.pricing_snapshot IS NOT NULL
-       AND jsonb_typeof(m.pricing_snapshot->'costByKind') = 'object'
-        THEN 1
-      ELSE 0
-    END AS cost_split,
-    CASE WHEN m.usage_source = 'provider_reported' THEN 1 ELSE 0 END AS provider_reported,
-    CASE WHEN m.usage_source = 'unavailable' THEN 1 ELSE 0 END AS unavailable,
-    CASE
-      WHEN m.pricing_snapshot IS NOT NULL AND jsonb_typeof(m.pricing_snapshot->'costByKind') = 'object'
-        THEN GREATEST(0, COALESCE((m.pricing_snapshot->'costByKind'->>'inputMicrounits')::bigint, 0))
-      ELSE 0
-    END AS input_cost_microunits,
-    CASE
-      WHEN m.pricing_snapshot IS NOT NULL AND jsonb_typeof(m.pricing_snapshot->'costByKind') = 'object'
-        THEN GREATEST(0, COALESCE((m.pricing_snapshot->'costByKind'->>'cacheReadMicrounits')::bigint, 0))
-      ELSE 0
-    END AS cache_read_cost_microunits,
-    CASE
-      WHEN m.pricing_snapshot IS NOT NULL AND jsonb_typeof(m.pricing_snapshot->'costByKind') = 'object'
-        THEN GREATEST(0, COALESCE((m.pricing_snapshot->'costByKind'->>'cacheWriteMicrounits')::bigint, 0))
-      ELSE 0
-    END AS cache_write_cost_microunits,
-    CASE
-      WHEN m.pricing_snapshot IS NOT NULL AND jsonb_typeof(m.pricing_snapshot->'costByKind') = 'object'
-        THEN GREATEST(0, COALESCE((m.pricing_snapshot->'costByKind'->>'outputMicrounits')::bigint, 0))
-      ELSE 0
-    END AS output_cost_microunits,
-    oao.extract_invocation_cache_savings(
-      m.input_tokens,
-      m.cache_read_tokens,
-      m.cache_write_tokens,
-      m.pricing_snapshot
-    ) AS cache_savings,
-    CASE
-      WHEN m.completed_at IS NOT NULL AND m.completed_at >= m.started_at
-        THEN floor(EXTRACT(EPOCH FROM (m.completed_at - m.started_at)) * 1000)::bigint
-      ELSE 0
-    END AS duration_ms
-  FROM oao.model_invocations m
-  JOIN oao.runs r
-    ON r.organization_id = m.organization_id
-   AND r.project_id = m.project_id
-   AND r.id = m.run_id
-  JOIN oao.agent_versions v
-    ON v.organization_id = r.organization_id
-   AND v.project_id = r.project_id
-   AND v.id = r.agent_version_id
-),
-hourly_ins AS (
-  INSERT INTO oao.model_usage_hourly (
-    organization_id, project_id, bucket_hour, agent_id, model_preset, model_key, cache_write_ttl, shard,
-    model_calls, failed_calls, runs_started,
-    input_tokens, cache_read_tokens, cache_write_tokens, output_tokens,
-    cost_microunits, unpriced_calls, priced_calls, cost_split_calls,
-    provider_reported_calls, unavailable_usage_calls,
-    input_cost_microunits, cache_read_cost_microunits, cache_write_cost_microunits, output_cost_microunits,
-    estimated_cache_savings_microunits, cache_savings_calls, duration_ms
-  )
-  SELECT
-    organization_id, project_id, bucket_hour, agent_id, model_preset, model_key, cache_write_ttl, shard,
-    count(*)::bigint,
-    sum(failed)::bigint,
-    sum(is_first_run_call)::bigint,
-    sum(input_tokens)::bigint,
-    sum(cache_read_tokens)::bigint,
-    sum(cache_write_tokens)::bigint,
-    sum(output_tokens)::bigint,
-    sum(cost_microunits)::bigint,
-    sum(unpriced)::bigint,
-    sum(priced)::bigint,
-    sum(cost_split)::bigint,
-    sum(provider_reported)::bigint,
-    sum(unavailable)::bigint,
-    sum(input_cost_microunits)::bigint,
-    sum(cache_read_cost_microunits)::bigint,
-    sum(cache_write_cost_microunits)::bigint,
-    sum(output_cost_microunits)::bigint,
-    COALESCE(sum(cache_savings), 0)::bigint,
-    count(cache_savings)::bigint,
-    sum(duration_ms)::bigint
-  FROM enriched
-  GROUP BY organization_id, project_id, bucket_hour, agent_id, model_preset, model_key, cache_write_ttl, shard
-)
-INSERT INTO oao.model_usage_daily (
-  organization_id, project_id, bucket_day, agent_id, model_preset, model_key, cache_write_ttl, shard,
-  model_calls, failed_calls, runs_started,
-  input_tokens, cache_read_tokens, cache_write_tokens, output_tokens,
-  cost_microunits, unpriced_calls, priced_calls, cost_split_calls,
-  provider_reported_calls, unavailable_usage_calls,
-  input_cost_microunits, cache_read_cost_microunits, cache_write_cost_microunits, output_cost_microunits,
-  estimated_cache_savings_microunits, cache_savings_calls, duration_ms
-)
-SELECT
-  organization_id, project_id, bucket_day, agent_id, model_preset, model_key, cache_write_ttl, shard,
-  count(*)::bigint,
-  sum(failed)::bigint,
-  sum(is_first_run_call)::bigint,
-  sum(input_tokens)::bigint,
-  sum(cache_read_tokens)::bigint,
-  sum(cache_write_tokens)::bigint,
-  sum(output_tokens)::bigint,
-  sum(cost_microunits)::bigint,
-  sum(unpriced)::bigint,
-  sum(priced)::bigint,
-  sum(cost_split)::bigint,
-  sum(provider_reported)::bigint,
-  sum(unavailable)::bigint,
-  sum(input_cost_microunits)::bigint,
-  sum(cache_read_cost_microunits)::bigint,
-  sum(cache_write_cost_microunits)::bigint,
-  sum(output_cost_microunits)::bigint,
-  COALESCE(sum(cache_savings), 0)::bigint,
-  count(cache_savings)::bigint,
-  sum(duration_ms)::bigint
-FROM enriched
-GROUP BY organization_id, project_id, bucket_day, agent_id, model_preset, model_key, cache_write_ttl, shard;
+    COALESCE(array_agg(p.organization_id ORDER BY p.organization_id, p.id), ARRAY[]::uuid[]),
+    COALESCE(array_agg(p.id ORDER BY p.organization_id, p.id), ARRAY[]::uuid[])
+    INTO project_org_ids, project_ids
+    FROM oao.projects p;
+  EXECUTE format('SET LOCAL ROLE %I', migration_role);
 
-ALTER TABLE oao.model_invocations FORCE ROW LEVEL SECURITY;
-ALTER TABLE oao.runs FORCE ROW LEVEL SECURITY;
-ALTER TABLE oao.agent_versions FORCE ROW LEVEL SECURITY;
-ALTER TABLE oao.model_usage_hourly FORCE ROW LEVEL SECURITY;
-ALTER TABLE oao.model_usage_daily FORCE ROW LEVEL SECURITY;
+  FOR i IN 1 .. COALESCE(array_length(project_ids, 1), 0) LOOP
+    PERFORM set_config('oao.organization_id', project_org_ids[i]::text, true);
+    PERFORM set_config('oao.project_id', project_ids[i]::text, true);
+
+    WITH enriched AS (
+      SELECT
+        m.organization_id,
+        m.project_id,
+        date_trunc('hour', m.started_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS bucket_hour,
+        (m.started_at AT TIME ZONE 'UTC')::date AS bucket_day,
+        v.agent_definition_id AS agent_id,
+        COALESCE(v.config->>'modelPreset', '') AS model_preset,
+        m.model_key,
+        oao.extract_cache_write_ttl(m.pricing_snapshot, m.safe_request) AS cache_write_ttl,
+        (hashtext(m.run_id::text) & 3)::smallint AS shard,
+        CASE WHEN m.status = 'failed' THEN 1 ELSE 0 END AS failed,
+        CASE WHEN m.attempt = 1 THEN 1 ELSE 0 END AS is_first_run_call,
+        COALESCE(m.input_tokens, 0) AS input_tokens,
+        COALESCE(m.cache_read_tokens, 0) AS cache_read_tokens,
+        COALESCE(m.cache_write_tokens, 0) AS cache_write_tokens,
+        COALESCE(m.output_tokens, 0) AS output_tokens,
+        COALESCE(m.cost_microunits, 0) AS cost_microunits,
+        CASE
+          WHEN COALESCE(m.cost_microunits, 0) = 0
+           AND (
+             COALESCE(m.input_tokens, 0) + COALESCE(m.output_tokens, 0)
+             + COALESCE(m.cache_read_tokens, 0) + COALESCE(m.cache_write_tokens, 0)
+           ) > 0
+           AND COALESCE(m.pricing_snapshot->>'source', '') <> 'preset_price'
+            THEN 1
+          ELSE 0
+        END AS unpriced,
+        CASE WHEN COALESCE(m.cost_microunits, 0) > 0 THEN 1 ELSE 0 END AS priced,
+        CASE
+          WHEN COALESCE(m.cost_microunits, 0) > 0
+           AND m.pricing_snapshot IS NOT NULL
+           AND jsonb_typeof(m.pricing_snapshot->'costByKind') = 'object'
+            THEN 1
+          ELSE 0
+        END AS cost_split,
+        CASE WHEN m.usage_source = 'provider_reported' THEN 1 ELSE 0 END AS provider_reported,
+        CASE WHEN m.usage_source = 'unavailable' THEN 1 ELSE 0 END AS unavailable,
+        CASE
+          WHEN m.pricing_snapshot IS NOT NULL AND jsonb_typeof(m.pricing_snapshot->'costByKind') = 'object'
+            THEN GREATEST(0, COALESCE((m.pricing_snapshot->'costByKind'->>'inputMicrounits')::bigint, 0))
+          ELSE 0
+        END AS input_cost_microunits,
+        CASE
+          WHEN m.pricing_snapshot IS NOT NULL AND jsonb_typeof(m.pricing_snapshot->'costByKind') = 'object'
+            THEN GREATEST(0, COALESCE((m.pricing_snapshot->'costByKind'->>'cacheReadMicrounits')::bigint, 0))
+          ELSE 0
+        END AS cache_read_cost_microunits,
+        CASE
+          WHEN m.pricing_snapshot IS NOT NULL AND jsonb_typeof(m.pricing_snapshot->'costByKind') = 'object'
+            THEN GREATEST(0, COALESCE((m.pricing_snapshot->'costByKind'->>'cacheWriteMicrounits')::bigint, 0))
+          ELSE 0
+        END AS cache_write_cost_microunits,
+        CASE
+          WHEN m.pricing_snapshot IS NOT NULL AND jsonb_typeof(m.pricing_snapshot->'costByKind') = 'object'
+            THEN GREATEST(0, COALESCE((m.pricing_snapshot->'costByKind'->>'outputMicrounits')::bigint, 0))
+          ELSE 0
+        END AS output_cost_microunits,
+        CASE
+          WHEN COALESCE(m.cache_read_tokens, 0) + COALESCE(m.cache_write_tokens, 0) > 0 THEN 1
+          ELSE 0
+        END AS cached_call,
+        oao.extract_invocation_cache_savings(
+          m.input_tokens,
+          m.cache_read_tokens,
+          m.cache_write_tokens,
+          m.pricing_snapshot
+        ) AS cache_savings,
+        CASE
+          WHEN m.completed_at IS NOT NULL AND m.completed_at >= m.started_at
+            THEN floor(EXTRACT(EPOCH FROM (m.completed_at - m.started_at)) * 1000)::bigint
+          ELSE 0
+        END AS duration_ms
+      FROM oao.model_invocations m
+      JOIN oao.runs r
+        ON r.organization_id = m.organization_id
+       AND r.project_id = m.project_id
+       AND r.id = m.run_id
+      JOIN oao.agent_versions v
+        ON v.organization_id = r.organization_id
+       AND v.project_id = r.project_id
+       AND v.id = r.agent_version_id
+      WHERE m.organization_id = project_org_ids[i]
+        AND m.project_id = project_ids[i]
+    ),
+    hourly_ins AS (
+      INSERT INTO oao.model_usage_hourly (
+        organization_id, project_id, bucket_hour, agent_id, model_preset, model_key, cache_write_ttl, shard,
+        model_calls, failed_calls, runs_started,
+        input_tokens, cache_read_tokens, cache_write_tokens, output_tokens,
+        cost_microunits, unpriced_calls, priced_calls, cost_split_calls,
+        provider_reported_calls, unavailable_usage_calls,
+        input_cost_microunits, cache_read_cost_microunits, cache_write_cost_microunits, output_cost_microunits,
+        cached_calls, estimated_cache_savings_microunits, cache_savings_calls, duration_ms
+      )
+      SELECT
+        organization_id, project_id, bucket_hour, agent_id, model_preset, model_key, cache_write_ttl, shard,
+        count(*)::bigint,
+        sum(failed)::bigint,
+        sum(is_first_run_call)::bigint,
+        sum(input_tokens)::bigint,
+        sum(cache_read_tokens)::bigint,
+        sum(cache_write_tokens)::bigint,
+        sum(output_tokens)::bigint,
+        sum(cost_microunits)::bigint,
+        sum(unpriced)::bigint,
+        sum(priced)::bigint,
+        sum(cost_split)::bigint,
+        sum(provider_reported)::bigint,
+        sum(unavailable)::bigint,
+        sum(input_cost_microunits)::bigint,
+        sum(cache_read_cost_microunits)::bigint,
+        sum(cache_write_cost_microunits)::bigint,
+        sum(output_cost_microunits)::bigint,
+        sum(cached_call)::bigint,
+        COALESCE(sum(cache_savings), 0)::bigint,
+        count(cache_savings)::bigint,
+        sum(duration_ms)::bigint
+      FROM enriched
+      GROUP BY organization_id, project_id, bucket_hour, agent_id, model_preset, model_key, cache_write_ttl, shard
+    )
+    INSERT INTO oao.model_usage_daily (
+      organization_id, project_id, bucket_day, agent_id, model_preset, model_key, cache_write_ttl, shard,
+      model_calls, failed_calls, runs_started,
+      input_tokens, cache_read_tokens, cache_write_tokens, output_tokens,
+      cost_microunits, unpriced_calls, priced_calls, cost_split_calls,
+      provider_reported_calls, unavailable_usage_calls,
+      input_cost_microunits, cache_read_cost_microunits, cache_write_cost_microunits, output_cost_microunits,
+      cached_calls, estimated_cache_savings_microunits, cache_savings_calls, duration_ms
+    )
+    SELECT
+      organization_id, project_id, bucket_day, agent_id, model_preset, model_key, cache_write_ttl, shard,
+      count(*)::bigint,
+      sum(failed)::bigint,
+      sum(is_first_run_call)::bigint,
+      sum(input_tokens)::bigint,
+      sum(cache_read_tokens)::bigint,
+      sum(cache_write_tokens)::bigint,
+      sum(output_tokens)::bigint,
+      sum(cost_microunits)::bigint,
+      sum(unpriced)::bigint,
+      sum(priced)::bigint,
+      sum(cost_split)::bigint,
+      sum(provider_reported)::bigint,
+      sum(unavailable)::bigint,
+      sum(input_cost_microunits)::bigint,
+      sum(cache_read_cost_microunits)::bigint,
+      sum(cache_write_cost_microunits)::bigint,
+      sum(output_cost_microunits)::bigint,
+      sum(cached_call)::bigint,
+      COALESCE(sum(cache_savings), 0)::bigint,
+      count(cache_savings)::bigint,
+      sum(duration_ms)::bigint
+    FROM enriched
+    GROUP BY organization_id, project_id, bucket_day, agent_id, model_preset, model_key, cache_write_ttl, shard;
+  END LOOP;
+
+  PERFORM set_config('oao.organization_id', COALESCE(saved_org, ''), true);
+  PERFORM set_config('oao.project_id', COALESCE(saved_project, ''), true);
+
+  IF granted_membership THEN
+    EXECUTE format('REVOKE oao_auth FROM %I', migration_role);
+  END IF;
+END
+$$;

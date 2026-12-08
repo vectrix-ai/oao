@@ -2697,14 +2697,16 @@ export async function modelCallPricing(
       costMicrounits,
       snapshot: { model, source: "none", ...ttlSnapshot },
     };
-  // When usage.input > 0 and usage.cost.input > 0, the SQL rollup derives the
-  // input rate from costByKind.inputMicrounits / input_tokens so it matches the
-  // exact rate source behind costByKind. Only record catalogRates when
-  // input_tokens === 0 (100% cached call) where that derivation is impossible.
-  const catalogInputRate =
-    catalogRates && (usage.input === 0 || usage.cost.input === 0)
-      ? priceModelCall(catalogRates, adjustedUsage).tier.inputUsdPerMillion
-      : undefined;
+  // Record the exact unrounded input rate (USD per 1M tokens) so the SQL
+  // rollup's cache-savings calculation does not amplify microunit rounding
+  // errors when uncached input_tokens is tiny (common with prompt caching).
+  // Fall back to the catalog tier when usage.input or usage.cost.input is 0.
+  const inputUsdPerMillion =
+    usage.input > 0 && usage.cost.input > 0
+      ? (usage.cost.input / usage.input) * 1_000_000
+      : catalogRates
+        ? priceModelCall(catalogRates, adjustedUsage).tier.inputUsdPerMillion
+        : undefined;
   return {
     costMicrounits,
     snapshot: {
@@ -2717,9 +2719,7 @@ export async function modelCallPricing(
         cacheWriteMicrounits: Math.round(adjustedCacheWriteCost * 1_000_000),
         outputMicrounits: Math.round(usage.cost.output * 1_000_000),
       },
-      ...(catalogInputRate !== undefined
-        ? { inputUsdPerMillion: catalogInputRate }
-        : {}),
+      ...(inputUsdPerMillion !== undefined ? { inputUsdPerMillion } : {}),
       ...ttlSnapshot,
     },
   };
@@ -5766,7 +5766,11 @@ export class RuntimeProjection {
             )
           : {
               costMicrounits: 0,
-              snapshot: { model: event.request.requestedModel, source: "none" },
+              snapshot: {
+                model: event.request.requestedModel,
+                source: "none",
+                ...(promptCacheTtl ? { cacheWriteTtl: promptCacheTtl } : {}),
+              },
             };
         costMicrounits = pricing.costMicrounits;
         const inserted = await transaction.query<{ attempt: string }>(

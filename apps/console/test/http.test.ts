@@ -1161,6 +1161,8 @@ describe("HTTP console adapter", () => {
           cacheWriteMicrounits: 600_000,
           outputMicrounits: 110_000,
         },
+        cachedCalls: 1_200,
+        cacheSavingsCalls: 1_200,
         estimatedCacheSavingsMicrounits: 1_860_000,
         unpricedCalls: 0,
       },

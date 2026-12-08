@@ -1142,25 +1142,31 @@ Query parameters:
 
 Response shape:
 
-- `availableModels`: distinct `model` keys active in the requested period
-  (ignoring the `model` filter and top-50 spend cap, up to 200 entries) so UI
-  filter pickers can switch models without clearing first.
+- `availableModels`: distinct `model` keys active in the requested period and
+  optional `agentId` filter (ignoring the `model` filter and top-50 spend cap,
+  up to 200 entries) so UI filter pickers stay scoped to the selected agent and
+  can switch models without clearing first.
 - `summary`: period totals (`runsStarted`, `modelCalls`, `failedCalls`,
   `callsPerHour`, `averageCallMs`, `inputTokens`, `cacheReadTokens`,
   `cacheWriteTokens`, `outputTokens`, `totalPromptTokens`, `cacheHitRate`,
-  `costMicrounits`, `costByKind`, `estimatedCacheSavingsMicrounits`,
-  `unpricedCalls`). `runsStarted` counts runs whose first model call started in
-  the period. `cacheHitRate` is `cacheReadTokens / totalPromptTokens` (`null`
-  when no prompt tokens were recorded). `estimatedCacheSavingsMicrounits` is
-  net savings compared against uncached input rates after subtracting
-  cache-write overhead (positive when cache reads outweigh write premiums,
-  negative on cold write-heavy traffic, or `null` when input rates were
-  unavailable).
+  `costMicrounits`, `costByKind`, `cachedCalls`, `cacheSavingsCalls`,
+  `estimatedCacheSavingsMicrounits`, `unpricedCalls`). `runsStarted` counts
+  first model invocation attempts (`attempt = 1`) in the period; it is
+  approximate if concurrent calls claim the first attempt, and when filtered by
+  `model` reflects runs whose first call used that model. `cacheHitRate` is
+  `cacheReadTokens / totalPromptTokens` (`null` when no prompt tokens were
+  recorded). `estimatedCacheSavingsMicrounits` is net savings compared against
+  uncached input rates after subtracting cache-write overhead (positive when
+  cache reads outweigh write premiums, negative on cold write-heavy traffic, or
+  `null` when input rates were unavailable); compare `cacheSavingsCalls` against
+  `cachedCalls` to tell whether the savings estimate covers all cached calls or
+  only a priced subset.
 - `series`: gap-filled hourly or daily UTC buckets with the same cost, token,
-  hit-rate, and savings fields plus `runsStarted`.
+  hit-rate, and savings coverage fields plus `runsStarted`.
 - `byCacheTtl`: comparison across `default`, `1h`, `12h`, and `24h` prompt
   cache lifetimes (`modelCalls`, token counts, `cacheHitRate`, `costMicrounits`,
-  `cacheWriteCostMicrounits`, `estimatedCacheSavingsMicrounits`).
+  `cacheWriteCostMicrounits`, `cachedCalls`, `cacheSavingsCalls`,
+  `estimatedCacheSavingsMicrounits`).
 - `byAgent` and `byModel`: top 50 agents (with `runsStarted`) and models/presets
   by spend.
 

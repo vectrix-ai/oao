@@ -21,7 +21,7 @@ function withDatabase(url: string, database: string): string {
 }
 
 test(
-  "project usage rollups migration backfills existing invocations under non-BYPASSRLS role and restores FORCE RLS",
+  "project usage rollups migration backfills multiple tenants under non-BYPASSRLS role without lifting FORCE RLS",
   {
     skip:
       adminUrl && runtimeUrl
@@ -51,51 +51,69 @@ test(
         await cp(join(migrations, name), join(before, name));
     await migrate(runtime, before);
 
-    const orgId = randomUUID();
-    const projectId = randomUUID();
-    const principalId = randomUUID();
-    const agentId = randomUUID();
-    const versionId = randomUUID();
-    const threadId = randomUUID();
-    const sessionId = randomUUID();
-    const runId = randomUUID();
+    async function seedTenant(slug: string): Promise<{
+      orgId: string;
+      projectId: string;
+      runId: string;
+    }> {
+      const orgId = randomUUID();
+      const projectId = randomUUID();
+      const principalId = randomUUID();
+      const agentId = randomUUID();
+      const versionId = randomUUID();
+      const threadId = randomUUID();
+      const sessionId = randomUUID();
+      const runId = randomUUID();
+      await seed.query(
+        "INSERT INTO oao.organizations (id, slug, name) VALUES ($1, $2, $3)",
+        [orgId, `${slug}-org`, `${slug} Org`],
+      );
+      await seed.query(
+        "INSERT INTO oao.projects (organization_id, id, slug, name) VALUES ($1, $2, $3, $4)",
+        [orgId, projectId, `${slug}-project`, `${slug} Project`],
+      );
+      await seed.query(
+        "INSERT INTO oao.principals (organization_id, project_id, id, kind, subject, scopes) VALUES ($1, $2, $3, 'human', $4, ARRAY['*'])",
+        [orgId, projectId, principalId, `${slug}-user`],
+      );
+      await seed.query(
+        "INSERT INTO oao.agent_definitions (organization_id, project_id, id, agent_key, name) VALUES ($1, $2, $3, $4, $5)",
+        [orgId, projectId, agentId, `${slug}-agent`, `${slug} Agent`],
+      );
+      await seed.query(
+        `INSERT INTO oao.agent_versions (
+           organization_id, project_id, id, agent_definition_id, version, config, content_hash, created_by_principal_id
+         ) VALUES ($1, $2, $3, $4, 1, '{"modelPreset":"fast"}'::jsonb, digest($5, 'sha256'), $6)`,
+        [orgId, projectId, versionId, agentId, `${slug}-agent`, principalId],
+      );
+      await seed.query(
+        "INSERT INTO oao.threads (organization_id, project_id, id, title) VALUES ($1, $2, $3, 'Backfill Thread')",
+        [orgId, projectId, threadId],
+      );
+      await seed.query(
+        "INSERT INTO oao.sessions (organization_id, project_id, id, thread_id, agent_version_id) VALUES ($1, $2, $3, $4, $5)",
+        [orgId, projectId, sessionId, threadId, versionId],
+      );
+      await seed.query(
+        `INSERT INTO oao.runs (
+           organization_id, project_id, id, thread_id, session_id, agent_version_id, created_by_principal_id, idempotency_key
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [
+          orgId,
+          projectId,
+          runId,
+          threadId,
+          sessionId,
+          versionId,
+          principalId,
+          `${slug}-run-1`,
+        ],
+      );
+      return { orgId, projectId, runId };
+    }
 
-    await seed.query(
-      "INSERT INTO oao.organizations (id, slug, name) VALUES ($1, 'rollup-org', 'Rollup Org')",
-      [orgId],
-    );
-    await seed.query(
-      "INSERT INTO oao.projects (organization_id, id, slug, name) VALUES ($1, $2, 'rollup-project', 'Rollup Project')",
-      [orgId, projectId],
-    );
-    await seed.query(
-      "INSERT INTO oao.principals (organization_id, project_id, id, kind, subject, scopes) VALUES ($1, $2, $3, 'human', 'rollup-user', ARRAY['*'])",
-      [orgId, projectId, principalId],
-    );
-    await seed.query(
-      "INSERT INTO oao.agent_definitions (organization_id, project_id, id, agent_key, name) VALUES ($1, $2, $3, 'rollup-agent', 'Rollup Agent')",
-      [orgId, projectId, agentId],
-    );
-    await seed.query(
-      `INSERT INTO oao.agent_versions (
-         organization_id, project_id, id, agent_definition_id, version, config, content_hash, created_by_principal_id
-       ) VALUES ($1, $2, $3, $4, 1, '{"modelPreset":"fast"}'::jsonb, digest('rollup-agent', 'sha256'), $5)`,
-      [orgId, projectId, versionId, agentId, principalId],
-    );
-    await seed.query(
-      "INSERT INTO oao.threads (organization_id, project_id, id, title) VALUES ($1, $2, $3, 'Backfill Thread')",
-      [orgId, projectId, threadId],
-    );
-    await seed.query(
-      "INSERT INTO oao.sessions (organization_id, project_id, id, thread_id, agent_version_id) VALUES ($1, $2, $3, $4, $5)",
-      [orgId, projectId, sessionId, threadId, versionId],
-    );
-    await seed.query(
-      `INSERT INTO oao.runs (
-         organization_id, project_id, id, thread_id, session_id, agent_version_id, created_by_principal_id, idempotency_key
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'backfill-run-1')`,
-      [orgId, projectId, runId, threadId, sessionId, versionId, principalId],
-    );
+    const tenantA = await seedTenant("alpha");
+    const tenantB = await seedTenant("beta");
 
     const snapshot = {
       model: "anthropic/claude-sonnet-4.6",
@@ -124,38 +142,75 @@ test(
           100, 100, 10000, 1000, 10800, '{}', '{}',
           '2026-11-04T12:20:00.000Z', '2026-11-04T12:20:03.000Z',
           'provider_reported', $5, '{}')`,
-      [orgId, projectId, randomUUID(), runId, snapshot, randomUUID()],
+      [
+        tenantA.orgId,
+        tenantA.projectId,
+        randomUUID(),
+        tenantA.runId,
+        snapshot,
+        randomUUID(),
+      ],
+    );
+    // Second tenant: one unavailable-usage row whose TTL comes from safe_request.modelLimits.promptCacheTtl
+    // and one cached row lacking costByKind (counts in cached_calls, not cache_savings_calls).
+    await seed.query(
+      `INSERT INTO oao.model_invocations (
+         organization_id, project_id, id, run_id, attempt, provider_key, model_key, status,
+         input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+         cost_microunits, safe_request, safe_response, started_at, completed_at,
+         usage_source, pricing_snapshot, provider_route
+       ) VALUES
+         ($1, $2, $3, $4, 1, 'openrouter', 'openai/gpt-6.1-sol', 'failed',
+          0, 0, 0, 0, 0, '{"modelLimits":{"promptCacheTtl":"12h"}}'::jsonb, '{}',
+          '2026-11-04T13:05:00.000Z', '2026-11-04T13:05:01.000Z',
+          'unavailable', '{"model":"openai/gpt-6.1-sol","source":"none"}'::jsonb, '{}'),
+         ($1, $2, $5, $4, 2, 'openrouter', 'openai/gpt-6.1-sol', 'completed',
+          50, 50, 5000, 0, 1200, '{"modelLimits":{"promptCacheTtl":"12h"}}'::jsonb, '{}',
+          '2026-11-04T13:10:00.000Z', '2026-11-04T13:10:02.000Z',
+          'provider_reported', '{"model":"openai/gpt-6.1-sol","source":"provider_reported"}'::jsonb, '{}')`,
+      [
+        tenantB.orgId,
+        tenantB.projectId,
+        randomUUID(),
+        tenantB.runId,
+        randomUUID(),
+      ],
     );
 
     // Run 0072 under the non-superuser, non-BYPASSRLS migration role.
     const result = await migrate(runtime);
     assert.deepEqual(result.applied, [ROLLUPS_MIGRATION]);
 
-    const hourly = await seed.query<{
+    const hourlyA = await seed.query<{
       model_calls: string;
       runs_started: string;
       cache_read_tokens: string;
       cache_write_tokens: string;
       cost_microunits: string;
+      cached_calls: string;
+      cache_savings_calls: string;
       estimated_cache_savings_microunits: string;
       cache_write_ttl: string;
       model_preset: string;
       duration_ms: string;
     }>(
       `SELECT model_calls, runs_started, cache_read_tokens, cache_write_tokens,
-              cost_microunits, estimated_cache_savings_microunits, cache_write_ttl,
+              cost_microunits, cached_calls, cache_savings_calls,
+              estimated_cache_savings_microunits, cache_write_ttl,
               model_preset, duration_ms
          FROM oao.model_usage_hourly
         WHERE organization_id = $1 AND project_id = $2`,
-      [orgId, projectId],
+      [tenantA.orgId, tenantA.projectId],
     );
-    assert.equal(hourly.rowCount, 1);
-    assert.deepEqual(hourly.rows[0], {
+    assert.equal(hourlyA.rowCount, 1);
+    assert.deepEqual(hourlyA.rows[0], {
       model_calls: "2",
       runs_started: "1",
       cache_read_tokens: "20000",
       cache_write_tokens: "2000",
       cost_microunits: "21600",
+      cached_calls: "2",
+      cache_savings_calls: "2",
       // Per call: (10000 + 1000) * 3 - (3000 + 6000) = 33000 - 9000 = 24000; x2 = 48000
       estimated_cache_savings_microunits: "48000",
       cache_write_ttl: "1h",
@@ -163,24 +218,53 @@ test(
       duration_ms: "5000",
     });
 
-    const daily = await seed.query<{
+    const hourlyB = await seed.query<{
+      model_calls: string;
+      failed_calls: string;
+      runs_started: string;
+      cached_calls: string;
+      cache_savings_calls: string;
+      cache_write_ttl: string;
+    }>(
+      `SELECT model_calls, failed_calls, runs_started, cached_calls,
+              cache_savings_calls, cache_write_ttl
+         FROM oao.model_usage_hourly
+        WHERE organization_id = $1 AND project_id = $2`,
+      [tenantB.orgId, tenantB.projectId],
+    );
+    assert.equal(hourlyB.rowCount, 1);
+    assert.deepEqual(hourlyB.rows[0], {
+      model_calls: "2",
+      failed_calls: "1",
+      runs_started: "1",
+      cached_calls: "1",
+      cache_savings_calls: "0",
+      cache_write_ttl: "12h",
+    });
+
+    const dailyA = await seed.query<{
       model_calls: string;
       runs_started: string;
+      cached_calls: string;
+      cache_savings_calls: string;
       estimated_cache_savings_microunits: string;
     }>(
-      `SELECT model_calls, runs_started, estimated_cache_savings_microunits
+      `SELECT model_calls, runs_started, cached_calls, cache_savings_calls,
+              estimated_cache_savings_microunits
          FROM oao.model_usage_daily
         WHERE organization_id = $1 AND project_id = $2`,
-      [orgId, projectId],
+      [tenantA.orgId, tenantA.projectId],
     );
-    assert.equal(daily.rowCount, 1);
-    assert.deepEqual(daily.rows[0], {
+    assert.equal(dailyA.rowCount, 1);
+    assert.deepEqual(dailyA.rows[0], {
       model_calls: "2",
       runs_started: "1",
+      cached_calls: "2",
+      cache_savings_calls: "2",
       estimated_cache_savings_microunits: "48000",
     });
 
-    // Forced row-level security is restored on every table relaxed for the backfill.
+    // Forced row-level security remains active on all 5 tables.
     const forced = await seed.query<{ relname: string }>(
       `SELECT relname FROM pg_class
         WHERE relnamespace = 'oao'::regnamespace

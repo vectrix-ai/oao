@@ -1319,29 +1319,19 @@ test("project usage rollups migration creates sharded hourly and daily tables wi
     sql,
     /GRANT SELECT, INSERT, UPDATE ON oao\.model_usage_hourly, oao\.model_usage_daily TO oao_app/u,
   );
+  assert.match(sql, /SET LOCAL lock_timeout = '5s'/u);
+  assert.match(sql, /cached_calls bigint NOT NULL DEFAULT 0/u);
   assert.match(
     sql,
     /CREATE TRIGGER model_invocations_usage_rollup\nAFTER INSERT ON oao\.model_invocations/u,
   );
-  // Every FORCE RLS relaxation for the cross-tenant backfill is undone in the same migration.
-  for (const table of [
-    "model_invocations",
-    "runs",
-    "agent_versions",
-    "model_usage_hourly",
-    "model_usage_daily",
-  ]) {
-    assert.match(
-      sql,
-      new RegExp(`ALTER TABLE oao\\.${table} NO FORCE ROW LEVEL SECURITY`, "u"),
-    );
-    assert.match(
-      sql,
-      new RegExp(
-        `ALTER TABLE oao\\.${table} NO FORCE ROW LEVEL SECURITY[\\s\\S]*ALTER TABLE oao\\.${table} FORCE ROW LEVEL SECURITY`,
-        "u",
-      ),
-    );
-  }
-  assert.doesNotMatch(sql, /DROP TABLE|DELETE FROM|BYPASSRLS/u);
+  // Cross-tenant backfill enumerates projects via oao_auth and sets tenant RLS
+  // context per project without lifting FORCE ROW LEVEL SECURITY.
+  assert.match(sql, /SET LOCAL ROLE oao_auth/u);
+  assert.match(sql, /set_config\('oao\.organization_id'/u);
+  assert.match(sql, /set_config\('oao\.project_id'/u);
+  assert.doesNotMatch(
+    sql,
+    /NO FORCE ROW LEVEL SECURITY|DROP TABLE|DELETE FROM|BYPASSRLS/u,
+  );
 });

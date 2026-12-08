@@ -3749,6 +3749,8 @@ export const PromptCacheTtlBucketSchema = v.picklist([
 const ProjectUsageDashboardMetricsEntries = {
   failedCalls: v.number(),
   cacheHitRate: v.nullable(v.number()),
+  cachedCalls: v.number(),
+  cacheSavingsCalls: v.number(),
   estimatedCacheSavingsMicrounits: v.nullable(v.number()),
   ...UsageTotalsEntries,
   ...CostByKindEntries,
@@ -3771,6 +3773,8 @@ export const ProjectUsageDashboardCacheTtlRowSchema = v.object({
   cacheHitRate: v.nullable(v.number()),
   costMicrounits: v.number(),
   cacheWriteCostMicrounits: v.nullable(v.number()),
+  cachedCalls: v.number(),
+  cacheSavingsCalls: v.number(),
   estimatedCacheSavingsMicrounits: v.nullable(v.number()),
 });
 

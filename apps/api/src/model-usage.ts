@@ -481,6 +481,7 @@ interface RollupAggregateRow {
   readonly cache_read_cost_microunits: number;
   readonly cache_write_cost_microunits: number;
   readonly output_cost_microunits: number;
+  readonly cached_calls: number;
   readonly estimated_cache_savings_microunits: number;
   readonly cache_savings_calls: number;
   readonly duration_ms: number;
@@ -502,6 +503,7 @@ const DASHBOARD_ROLLUP_COLUMNS = `
   COALESCE(sum(u.cache_read_cost_microunits),0)::float8 AS cache_read_cost_microunits,
   COALESCE(sum(u.cache_write_cost_microunits),0)::float8 AS cache_write_cost_microunits,
   COALESCE(sum(u.output_cost_microunits),0)::float8 AS output_cost_microunits,
+  COALESCE(sum(u.cached_calls),0)::float8 AS cached_calls,
   COALESCE(sum(u.estimated_cache_savings_microunits),0)::float8 AS estimated_cache_savings_microunits,
   COALESCE(sum(u.cache_savings_calls),0)::float8 AS cache_savings_calls,
   COALESCE(sum(u.duration_ms),0)::float8 AS duration_ms`;
@@ -532,6 +534,8 @@ function toDashboardMetrics(row: RollupAggregateRow) {
     cacheHitRate,
     costMicrounits: row.cost_microunits,
     costByKind,
+    cachedCalls: row.cached_calls,
+    cacheSavingsCalls: row.cache_savings_calls,
     estimatedCacheSavingsMicrounits,
     unpricedCalls: row.unpriced_calls,
   };
@@ -553,6 +557,7 @@ const ZERO_ROLLUP: RollupAggregateRow = {
   cache_read_cost_microunits: 0,
   cache_write_cost_microunits: 0,
   output_cost_microunits: 0,
+  cached_calls: 0,
   estimated_cache_savings_microunits: 0,
   cache_savings_calls: 0,
   duration_ms: 0,
@@ -599,14 +604,16 @@ export async function readProjectUsageDashboard(
     `${timeCol}>=${isHourly ? "$3" : "$3::date"}`,
     `${timeCol}<${isHourly ? "$4" : "$4::date"}`,
   ];
-  const params = [...baseParams];
-  const conditions = [...baseConditions];
   const agentId = input.agentId ?? null;
   const model = input.model ?? null;
+  const agentParams = [...baseParams];
+  const agentConditions = [...baseConditions];
   if (agentId) {
-    params.push(agentId);
-    conditions.push(`u.agent_id=$${params.length}`);
+    agentParams.push(agentId);
+    agentConditions.push(`u.agent_id=$${agentParams.length}`);
   }
+  const params = [...agentParams];
+  const conditions = [...agentConditions];
   if (model) {
     params.push(model);
     conditions.push(`u.model_key=$${params.length}`);
@@ -672,17 +679,17 @@ export async function readProjectUsageDashboard(
       LIMIT ${DASHBOARD_BREAKDOWN_LIMIT}`,
     params,
   );
-  // Distinct models active in this period regardless of the active model filter
-  // or the top-50 spend breakdown limit, so filter pickers stay navigable.
+  // Distinct models active in this period and agent filter regardless of the
+  // active model filter or top-50 spend breakdown limit, so filter pickers stay navigable.
   const availableModelsResult = await transaction.query<{
     readonly model_key: string;
   }>(
     `SELECT DISTINCT u.model_key
        FROM ${table} u
-      WHERE ${baseConditions.join(" AND ")}
+      WHERE ${agentConditions.join(" AND ")}
       ORDER BY u.model_key ASC
       LIMIT ${DASHBOARD_MODEL_OPTIONS_LIMIT}`,
-    baseParams,
+    agentParams,
   );
 
   // Every rollup row has a cache_write_ttl in ('default','1h','12h','24h'), so
@@ -708,6 +715,7 @@ export async function readProjectUsageDashboard(
     totalAgg.cache_read_cost_microunits += row.cache_read_cost_microunits;
     totalAgg.cache_write_cost_microunits += row.cache_write_cost_microunits;
     totalAgg.output_cost_microunits += row.output_cost_microunits;
+    totalAgg.cached_calls += row.cached_calls;
     totalAgg.estimated_cache_savings_microunits +=
       row.estimated_cache_savings_microunits;
     totalAgg.cache_savings_calls += row.cache_savings_calls;
@@ -757,6 +765,8 @@ export async function readProjectUsageDashboard(
             row.priced_calls === row.cost_split_calls
               ? row.cache_write_cost_microunits
               : null,
+          cachedCalls: row.cached_calls,
+          cacheSavingsCalls: row.cache_savings_calls,
           estimatedCacheSavingsMicrounits:
             row.cache_savings_calls > 0
               ? row.estimated_cache_savings_microunits
@@ -783,11 +793,12 @@ export async function readProjectUsageDashboard(
     }),
   );
 
-  // Use the non-future elapsed span so widening `to` outward to the next UTC
-  // midnight does not depress callsPerHour with unelapsed future hours.
+  // Clamp the elapsed window end to now so widening `to` outward to the next
+  // UTC boundary or passing a future `to` does not depress callsPerHour with
+  // unelapsed future hours, while past ranges use their full aligned span.
   const effectiveEndMs = Math.min(
     alignedTo.getTime(),
-    Math.max(input.to.getTime(), alignedFrom.getTime() + HOUR_MS),
+    Math.max(Date.now(), alignedFrom.getTime() + HOUR_MS),
   );
   const spanHours = Math.max(
     1,

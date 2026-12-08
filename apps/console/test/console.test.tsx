@@ -6046,7 +6046,7 @@ describe("management console", () => {
       await screen.findByText(/Cost over time \(daily UTC\)/u),
     ).toBeInTheDocument();
 
-    // Filter to a single agent and confirm only that agent remains
+    // Filter to a single agent and confirm only that agent and its models remain
     await user.selectOptions(
       screen.getByRole("combobox", { name: "Filter by agent" }),
       "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -6055,19 +6055,76 @@ describe("management console", () => {
       expect(screen.queryByText("12 hours")).not.toBeInTheDocument();
     });
     expect(screen.getByText("1 hour")).toBeInTheDocument();
+    const modelSelect = screen.getByRole("combobox", {
+      name: "Filter by model",
+    });
+    expect(
+      within(modelSelect).queryByRole("option", { name: "openai/gpt-6.1-sol" }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(modelSelect).getByRole("option", {
+        name: "anthropic/claude-sonnet-4.6",
+      }),
+    ).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
     expect(await screen.findByText("12 hours")).toBeInTheDocument();
 
     // Selecting one model keeps other active models selectable in the picker
-    const modelSelect = screen.getByRole("combobox", {
-      name: "Filter by model",
-    });
     await user.selectOptions(modelSelect, "anthropic/claude-sonnet-4.6");
     await waitFor(() => {
       expect(screen.queryByText("12 hours")).not.toBeInTheDocument();
     });
     await user.selectOptions(modelSelect, "openai/gpt-6.1-sol");
     expect(await screen.findByText("12 hours")).toBeInTheDocument();
+
+    // Switching projects resets agent and model filters and never leaks the prior project's filter
+    const dashboardSpy = vi.spyOn(api, "getProjectUsageDashboard");
+    const projectSelect = await screen.findByRole("combobox", {
+      name: "Project",
+    });
+    await user.selectOptions(
+      projectSelect,
+      "23232323-2323-4232-8232-232323232323",
+    );
+    await waitFor(() => {
+      expect(
+        (
+          screen.getByRole("combobox", {
+            name: "Filter by model",
+          }) as HTMLSelectElement
+        ).value,
+      ).toBe("");
+      expect(dashboardSpy).toHaveBeenCalled();
+    });
+    for (const [query] of dashboardSpy.mock.calls) {
+      expect(query?.model).toBeUndefined();
+      expect(query?.agentId).toBeUndefined();
+    }
+  });
+
+  it("labels partial cache savings coverage when some cached calls lack itemized rates", async () => {
+    const api = new DemoConsoleApi({ eventDelayMs: 60_000 });
+    const base = await api.getProjectUsageDashboard({ bucket: "hour" });
+    vi.spyOn(api, "getProjectUsageDashboard").mockResolvedValue({
+      ...base,
+      summary: {
+        ...base.summary,
+        cachedCalls: 10,
+        cacheSavingsCalls: 4,
+      },
+      byCacheTtl: base.byCacheTtl.map((row, index) =>
+        index === 0 ? { ...row, cachedCalls: 10, cacheSavingsCalls: 4 } : row,
+      ),
+    });
+    renderConsole("/usage", api);
+    const kpis = await screen.findByRole("region", { name: "Key metrics" });
+    expect(within(kpis).getByText("Partial (40.0%)")).toBeInTheDocument();
+    expect(
+      within(kpis).getByText(
+        /Estimated from 4 of 10 cached calls with itemized pricing\./u,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("4/10 calls")).toBeInTheDocument();
   });
 });

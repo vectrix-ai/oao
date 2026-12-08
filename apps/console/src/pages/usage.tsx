@@ -356,13 +356,60 @@ function UsageTimeSeriesChart({
   );
 }
 
+function SavingsCell({
+  savingsMicrounits,
+  cachedCalls,
+  cacheSavingsCalls,
+}: {
+  readonly savingsMicrounits: number | null;
+  readonly cachedCalls: number;
+  readonly cacheSavingsCalls: number;
+}) {
+  const isPartial = cacheSavingsCalls > 0 && cacheSavingsCalls < cachedCalls;
+  return (
+    <div
+      title={
+        isPartial
+          ? `Estimated from ${formatNumber(cacheSavingsCalls)} of ${formatNumber(cachedCalls)} cached calls with itemized pricing`
+          : undefined
+      }
+    >
+      <span className="mono">
+        {formatSignedUsdMicrounits(savingsMicrounits)}
+      </span>
+      {isPartial ? (
+        <div className="usage-sub-key mono">
+          {formatNumber(cacheSavingsCalls)}/{formatNumber(cachedCalls)} calls
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function UsageDashboardPage() {
   const api = useApi();
+  const context = useQuery({
+    queryKey: ["context"],
+    queryFn: () => api.getContext(),
+  });
+  const projectId = context.data?.project.id ?? null;
+  const [filterProjectId, setFilterProjectId] = useState<string | null>(
+    projectId,
+  );
   const [period, setPeriod] = useState<PeriodKey>("7d");
   const [chartMode, setChartMode] = useState<ChartMode>("cache");
   const [agentId, setAgentId] = useState("");
   const [modelFilter, setModelFilter] = useState("");
   const [windowAnchor, setWindowAnchor] = useState(() => Date.now());
+
+  const projectChanged = projectId !== null && filterProjectId !== projectId;
+  if (projectChanged) {
+    setFilterProjectId(projectId);
+    if (agentId !== "") setAgentId("");
+    if (modelFilter !== "") setModelFilter("");
+  }
+  const activeAgentId = projectChanged ? "" : agentId;
+  const activeModelFilter = projectChanged ? "" : modelFilter;
 
   const preset =
     PERIOD_PRESETS.find((item) => item.key === period) ?? PERIOD_PRESETS[1]!;
@@ -377,38 +424,43 @@ export function UsageDashboardPage() {
     };
   }, [windowAnchor, preset]);
 
+  const contextReady = projectId !== null;
+
   const agents = useQuery({
-    queryKey: ["agents", "usage-filter"],
+    queryKey: ["agents", "usage-filter", projectId],
     queryFn: () => listAllPages((page) => api.listAgents({ page })),
+    enabled: contextReady,
   });
 
   const dashboard = useQuery({
     queryKey: [
       "project-usage-dashboard",
+      projectId,
       range.from,
       range.to,
       range.bucket,
-      agentId,
-      modelFilter,
+      activeAgentId,
+      activeModelFilter,
     ],
     queryFn: () =>
       api.getProjectUsageDashboard({
         from: range.from,
         to: range.to,
         bucket: range.bucket,
-        ...(agentId ? { agentId } : {}),
-        ...(modelFilter ? { model: modelFilter } : {}),
+        ...(activeAgentId ? { agentId: activeAgentId } : {}),
+        ...(activeModelFilter ? { model: activeModelFilter } : {}),
       }),
+    enabled: contextReady,
   });
 
   const modelOptions = useMemo(() => {
     const set = new Set<string>(dashboard.data?.availableModels ?? []);
-    if (modelFilter) set.add(modelFilter);
+    if (activeModelFilter) set.add(activeModelFilter);
     return [...set].sort();
-  }, [dashboard.data, modelFilter]);
+  }, [dashboard.data, activeModelFilter]);
 
   const data = dashboard.data;
-  const hasFilters = Boolean(agentId || modelFilter);
+  const hasFilters = Boolean(activeAgentId || activeModelFilter);
 
   return (
     <Page wide>
@@ -597,19 +649,29 @@ export function UsageDashboardPage() {
                 {data.summary.estimatedCacheSavingsMicrounits !== null ? (
                   <Chip
                     tone={
-                      data.summary.estimatedCacheSavingsMicrounits >= 0
-                        ? "success"
-                        : "danger"
+                      data.summary.cacheSavingsCalls < data.summary.cachedCalls
+                        ? "neutral"
+                        : data.summary.estimatedCacheSavingsMicrounits >= 0
+                          ? "success"
+                          : "danger"
                     }
                   >
-                    {data.summary.estimatedCacheSavingsMicrounits >= 0
-                      ? "Saving"
-                      : "Write-heavy"}
+                    {data.summary.cacheSavingsCalls < data.summary.cachedCalls
+                      ? `Partial (${formatPercent(data.summary.cacheSavingsCalls / data.summary.cachedCalls)})`
+                      : data.summary.estimatedCacheSavingsMicrounits >= 0
+                        ? "Saving"
+                        : "Write-heavy"}
                   </Chip>
                 ) : null}
               </div>
               <p className="usage-kpi-sub">
-                Net savings vs. uncached input rates after cache-write overhead.
+                {data.summary.cacheSavingsCalls > 0 &&
+                data.summary.cacheSavingsCalls < data.summary.cachedCalls
+                  ? `Estimated from ${formatNumber(data.summary.cacheSavingsCalls)} of ${formatNumber(data.summary.cachedCalls)} cached calls with itemized pricing.`
+                  : data.summary.cacheSavingsCalls === 0 &&
+                      data.summary.cachedCalls > 0
+                    ? `Unavailable for ${formatNumber(data.summary.cachedCalls)} cached calls without itemized input/cache rates.`
+                    : "Net savings vs. uncached input rates after cache-write overhead."}
               </p>
             </article>
 
@@ -716,10 +778,14 @@ export function UsageDashboardPage() {
                         <td className="num mono">
                           {formatUsdMicrounits(row.costMicrounits)}
                         </td>
-                        <td className="num mono">
-                          {formatSignedUsdMicrounits(
-                            row.estimatedCacheSavingsMicrounits,
-                          )}
+                        <td className="num">
+                          <SavingsCell
+                            savingsMicrounits={
+                              row.estimatedCacheSavingsMicrounits
+                            }
+                            cachedCalls={row.cachedCalls}
+                            cacheSavingsCalls={row.cacheSavingsCalls}
+                          />
                         </td>
                       </tr>
                     ))}
@@ -780,10 +846,14 @@ export function UsageDashboardPage() {
                         <td className="num mono">
                           {formatUsdMicrounits(row.costMicrounits)}
                         </td>
-                        <td className="num mono">
-                          {formatSignedUsdMicrounits(
-                            row.estimatedCacheSavingsMicrounits,
-                          )}
+                        <td className="num">
+                          <SavingsCell
+                            savingsMicrounits={
+                              row.estimatedCacheSavingsMicrounits
+                            }
+                            cachedCalls={row.cachedCalls}
+                            cacheSavingsCalls={row.cacheSavingsCalls}
+                          />
                         </td>
                       </tr>
                     ))}
@@ -850,10 +920,14 @@ export function UsageDashboardPage() {
                         <td className="num mono">
                           {formatUsdMicrounits(row.costMicrounits)}
                         </td>
-                        <td className="num mono">
-                          {formatSignedUsdMicrounits(
-                            row.estimatedCacheSavingsMicrounits,
-                          )}
+                        <td className="num">
+                          <SavingsCell
+                            savingsMicrounits={
+                              row.estimatedCacheSavingsMicrounits
+                            }
+                            cachedCalls={row.cachedCalls}
+                            cacheSavingsCalls={row.cacheSavingsCalls}
+                          />
                         </td>
                       </tr>
                     ))}

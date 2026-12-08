@@ -3039,13 +3039,14 @@ export class DemoConsoleApi implements ConsoleApi {
         avgMs: 960,
       },
     ];
+    const agentScopedProfiles = allProfiles.filter(
+      (profile) => !query.agentId || profile.agentId === query.agentId,
+    );
     const availableModels = [
-      ...new Set(allProfiles.map((profile) => profile.model)),
+      ...new Set(agentScopedProfiles.map((profile) => profile.model)),
     ].sort();
-    const profiles = allProfiles.filter(
-      (profile) =>
-        (!query.agentId || profile.agentId === query.agentId) &&
-        (!query.model || profile.model === query.model),
+    const profiles = agentScopedProfiles.filter(
+      (profile) => !query.model || profile.model === query.model,
     );
 
     const hoursPerBucket = bucket === "hour" ? 1 : 24;
@@ -3062,6 +3063,8 @@ export class DemoConsoleApi implements ConsoleApi {
       cacheReadMicrounits: 0,
       cacheWriteMicrounits: 0,
       outputMicrounits: 0,
+      cachedCalls: 0,
+      cacheSavingsCalls: 0,
       estimatedCacheSavingsMicrounits: 0,
       durationMs: 0,
       unpricedCalls: 0,
@@ -3108,6 +3111,9 @@ export class DemoConsoleApi implements ConsoleApi {
       target.cacheReadMicrounits += cacheReadMicrounits;
       target.cacheWriteMicrounits += cacheWriteMicrounits;
       target.outputMicrounits += outputMicrounits;
+      target.cachedCalls += cacheReadTokens + cacheWriteTokens > 0 ? calls : 0;
+      target.cacheSavingsCalls +=
+        cacheReadTokens + cacheWriteTokens > 0 ? calls : 0;
       target.estimatedCacheSavingsMicrounits += savings;
       target.durationMs += calls * profile.avgMs;
     };
@@ -3132,8 +3138,12 @@ export class DemoConsoleApi implements ConsoleApi {
           cacheWriteMicrounits: agg.cacheWriteMicrounits,
           outputMicrounits: agg.outputMicrounits,
         },
+        cachedCalls: agg.cachedCalls,
+        cacheSavingsCalls: agg.cacheSavingsCalls,
         estimatedCacheSavingsMicrounits:
-          agg.modelCalls > 0 ? agg.estimatedCacheSavingsMicrounits : null,
+          agg.cacheSavingsCalls > 0
+            ? agg.estimatedCacheSavingsMicrounits
+            : null,
         unpricedCalls: agg.unpricedCalls,
       };
     };
@@ -3197,7 +3207,7 @@ export class DemoConsoleApi implements ConsoleApi {
 
     const effectiveEndMs = Math.min(
       alignedTo.getTime(),
-      Math.max(rawTo.getTime(), alignedFrom.getTime() + hourMs),
+      Math.max(Date.now(), alignedFrom.getTime() + hourMs),
     );
     const totalHours = Math.max(
       1,
@@ -3246,8 +3256,12 @@ export class DemoConsoleApi implements ConsoleApi {
               promptTokens > 0 ? agg.cacheReadTokens / promptTokens : null,
             costMicrounits: agg.costMicrounits,
             cacheWriteCostMicrounits: agg.cacheWriteMicrounits,
+            cachedCalls: agg.cachedCalls,
+            cacheSavingsCalls: agg.cacheSavingsCalls,
             estimatedCacheSavingsMicrounits:
-              agg.estimatedCacheSavingsMicrounits,
+              agg.cacheSavingsCalls > 0
+                ? agg.estimatedCacheSavingsMicrounits
+                : null,
           },
         ];
       }),
