@@ -1885,7 +1885,13 @@ function PresetLimitsSection({ preset }: { readonly preset: ModelPreset }) {
           <Button
             onClick={() => {
               save.reset();
-              setForm(limitsFormFromValues(current));
+              const initialForm = limitsFormFromValues(current);
+              setForm(
+                initialForm.promptCacheTtl &&
+                  !availablePromptCacheTtls.includes(initialForm.promptCacheTtl)
+                  ? { ...initialForm, promptCacheTtl: "" }
+                  : initialForm,
+              );
               setEditing(true);
             }}
           >

@@ -167,16 +167,64 @@ test("prices extended 1h and 12h cache writes and records cacheWriteTtl in the s
   assert.equal(twelveHour.costMicrounits, 150_283);
   assert.equal(twelveHour.snapshot.cacheWriteTtl, "12h");
 
-  // Catalog-priced 12h scales cacheWrite cost by 2x (2.5x / 1.25x).
+  // Catalog-priced 12h uses the selected tier's input rate when catalogRates
+  // are supplied (for example GPT-6 Cyber long-context: $40/M input, $25/M
+  // short cache write -> $100/M for 12h, not 2x $25/M = $50/M).
+  const cyberRates = {
+    inputUsdPerMillion: 20,
+    cachedInputUsdPerMillion: 2,
+    cacheWriteUsdPerMillion: 25,
+    outputUsdPerMillion: 100,
+    longContext: {
+      aboveInputTokens: 272_000,
+      inputUsdPerMillion: 40,
+      cachedInputUsdPerMillion: 4,
+      cacheWriteUsdPerMillion: 25,
+      outputUsdPerMillion: 150,
+    },
+  };
+  const catalogCyberLongContext = await modelCallPricing(
+    database([]),
+    dispatch,
+    {
+      input: 100_000,
+      output: 1_000,
+      cacheRead: 100_000,
+      cacheWrite: 100_000,
+      cost: {
+        input: 4,
+        output: 0.15,
+        cacheRead: 0.4,
+        cacheWrite: 2.5,
+        total: 7.05,
+      },
+    },
+    new Date(),
+    "gpt-6-cyber",
+    "12h",
+    cyberRates,
+  );
+  // Long-context (>272k): 100k*$40 + 1k*$150 + 100k*$4 + 100k*(2.5*$40)
+  // = 4,000,000 + 150,000 + 400,000 + 10,000,000 = 14,550,000 microunits
+  assert.equal(catalogCyberLongContext.costMicrounits, 14_550_000);
+  assert.equal(catalogCyberLongContext.snapshot.cacheWriteTtl, "12h");
+  assert.equal(
+    (catalogCyberLongContext.snapshot.costByKind as Record<string, number>)
+      .cacheWriteMicrounits,
+    10_000_000,
+  );
+
+  // Catalog-priced 12h without catalogRates still computes from tier input rate
+  // when input > 0, or falls back to 2x cacheWrite cost when input === 0.
   const catalogTwelveHour = await modelCallPricing(
     database([]),
     dispatch,
-    usage,
+    { ...usage, input: 0, cost: { ...usage.cost, input: 0, total: 0.4 } },
     new Date(),
     "openai/gpt-6.1-sol",
     "12h",
   );
-  assert.equal(catalogTwelveHour.costMicrounits, 650_000);
+  assert.equal(catalogTwelveHour.costMicrounits, 550_000);
   assert.equal(catalogTwelveHour.snapshot.cacheWriteTtl, "12h");
   assert.equal(
     (catalogTwelveHour.snapshot.costByKind as Record<string, number>)
@@ -184,19 +232,21 @@ test("prices extended 1h and 12h cache writes and records cacheWriteTtl in the s
     300_000,
   );
 
-  // Catalog-priced 1h scales cacheWrite cost by 1.6x (2x / 1.25x) when pi saw no split,
-  // but keeps OpenRouter provider-reported totals unchanged.
+  // Catalog-priced 1h scales cacheWrite cost by 1.6x (2x / 1.25x) when pi saw
+  // no split and no catalogRates or input rate is available.
   const catalogOneHour = await modelCallPricing(
     database([]),
     dispatch,
-    usage,
+    { ...usage, input: 0, cost: { ...usage.cost, input: 0, total: 0.4 } },
     new Date(),
     "anthropic/claude-sonnet-4.6",
     "1h",
   );
-  assert.equal(catalogOneHour.costMicrounits, 590_000);
+  assert.equal(catalogOneHour.costMicrounits, 490_000);
   assert.equal(catalogOneHour.snapshot.cacheWriteTtl, "1h");
 
+  // When OpenRouter supplies the billed total, skip TTL scaling and omit
+  // catalog-estimated costByKind so usage breakdowns never diverge from total.
   const providerTotal = await modelCallPricing(
     database([]),
     dispatch,
@@ -209,4 +259,6 @@ test("prices extended 1h and 12h cache writes and records cacheWriteTtl in the s
     "12h",
   );
   assert.equal(providerTotal.costMicrounits, 770_000);
+  assert.equal(providerTotal.snapshot.costByKind, undefined);
+  assert.equal(providerTotal.snapshot.cacheWriteTtl, "12h");
 });

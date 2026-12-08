@@ -69,6 +69,7 @@ import {
   type ManagedRunInputV1,
   type ModelProviderType,
   type ModelGenerationSettings,
+  type ModelPriceRates,
   type ModelRoutingPolicy,
   type PromptCacheTtl,
 } from "@oao/contracts";
@@ -220,16 +221,28 @@ const runModelLimits = new Map<string, EffectiveModelLimits>();
  * restart the map is empty, and the run's next render records the limits it
  * then resolves.
  */
+const runModelCatalogPrices = new Map<string, ModelPriceRates>();
+
 function rememberRunModelLimits(
   runId: string,
   limits: EffectiveModelLimits | undefined,
+  catalogPrice?: ModelPriceRates,
 ): void {
-  if (!limits || runModelLimits.has(runId)) return;
-  runModelLimits.set(runId, limits);
-  while (runModelLimits.size > RUN_MODEL_LIMITS_MAX_ENTRIES) {
-    const oldest = runModelLimits.keys().next().value;
-    if (oldest === undefined) break;
-    runModelLimits.delete(oldest);
+  if (limits && !runModelLimits.has(runId)) {
+    runModelLimits.set(runId, limits);
+    while (runModelLimits.size > RUN_MODEL_LIMITS_MAX_ENTRIES) {
+      const oldest = runModelLimits.keys().next().value;
+      if (oldest === undefined) break;
+      runModelLimits.delete(oldest);
+    }
+  }
+  if (catalogPrice && !runModelCatalogPrices.has(runId)) {
+    runModelCatalogPrices.set(runId, catalogPrice);
+    while (runModelCatalogPrices.size > RUN_MODEL_LIMITS_MAX_ENTRIES) {
+      const oldest = runModelCatalogPrices.keys().next().value;
+      if (oldest === undefined) break;
+      runModelCatalogPrices.delete(oldest);
+    }
   }
 }
 
@@ -1980,7 +1993,7 @@ export function ManagedAgent(): string {
   // Flue resolves the model during this render, from the same registration,
   // so these are the limits the run's calls use. Another run may register
   // newer limits between this run's admission and its render.
-  rememberRunModelLimits(delivery.runId, preset.limits);
+  rememberRunModelLimits(delivery.runId, preset.limits, preset.catalogPrice);
   useModel(preset.model, {
     ...(preset.settings && "effort" in preset.settings
       ? {
@@ -2585,12 +2598,22 @@ export async function modelCallPricing(
   startedAt: Date,
   model: string,
   promptCacheTtl?: PromptCacheTtl | null,
+  catalogRates?: ModelPriceRates | null,
 ): Promise<{
   readonly costMicrounits: number;
   readonly snapshot: Record<string, PublicValue>;
 }> {
   const ttl = promptCacheTtl ?? null;
   const ttlSnapshot = ttl ? { cacheWriteTtl: ttl } : {};
+  const needs1hAdjustment =
+    ttl === "1h" && usage.cacheWrite > 0 && (usage.cacheWrite1h ?? 0) === 0;
+  const needs12hAdjustment =
+    ttl === "12h" && usage.cacheWrite > 0 && (usage.cacheWrite12h ?? 0) === 0;
+  const adjustedUsage: ModelUsageCounts = needs1hAdjustment
+    ? { ...usage, cacheWrite1h: usage.cacheWrite }
+    : needs12hAdjustment
+      ? { ...usage, cacheWrite12h: usage.cacheWrite }
+      : usage;
   const price = await findRunModelPresetPrice(transaction, {
     organizationId: dispatch.organization_id,
     projectId: dispatch.project_id,
@@ -2598,14 +2621,6 @@ export async function modelCallPricing(
     at: startedAt,
   });
   if (price) {
-    const adjustedUsage: ModelUsageCounts =
-      ttl === "1h" && usage.cacheWrite > 0 && (usage.cacheWrite1h ?? 0) === 0
-        ? { ...usage, cacheWrite1h: usage.cacheWrite }
-        : ttl === "12h" &&
-            usage.cacheWrite > 0 &&
-            (usage.cacheWrite12h ?? 0) === 0
-          ? { ...usage, cacheWrite12h: usage.cacheWrite }
-          : usage;
     const { costMicrounits, costByKind, tier, longContext } = priceModelCall(
       price.rates,
       adjustedUsage,
@@ -2626,20 +2641,55 @@ export async function modelCallPricing(
       },
     };
   }
-  const cacheWriteMultiplier =
-    ttl === "12h" && usage.cacheWrite > 0 && usage.cost.cacheWrite > 0
-      ? 2
-      : ttl === "1h" &&
-          usage.cacheWrite > 0 &&
-          (usage.cacheWrite1h ?? 0) === 0 &&
-          usage.cost.cacheWrite > 0
-        ? 1.6
-        : 1;
-  const adjustedCacheWriteCost = usage.cost.cacheWrite * cacheWriteMultiplier;
+  if (usage.cost.totalFromProvider === true) {
+    const costMicrounits = Math.round(usage.cost.total * 1_000_000);
+    if (costMicrounits === 0)
+      return {
+        costMicrounits,
+        snapshot: { model, source: "none", ...ttlSnapshot },
+      };
+    // Provider-reported billing gives the total without per-kind splits.
+    return {
+      costMicrounits,
+      snapshot: {
+        model,
+        source: "catalog",
+        ...ttlSnapshot,
+      },
+    };
+  }
+  if ((needs1hAdjustment || needs12hAdjustment) && catalogRates) {
+    const { costMicrounits, costByKind } = priceModelCall(
+      catalogRates,
+      adjustedUsage,
+    );
+    if (costMicrounits === 0)
+      return {
+        costMicrounits,
+        snapshot: { model, source: "none", ...ttlSnapshot },
+      };
+    return {
+      costMicrounits,
+      snapshot: {
+        model,
+        source: "catalog",
+        costByKind: { ...costByKind },
+        ...ttlSnapshot,
+      },
+    };
+  }
+  const adjustedCacheWriteCost =
+    needs12hAdjustment && usage.input > 0 && usage.cost.input > 0
+      ? usage.cacheWrite * (usage.cost.input / usage.input) * 2.5
+      : needs1hAdjustment && usage.input > 0 && usage.cost.input > 0
+        ? usage.cacheWrite * (usage.cost.input / usage.input) * 2
+        : needs12hAdjustment && usage.cost.cacheWrite > 0
+          ? usage.cost.cacheWrite * 2
+          : needs1hAdjustment && usage.cost.cacheWrite > 0
+            ? usage.cost.cacheWrite * 1.6
+            : usage.cost.cacheWrite;
   const adjustedTotalCost =
-    usage.cost.totalFromProvider === true
-      ? usage.cost.total
-      : usage.cost.total + (adjustedCacheWriteCost - usage.cost.cacheWrite);
+    usage.cost.total + (adjustedCacheWriteCost - usage.cost.cacheWrite);
   const costMicrounits = Math.round(adjustedTotalCost * 1_000_000);
   if (costMicrounits === 0)
     return {
@@ -5690,6 +5740,8 @@ export class RuntimeProjection {
         );
         const promptCacheTtl =
           runModelLimits.get(runtimeDispatch.run_id)?.promptCacheTtl ?? null;
+        const catalogRates =
+          runModelCatalogPrices.get(runtimeDispatch.run_id) ?? null;
         const pricing = usage
           ? await modelCallPricing(
               transaction,
@@ -5698,6 +5750,7 @@ export class RuntimeProjection {
               timing.startedAt,
               event.request.requestedModel,
               promptCacheTtl,
+              catalogRates,
             )
           : {
               costMicrounits: 0,

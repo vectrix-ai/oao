@@ -5,6 +5,7 @@ import {
   DEFAULT_OPENAI_MODEL_GENERATION_SETTINGS,
   isOpenRouterProviderType,
   type ModelGenerationSettings,
+  type ModelPriceRates,
   type ModelProviderType,
   type ModelRoutingPolicy,
   type PromptCacheTtl,
@@ -36,7 +37,7 @@ import {
   toOpenRouterRouting,
   type ApprovedModelPreset,
 } from "./providers/openrouter.js";
-import { deepFreeze } from "./providers/shared.js";
+import { deepFreeze, listPriceFromModelCost } from "./providers/shared.js";
 import { createXAIProjectProvider } from "./providers/xai.js";
 
 // Test-only models served by createDeterministicModelProvider.
@@ -136,6 +137,8 @@ export interface ResolvedModelPreset {
   readonly settings?: ModelGenerationSettings | null;
   /** The limits a project preset's model calls run with. */
   readonly limits?: EffectiveModelLimits;
+  /** The catalog list price for the activated model, when known. */
+  readonly catalogPrice?: ModelPriceRates;
 }
 
 function projectPresetProviderId(input: ProjectModelPresetInput): string {
@@ -365,12 +368,14 @@ export class ProjectModelPresetRegistry {
     this.#registerProvider(provider);
     const models = provider.getModels();
     const model = models.find((entry) => entry.id === catalogId) ?? models[0];
+    const catalogPrice = model ? listPriceFromModelCost(model.cost) : undefined;
     const resolved: ResolvedModelPreset = deepFreeze({
       key: input.key,
       model: `${providerId}/${catalogId}`,
       approvedModel: input.model,
       origin: "project",
       settings,
+      ...(catalogPrice ? { catalogPrice } : {}),
       ...(model
         ? {
             limits: effectiveModelLimits({

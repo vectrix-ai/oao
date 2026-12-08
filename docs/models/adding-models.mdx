@@ -434,7 +434,7 @@ preset**, under **Change limits**, or through `limits.promptCacheTtl`:
 | Provider connection                | Models                                         | Supported `promptCacheTtl` | Cache write rate |
 | ---------------------------------- | ---------------------------------------------- | -------------------------- | ---------------- |
 | Anthropic                          | Any Claude model                               | `1h`                       | 2× input         |
-| Amazon Bedrock                     | Claude 3.5 Haiku, 3.7 Sonnet, 4.x, and 5.x     | `1h`                       | 2× input         |
+| Amazon Bedrock                     | Claude 4.5 and later                           | `1h`                       | 2× input         |
 | OpenAI                             | GPT-5.6 and later explicit-cache models        | `12h`                      | 2.5× input       |
 | OpenAI                             | GPT-5.5, 5.5-pro, 5.4, 5.2, 5.1, 5, 4.1        | `24h`                      | Default (free)   |
 | OpenRouter / OpenRouter EU         | `anthropic/claude-*` (and Anthropic `@preset`) | `1h`                       | 2× input         |
@@ -696,7 +696,10 @@ Create the preset with its first limits by adding `limits`:
 For an OpenRouter saved preset (`@preset/<slug>`) that routes to Claude via
 BYOK, set `"settings": { "apiFormat": "anthropic-messages" }` at creation so
 OAO uses OpenRouter's Anthropic Messages endpoint and enables `promptCacheTtl:
-"1h"`:
+"1h"`. Because OAO does not know the limits of an OpenRouter saved preset and
+Anthropic's Messages endpoint requires `max_tokens`, also set `limits.contextWindow`
+and `limits.maxOutputTokens` so calls are not capped at the 4,096-token
+placeholder:
 
 ```json
 {
@@ -705,7 +708,11 @@ OAO uses OpenRouter's Anthropic Messages endpoint and enables `promptCacheTtl:
   "providerId": "55555555-5555-4555-8555-555555555555",
   "model": "openrouter/@preset/anthropic-byok",
   "settings": { "apiFormat": "anthropic-messages" },
-  "limits": { "promptCacheTtl": "1h" }
+  "limits": {
+    "contextWindow": 200000,
+    "maxOutputTokens": 64000,
+    "promptCacheTtl": "1h"
+  }
 }
 ```
 

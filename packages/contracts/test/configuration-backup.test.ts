@@ -460,3 +460,24 @@ test("model preset limits in backups support maxPromptCachePrefixChars, promptCa
   assert.equal(parsedLimits[1]?.maxPromptCachePrefixChars, 800_000);
   assert.equal(parsedLimits[1]?.promptCacheTtl, "1h");
 });
+
+test("backup reference checks reject OpenRouter apiFormat settings on direct providers or non-@preset models", () => {
+  const ordinaryOpenRouter = fixture();
+  ordinaryOpenRouter.projects[0]!.modelPresets[0] = {
+    ...ordinaryOpenRouter.projects[0]!.modelPresets[0]!,
+    settings: { apiFormat: "anthropic-messages" },
+  };
+  assert.ok(
+    checkConfigurationBackupReferences(ordinaryOpenRouter).some((problem) =>
+      /OpenRouter API format settings/u.test(problem),
+    ),
+  );
+
+  const savedPreset = fixture();
+  savedPreset.projects[0]!.modelPresets[0] = {
+    ...savedPreset.projects[0]!.modelPresets[0]!,
+    model: "openrouter/@preset/anthropic-byok",
+    settings: { apiFormat: "anthropic-messages" },
+  };
+  assert.deepEqual(checkConfigurationBackupReferences(savedPreset), []);
+});

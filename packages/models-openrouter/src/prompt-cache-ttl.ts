@@ -87,18 +87,32 @@ export function isExplicitPromptCacheOpenAIId(catalogId: string): boolean {
   return EXPLICIT_PROMPT_CACHE_OPENAI_IDS.has(catalogId);
 }
 
-/** Mirrors pi-ai's Bedrock prompt-caching support check for Claude models. */
-function supportsBedrockClaudePromptCache(catalogId: string): boolean {
-  const normalized = catalogId.toLowerCase();
-  if (!normalized.includes("claude")) return false;
+/**
+ * Bedrock supports 1-hour prompt caching on Claude 4.5 and later (Opus, Sonnet,
+ * Haiku 4.5+ and the Claude 5 family). Earlier Claude 3.5/3.7/4.0/4.1 models on
+ * Bedrock only accept the default 5-minute TTL and reject `ttl: "1h"`.
+ */
+const BEDROCK_CLAUDE_1H_PATTERN =
+  /claude-(?:haiku|sonnet|opus|fable)-(?:4-(?:[5-9]|[1-9]\d)|[5-9](?:[-.]|$))/iu;
+
+function supportsBedrockClaude1hPromptCache(catalogId: string): boolean {
+  return BEDROCK_CLAUDE_1H_PATTERN.test(catalogId);
+}
+
+/**
+ * True when an OpenRouter `openai/<id>` model supports explicit 12-hour prompt
+ * cache breakpoints. Includes OpenRouter-only `-pro` variants of pinned
+ * explicit-cache models (for example `openai/gpt-5.6-sol-pro` and
+ * `openai/gpt-6.1-sol-pro`), while excluding `:batch` variants.
+ */
+function supportsOpenRouterOpenAI12hPromptCache(catalogId: string): boolean {
+  if (!catalogId.startsWith("openai/") || catalogId.endsWith(":batch"))
+    return false;
+  const upstreamId = catalogId.slice("openai/".length);
+  if (EXPLICIT_PROMPT_CACHE_OPENAI_IDS.has(upstreamId)) return true;
   return (
-    normalized.includes("fable-5") ||
-    normalized.includes("opus-5") ||
-    normalized.includes("sonnet-5") ||
-    normalized.includes("haiku-5") ||
-    normalized.includes("-4-") ||
-    normalized.includes("claude-3-7-sonnet") ||
-    normalized.includes("claude-3-5-haiku")
+    upstreamId.endsWith("-pro") &&
+    EXPLICIT_PROMPT_CACHE_OPENAI_IDS.has(upstreamId.slice(0, -"-pro".length))
   );
 }
 
@@ -124,7 +138,7 @@ export function supportedPromptCacheTtls(
   if (!catalogId) return [];
   if (providerType === "anthropic") return ["1h"];
   if (providerType === "bedrock")
-    return supportsBedrockClaudePromptCache(catalogId) ? ["1h"] : [];
+    return supportsBedrockClaude1hPromptCache(catalogId) ? ["1h"] : [];
   if (providerType === "openai") {
     if (EXPLICIT_PROMPT_CACHE_OPENAI_IDS.has(catalogId)) return ["12h"];
     if (OPENAI_24H_PROMPT_CACHE_IDS.has(catalogId)) return ["24h"];
@@ -132,10 +146,7 @@ export function supportedPromptCacheTtls(
   }
   if (isOpenRouterProviderType(providerType)) {
     if (usesOpenRouterAnthropicMessages(catalogId, settings)) return ["1h"];
-    if (catalogId.startsWith("openai/")) {
-      const upstreamId = catalogId.slice("openai/".length);
-      if (EXPLICIT_PROMPT_CACHE_OPENAI_IDS.has(upstreamId)) return ["12h"];
-    }
+    if (supportsOpenRouterOpenAI12hPromptCache(catalogId)) return ["12h"];
     return [];
   }
   return [];

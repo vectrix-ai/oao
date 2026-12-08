@@ -1887,6 +1887,27 @@ test("supportedPromptCacheTtls maps every provider family and OpenRouter saved p
     ["1h"],
   );
   assert.deepEqual(
+    supportedPromptCacheTtls(
+      "bedrock",
+      "bedrock/eu.anthropic.claude-sonnet-4-5-20250929-v1:0",
+    ),
+    ["1h"],
+  );
+  assert.deepEqual(
+    supportedPromptCacheTtls(
+      "bedrock",
+      "bedrock/anthropic.claude-opus-4-1-20250805-v1:0",
+    ),
+    [],
+  );
+  assert.deepEqual(
+    supportedPromptCacheTtls(
+      "bedrock",
+      "bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0",
+    ),
+    [],
+  );
+  assert.deepEqual(
     supportedPromptCacheTtls("bedrock", "bedrock/amazon.nova-pro-v1:0"),
     [],
   );
@@ -1917,6 +1938,21 @@ test("supportedPromptCacheTtls maps every provider family and OpenRouter saved p
   assert.deepEqual(
     supportedPromptCacheTtls("openrouter", "openrouter/openai/gpt-6.1-sol"),
     ["12h"],
+  );
+  assert.deepEqual(
+    supportedPromptCacheTtls("openrouter", "openrouter/openai/gpt-5.6-sol-pro"),
+    ["12h"],
+  );
+  assert.deepEqual(
+    supportedPromptCacheTtls("openrouter", "openrouter/openai/gpt-6.1-sol-pro"),
+    ["12h"],
+  );
+  assert.deepEqual(
+    supportedPromptCacheTtls(
+      "openrouter",
+      "openrouter/openai/gpt-6.1-sol-pro:batch",
+    ),
+    [],
   );
   assert.deepEqual(
     supportedPromptCacheTtls("openrouter", "openrouter/openai/gpt-5.1"),
@@ -2048,13 +2084,17 @@ test("configured promptCacheTtl reaches OpenRouter Claude, OpenRouter saved pres
     ]);
   }
 
-  // 3. OpenRouter OpenAI GPT-6.1 Sol with 12h sets ttl on Responses breakpoints
-  {
+  // 3. OpenRouter OpenAI GPT-6.1 Sol and Pro variants with 12h set ttl on Responses breakpoints
+  for (const modelRef of [
+    "openrouter/openai/gpt-6.1-sol",
+    "openrouter/openai/gpt-5.6-sol-pro",
+    "openrouter/openai/gpt-6.1-sol-pro",
+  ]) {
     const { providers, registry } = projectRegistry();
     registry.activate({
       ...tenantA,
-      key: "or-sol-12h-v1",
-      model: "openrouter/openai/gpt-6.1-sol",
+      key: `or-12h-${modelRef.split("/").at(-1)}-v1`,
+      model: modelRef,
       routing: {},
       limits: {
         id: "limits-or-12h",
@@ -2071,6 +2111,7 @@ test("configured promptCacheTtl reaches OpenRouter Claude, OpenRouter saved pres
       (sent.input as { content: { prompt_cache_breakpoint?: unknown }[] }[])[0]
         ?.content[0]?.prompt_cache_breakpoint,
       { mode: "explicit", ttl: "12h" },
+      modelRef,
     );
   }
 

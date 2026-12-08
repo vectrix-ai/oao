@@ -4774,8 +4774,11 @@ export function checkConfigurationBackupReferences(
         );
     }
   }
-  const modelProviders = new Set(
-    backup.modelProviders.map((provider) => provider.id),
+  const modelProviderTypes = new Map(
+    backup.modelProviders.map((provider) => [
+      provider.id,
+      provider.providerType,
+    ]),
   );
   const sandboxKeys = new Set(
     backup.sandboxProviders.map((provider) => provider.key),
@@ -4793,10 +4796,48 @@ export function checkConfigurationBackupReferences(
       if (presetKeys.has(preset.key))
         problems.push(`${where} model preset key ${preset.key} appears twice`);
       presetKeys.add(preset.key);
-      if (!modelProviders.has(preset.providerId))
+      const providerType = modelProviderTypes.get(preset.providerId);
+      if (!providerType)
         problems.push(
           `${where} model preset ${preset.key} uses a model provider that is not in the backup`,
         );
+      else if (preset.settings !== null) {
+        if ("apiFormat" in preset.settings) {
+          if (
+            !isOpenRouterProviderType(providerType) ||
+            !preset.model.startsWith(`${providerType}/@preset/`)
+          )
+            problems.push(
+              `${where} model preset ${preset.key} uses OpenRouter API format settings on a model that does not support them`,
+            );
+        } else if (isOpenRouterProviderType(providerType)) {
+          problems.push(
+            `${where} model preset ${preset.key} uses direct provider settings on an OpenRouter model`,
+          );
+        } else if (providerType === "bedrock") {
+          problems.push(
+            `${where} model preset ${preset.key} uses generation settings on a Bedrock model`,
+          );
+        } else if (providerType === "openai" && !("mode" in preset.settings)) {
+          problems.push(
+            `${where} model preset ${preset.key} uses non-OpenAI settings on an OpenAI model`,
+          );
+        } else if (
+          providerType === "anthropic" &&
+          !("thinking" in preset.settings)
+        ) {
+          problems.push(
+            `${where} model preset ${preset.key} uses non-Anthropic settings on an Anthropic model`,
+          );
+        } else if (
+          providerType === "xai" &&
+          ("thinking" in preset.settings || "mode" in preset.settings)
+        ) {
+          problems.push(
+            `${where} model preset ${preset.key} uses non-xAI settings on an xAI model`,
+          );
+        }
+      }
       for (const price of preset.prices)
         unique(price.id, `${where} price of model preset ${preset.key}`);
     }

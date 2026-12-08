@@ -1016,7 +1016,11 @@ function demoPromptCacheTtls(
   if (!catalogId) return [];
   if (providerType === "anthropic") return ["1h"];
   if (providerType === "bedrock")
-    return catalogId.toLowerCase().includes("claude") ? ["1h"] : [];
+    return /claude-(?:haiku|sonnet|opus|fable)-(?:4-(?:[5-9]|[1-9]\d)|[5-9](?:[-.]|$))/iu.test(
+      catalogId,
+    )
+      ? ["1h"]
+      : [];
   if (providerType === "openai") {
     if (/^(?:gpt-5\.6-|gpt-6(?:\.[12])?-(?!.*-healthcare))/u.test(catalogId))
       return ["12h"];
@@ -1036,8 +1040,9 @@ function demoPromptCacheTtls(
   }
   if (isOpenRouterProviderType(providerType)) {
     if (
-      catalogId.startsWith("anthropic/claude-") ||
-      catalogId.startsWith("~anthropic/claude-")
+      !catalogId.endsWith(":batch") &&
+      (catalogId.startsWith("anthropic/claude-") ||
+        catalogId.startsWith("~anthropic/claude-"))
     )
       return ["1h"];
     if (
@@ -1048,7 +1053,7 @@ function demoPromptCacheTtls(
     )
       return ["1h"];
     if (
-      catalogId.startsWith("openai/") &&
+      !catalogId.endsWith(":batch") &&
       /^openai\/(?:gpt-5\.6-|gpt-6(?:\.[12])?-(?!.*-healthcare))/u.test(
         catalogId,
       )
