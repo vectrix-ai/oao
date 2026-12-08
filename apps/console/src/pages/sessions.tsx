@@ -716,7 +716,7 @@ function CreateSessionDialog({
  */
 export function SessionDetailPage() {
   const { sessionId = "" } = useParams();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams] = useSearchParams();
   const linkedProjectId = searchParams.get("project")?.trim() || null;
   const api = useApi();
   const queryClient = useQueryClient();
@@ -726,41 +726,35 @@ export function SessionDetailPage() {
     queryFn: () => api.getContext(),
   });
   const currentProjectId = context.data?.project.id;
-  const dropLinkedProject = () =>
-    setSearchParams(
-      (params) => {
-        const next = new URLSearchParams(params);
-        next.delete("project");
-        return next;
-      },
-      { replace: true },
-    );
   const openLinkedProject = useMutation({
     mutationFn: (projectId: string) => api.openProject(projectId),
-    onSuccess: async () => {
-      // Everything cached so far was read in the previous project.
-      await queryClient.invalidateQueries();
-      dropLinkedProject();
-    },
+    // Everything cached so far was read in the previous project.
+    onSuccess: () => queryClient.invalidateQueries(),
   });
   const inLinkedProject =
     linkedProjectId !== null &&
     currentProjectId !== undefined &&
     linkedProjectId.toLowerCase() === currentProjectId.toLowerCase();
+  // The link keeps its project, so a copied or reloaded address opens the
+  // same project again. Each link switches once: a later switch in the top
+  // bar is the user's choice and is not undone; "Try again" retries a refusal.
+  const switchedForLink =
+    linkedProjectId !== null && openLinkedProject.variables === linkedProjectId;
   useEffect(() => {
-    if (!linkedProjectId || !currentProjectId) return;
-    if (inLinkedProject) {
-      dropLinkedProject();
-      return;
-    }
-    if (openLinkedProject.isIdle) openLinkedProject.mutate(linkedProjectId);
-    // Each link opens its project once; "Try again" retries a refusal.
+    if (!linkedProjectId || !currentProjectId || inLinkedProject) return;
+    if (openLinkedProject.isPending || switchedForLink) return;
+    openLinkedProject.mutate(linkedProjectId);
   }, [linkedProjectId, currentProjectId, inLinkedProject]);
+  const linkRefused = switchedForLink && openLinkedProject.isError;
+  const projectReady =
+    linkedProjectId === null ||
+    inLinkedProject ||
+    (switchedForLink && openLinkedProject.isSuccess);
   const query = useQuery({
     queryKey: ["session", sessionId],
     queryFn: () => api.getSession(sessionId),
     // Until the linked project is open, a read would look in the wrong one.
-    enabled: linkedProjectId === null,
+    enabled: projectReady,
   });
   const action = useMutation({
     mutationFn: (value: "cancel" | "resume" | "branch-replay") =>
@@ -799,7 +793,7 @@ export function SessionDetailPage() {
         />
       </Page>
     );
-  if (linkedProjectId !== null && openLinkedProject.isError)
+  if (linkedProjectId !== null && linkRefused)
     return (
       <Page wide>
         <ProjectAccessState
@@ -814,12 +808,12 @@ export function SessionDetailPage() {
         />
       </Page>
     );
-  if (linkedProjectId !== null || query.isPending)
+  if (!projectReady || query.isPending)
     return (
       <Page wide>
         <LoadingState
           label={
-            linkedProjectId !== null && context.data
+            !projectReady && linkedProjectId !== null && context.data
               ? `Opening ${projectLabel(context.data, linkedProjectId)}`
               : "Loading session"
           }

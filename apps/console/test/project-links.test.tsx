@@ -53,6 +53,25 @@ describe("project links to a session", () => {
     );
   });
 
+  it("does not undo a project the user picks in the top bar after following a link", async () => {
+    const user = userEvent.setup();
+    const api = new DemoConsoleApi({ eventDelayMs: 60_000 });
+    const openProject = vi.spyOn(api, "openProject");
+
+    renderConsole(`/sessions/${SESSION_ID}?project=${OTHER_PROJECT_ID}`, api);
+    expect(
+      await screen.findByRole("button", { name: /^lookup_customer/u }),
+    ).toBeInTheDocument();
+    const select = screen.getByRole("combobox", { name: "Project" });
+    await user.selectOptions(select, CURRENT_PROJECT_ID);
+
+    await waitFor(() => expect(select).toHaveValue(CURRENT_PROJECT_ID));
+    expect(openProject.mock.calls).toEqual([
+      [OTHER_PROJECT_ID],
+      [CURRENT_PROJECT_ID],
+    ]);
+  });
+
   it("reads the session straight away when the linked project is already open", async () => {
     const api = new DemoConsoleApi({ eventDelayMs: 60_000 });
     const openProject = vi.spyOn(api, "openProject");
