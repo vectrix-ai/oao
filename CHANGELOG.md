@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.0](https://github.com/vectrix-ai/oao/compare/v0.20.0...v0.21.0) (2026-12-08)
+
+
+### Features
+
+* **models:** configurable prompt cache lifetime and project usage dashboard (VEC-2641) ([#86](https://github.com/vectrix-ai/oao/issues/86)) ([3e0fb49](https://github.com/vectrix-ai/oao/commit/3e0fb492f027d220b1c4ea894c6af85b822f77fd))
+
 ## [0.20.0](https://github.com/vectrix-ai/oao/compare/v0.19.1...v0.20.0) (2026-12-08)
 
 
