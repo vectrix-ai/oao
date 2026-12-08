@@ -458,6 +458,8 @@ interface PendingSubmissionText {
   readonly turns: { readonly toolCallId: string; readonly end: number }[];
   committed: number;
   reserved: number;
+  /** Number of parts flushed at the last mid-run steering boundary. */
+  lastFlushEnd: number;
   /** The per-turn commit in flight, which a turn's parallel calls share. */
   publishing?: { readonly end: number; readonly done: Promise<void> };
 }
@@ -498,7 +500,13 @@ class PendingAssistantText {
     if (!Array.isArray(content)) return;
     let submission = this.#submissions.get(event.submissionId);
     if (!submission) {
-      submission = { parts: [], turns: [], committed: 0, reserved: 0 };
+      submission = {
+        parts: [],
+        turns: [],
+        committed: 0,
+        reserved: 0,
+        lastFlushEnd: 0,
+      };
       this.#submissions.set(event.submissionId, submission);
       this.#evictOverflow();
     }
@@ -574,8 +582,12 @@ class PendingAssistantText {
   endsWithReply(submissionId: string): boolean | undefined {
     const submission = this.#submissions.get(submissionId);
     if (!submission) return undefined;
+    const start = Math.max(
+      submission.turns.at(-1)?.end ?? 0,
+      submission.lastFlushEnd,
+    );
     return submission.parts
-      .slice(submission.turns.at(-1)?.end ?? 0)
+      .slice(start)
       .some((part) => withoutSuggestionLines(part).trim().length > 0);
   }
 
@@ -680,6 +692,61 @@ class PendingAssistantText {
     submission.publishing = publishing;
     await publishing.done;
     if (submission.publishing === publishing) delete submission.publishing;
+  }
+
+  /**
+   * Flushes every uncommitted assistant text part for `submissionId` ahead of
+   * a mid-run steering message so pre-steer text lands before the steered user
+   * message in the chronological transcript.
+   */
+  async publishAllForSubmission(
+    submissionId: string,
+    segmentKey: string,
+    commit: (segments: readonly AssistantTextSegment[]) => Promise<boolean>,
+    options: { readonly runId?: string } = {},
+  ): Promise<void> {
+    const submission = this.#submissions.get(submissionId);
+    if (!submission) return;
+    if (submission.publishing) await submission.publishing.done;
+    const end = submission.parts.length;
+    if (submission.committed >= end) {
+      submission.lastFlushEnd = Math.max(submission.lastFlushEnd, end);
+      return;
+    }
+    const written = submission.parts
+      .slice(submission.committed, end)
+      .join(REPLY_TEXT_SEPARATOR)
+      .trim();
+    const text = options.runId
+      ? this.publishable(options.runId, written)
+      : written;
+    if (!text) {
+      submission.committed = end;
+      submission.lastFlushEnd = Math.max(submission.lastFlushEnd, end);
+      return;
+    }
+    let commitFailure: unknown;
+    const publishing = {
+      end,
+      done: commit([{ toolCallId: segmentKey, text }]).then(
+        (persisted) => {
+          if (persisted) {
+            submission.committed = Math.max(submission.committed, end);
+            submission.lastFlushEnd = Math.max(submission.lastFlushEnd, end);
+          }
+        },
+        (error: unknown) => {
+          commitFailure = error;
+        },
+      ),
+    };
+    submission.publishing = publishing;
+    try {
+      await publishing.done;
+    } finally {
+      if (submission.publishing === publishing) delete submission.publishing;
+    }
+    if (commitFailure !== undefined) throw commitFailure;
   }
 
   #waitFor(toolCallId: string, signal?: AbortSignal): Promise<void> {
@@ -1296,7 +1363,7 @@ function safeHarnessToolSummary(toolName: string, value: unknown): string {
 const MANAGED_RUN_SIGNAL_TYPE = "oao.run.v1";
 const MANAGED_RUN_TAG = "oao-run";
 const MANAGED_RUN_ENVELOPE =
-  /^<oao-run type="oao\.run\.v1" version="([^"]*)" runId="([^"]*)" sessionId="([^"]*)" snapshotHash="([^"]*)">\n/u;
+  /^<oao-run type="oao\.run\.v1" version="([^"]*)" runId="([^"]*)" sessionId="([^"]*)" snapshotHash="([^"]*)"(?: steeringMessageId="([^"]*)")?>\n/u;
 
 function escapeXmlText(value: string): string {
   return value
@@ -1315,7 +1382,10 @@ function managedRunEnvelope(
   delivery: ManagedRunDelivery,
   body: string,
 ): string {
-  return `<${MANAGED_RUN_TAG} type="${MANAGED_RUN_SIGNAL_TYPE}" version="${delivery.version}" runId="${delivery.runId}" sessionId="${delivery.sessionId}" snapshotHash="${delivery.snapshotHash}">\n${escapeXmlText(body)}\n</${MANAGED_RUN_TAG}>`;
+  const steering = delivery.steeringMessageId
+    ? ` steeringMessageId="${delivery.steeringMessageId}"`
+    : "";
+  return `<${MANAGED_RUN_TAG} type="${MANAGED_RUN_SIGNAL_TYPE}" version="${delivery.version}" runId="${delivery.runId}" sessionId="${delivery.sessionId}" snapshotHash="${delivery.snapshotHash}"${steering}>\n${escapeXmlText(body)}\n</${MANAGED_RUN_TAG}>`;
 }
 
 /** Opens a run message whose stable prefix comes before its delivery IDs. */
@@ -1378,11 +1448,13 @@ function deliveryContext(delivered: DeliveredMessage): ManagedRunDelivery {
   if (delivered.kind === "signal" && delivered.type === MANAGED_RUN_SIGNAL_TYPE)
     return v.parse(ManagedRunDeliverySchema, delivered.attributes);
   if (delivered.kind === "user") {
-    const envelope =
-      MANAGED_RUN_ENVELOPE.exec(delivered.body) ??
-      (managedRunCachePrefixLength(delivered.body) === undefined
-        ? undefined
-        : CACHED_RUN_DELIVERY.exec(delivered.body));
+    const standardEnvelope = MANAGED_RUN_ENVELOPE.exec(delivered.body);
+    const cachedEnvelope =
+      !standardEnvelope &&
+      managedRunCachePrefixLength(delivered.body) !== undefined
+        ? CACHED_RUN_DELIVERY.exec(delivered.body)
+        : undefined;
+    const envelope = standardEnvelope ?? cachedEnvelope;
     const parsed =
       envelope &&
       v.safeParse(ManagedRunDeliverySchema, {
@@ -1390,6 +1462,9 @@ function deliveryContext(delivered: DeliveredMessage): ManagedRunDelivery {
         runId: envelope[2],
         sessionId: envelope[3],
         snapshotHash: envelope[4],
+        ...(standardEnvelope?.[5]
+          ? { steeringMessageId: standardEnvelope[5] }
+          : {}),
       });
     if (parsed?.success) return parsed.output;
   }
@@ -1421,7 +1496,7 @@ function runFileEntry(
   imageInput?: string,
 ): string {
   return [
-    `- path: ${JSON.stringify(managedRunFileSandboxPath(delivery.runId, file.name))}`,
+    `- path: ${JSON.stringify(managedRunFileSandboxPath(delivery.runId, file.name, delivery.steeringMessageId))}`,
     `  name: ${JSON.stringify(file.name)}`,
     `  content type: ${file.contentType}`,
     `  size: ${file.sizeBytes} bytes`,
@@ -1612,7 +1687,11 @@ function resolvedAgentVersion(
   return entry;
 }
 
-export function managedRunFileSandboxPath(runId: string, name: string): string {
+export function managedRunFileSandboxPath(
+  runId: string,
+  name: string,
+  steeringMessageId?: string,
+): string {
   if (
     name === "." ||
     name === ".." ||
@@ -1623,7 +1702,9 @@ export function managedRunFileSandboxPath(runId: string, name: string): string {
     })
   )
     throw new Error("Run file name cannot be materialized safely");
-  return `${MANAGED_RUN_FILE_DIRECTORY}/${runId}/${name}`;
+  return steeringMessageId
+    ? `${MANAGED_RUN_FILE_DIRECTORY}/${runId}/steering/${steeringMessageId}/${name}`
+    : `${MANAGED_RUN_FILE_DIRECTORY}/${runId}/${name}`;
 }
 
 export async function materializeManagedRunFiles(
@@ -1636,7 +1717,11 @@ export async function materializeManagedRunFiles(
     if (digest !== file.sha256 || file.bytes.byteLength !== file.sizeBytes)
       throw new Error("Run file integrity validation failed");
     await sandbox.writeFile(
-      managedRunFileSandboxPath(delivery.runId, file.name),
+      managedRunFileSandboxPath(
+        delivery.runId,
+        file.name,
+        delivery.steeringMessageId,
+      ),
       file.bytes,
     );
   }
@@ -1658,6 +1743,36 @@ async function loadManagedRunFiles(
       );
       const row = runResult.rows[0];
       if (!row) throw new Error("Run not found");
+      return v.parse(ManagedRunInputV1Schema, row.input_public).files ?? [];
+    },
+  );
+  return downloadManagedRunFiles(resolver, tenant, expectedFiles);
+}
+
+async function loadManagedSteeringFiles(
+  pool: PgPool,
+  resolver: ProjectArtifactStoreResolverPort | undefined,
+  tenant: TenantContext & {
+    readonly runId: RunId;
+    readonly steeringMessageId: string;
+  },
+): Promise<readonly ManagedRunFileContent[]> {
+  const expectedFiles = await withTenantTransaction(
+    pool,
+    tenant,
+    async (transaction) => {
+      const steeringResult = await transaction.query<{ input_public: unknown }>(
+        `SELECT input_public FROM oao.run_steering_messages
+          WHERE organization_id=$1 AND project_id=$2 AND run_id=$3 AND id=$4`,
+        [
+          tenant.organizationId,
+          tenant.projectId,
+          tenant.runId,
+          tenant.steeringMessageId,
+        ],
+      );
+      const row = steeringResult.rows[0];
+      if (!row) throw new Error("Steering message not found");
       return v.parse(ManagedRunInputV1Schema, row.input_public).files ?? [];
     },
   );
@@ -1854,12 +1969,21 @@ export function createManagedRunDeliveredMessage(input: {
       body: managedRunEnvelope(input.delivery, body),
       attachments,
     };
+  const attributes: Record<string, string> = {
+    version: input.delivery.version,
+    runId: input.delivery.runId,
+    sessionId: input.delivery.sessionId,
+    snapshotHash: input.delivery.snapshotHash,
+    ...(input.delivery.steeringMessageId
+      ? { steeringMessageId: input.delivery.steeringMessageId }
+      : {}),
+  };
   return {
     kind: "signal",
     type: MANAGED_RUN_SIGNAL_TYPE,
     tagName: MANAGED_RUN_TAG,
     body,
-    attributes: input.delivery,
+    attributes,
   };
 }
 
@@ -2031,14 +2155,216 @@ export function ManagedAgent(): string {
       );
   }
   useAgentStart(async ({ harness, log }) => {
+    const tenantRun = {
+      organizationId: initial.organizationId as OrganizationId,
+      projectId: initial.projectId as ProjectId,
+      runId: delivery.runId as RunId,
+    };
+    if (delivery.steeringMessageId) {
+      const steeringMessageId = delivery.steeringMessageId;
+      const steeringState = await withTenantTransaction(
+        config.pool,
+        tenantRun,
+        async (transaction) => {
+          const result = await transaction.query<{
+            id: string;
+            message_id: string;
+            state: string;
+            input_public: unknown;
+            flue_submission_id: string | null;
+            run_state: string;
+            dispatch_state: string | null;
+            host_submission_id: string | null;
+            flue_conversation_id: string | null;
+          }>(
+            `SELECT sm.id,sm.message_id,sm.state,sm.input_public,sm.flue_submission_id,
+                    r.state::text AS run_state,d.state::text AS dispatch_state,
+                    d.flue_submission_id AS host_submission_id,
+                    d.flue_conversation_id
+               FROM oao.run_steering_messages sm
+               JOIN oao.runs r
+                 ON r.organization_id=sm.organization_id
+                AND r.project_id=sm.project_id AND r.id=sm.run_id
+               LEFT JOIN oao.runtime_dispatches d
+                 ON d.organization_id=r.organization_id
+                AND d.project_id=r.project_id AND d.run_id=r.id
+              WHERE sm.organization_id=$1 AND sm.project_id=$2
+                AND sm.run_id=$3 AND sm.id=$4`,
+            [
+              tenantRun.organizationId,
+              tenantRun.projectId,
+              tenantRun.runId,
+              steeringMessageId,
+            ],
+          );
+          return result.rows[0];
+        },
+      );
+      if (
+        !steeringState ||
+        steeringState.state === "cancelled" ||
+        steeringState.state === "promoted" ||
+        TERMINAL_CHILD_STATES.has(steeringState.run_state) ||
+        steeringState.dispatch_state === "settled" ||
+        !steeringState.host_submission_id
+      )
+        throw new Error("Steering delivery is no longer active for this run");
+      // Require Flue to have actively joined this steering submission into its
+      // target host submission; if the host settled first and Flue started the
+      // steering submission standalone, fail fast before writing OAO state.
+      const steeringSubmissionId =
+        steeringState.flue_submission_id ??
+        deriveFlueSteeringSubmissionId(
+          steeringState.flue_conversation_id ??
+            threadInstanceId({
+              organizationId: initial.organizationId as OrganizationId,
+              projectId: initial.projectId as ProjectId,
+              threadId: initial.threadId as ThreadId,
+            }),
+          tenantRun.runId,
+          steeringMessageId,
+        );
+      const flueJoinRow = await config.pool.query<{
+        status: string;
+        joined_into: string | null;
+      }>(
+        `SELECT status,joined_into FROM flue_agent_submissions
+          WHERE submission_id=$1`,
+        [steeringSubmissionId],
+      );
+      const flueEntry = flueJoinRow.rows[0];
+      if (
+        !flueEntry ||
+        flueEntry.joined_into !== steeringState.host_submission_id ||
+        (flueEntry.status !== "joining" && flueEntry.status !== "joined")
+      )
+        throw new Error(
+          "Steering delivery did not join its target host submission",
+        );
+      // Flush any uncommitted assistant text from earlier turns before adding
+      // the steered user message so the transcript preserves exact turn order.
+      if (steeringState.host_submission_id) {
+        await pendingAssistantText.publishAllForSubmission(
+          steeringState.host_submission_id,
+          `steer-pre:${steeringMessageId}`,
+          (segments) =>
+            commitAssistantText(config.pool, { ...tenantRun, segments }),
+          { runId: tenantRun.runId },
+        );
+      }
+      const parsedInput = v.parse(
+        ManagedRunInputV1Schema,
+        steeringState.input_public,
+      );
+      await withTenantTransaction(
+        config.pool,
+        tenantRun,
+        async (transaction) => {
+          // Lock oao.sessions first to match the canonical sessions -> runs ->
+          // run_steering_messages lock order used by settlement and API routes.
+          await transaction.query(
+            `UPDATE oao.sessions SET last_activity_at=clock_timestamp()
+              WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
+            [tenantRun.organizationId, tenantRun.projectId, initial.sessionId],
+          );
+          const updated = await transaction.query<{ state: string }>(
+            `UPDATE oao.run_steering_messages
+                SET state='applied',applied_at=COALESCE(applied_at,clock_timestamp()),
+                    updated_at=clock_timestamp()
+              WHERE organization_id=$1 AND project_id=$2 AND run_id=$3 AND id=$4
+                AND state IN ('queued','dispatched')
+              RETURNING state`,
+            [
+              tenantRun.organizationId,
+              tenantRun.projectId,
+              tenantRun.runId,
+              steeringMessageId,
+            ],
+          );
+          await transaction.query(
+            `INSERT INTO oao.messages (
+               organization_id,project_id,id,thread_id,run_id,role,redacted_content,
+               flue_message_ref,delivery_kind,steering_message_id
+             ) VALUES ($1,$2,$3,$4,$5,'user',$6,$7,'steer',$8)
+             ON CONFLICT (organization_id,project_id,id) DO NOTHING`,
+            [
+              tenantRun.organizationId,
+              tenantRun.projectId,
+              steeringState.message_id,
+              initial.threadId,
+              tenantRun.runId,
+              parsedInput.message,
+              steeringState.flue_submission_id
+                ? `steer:${steeringState.flue_submission_id}`
+                : `steer:${steeringMessageId}`,
+              steeringMessageId,
+            ],
+          );
+          if (updated.rowCount) {
+            await appendEventOnce(transaction, {
+              organizationId: tenantRun.organizationId,
+              projectId: tenantRun.projectId,
+              id: eventUuid(
+                `event:${tenantRun.runId}:steer:${steeringMessageId}:message`,
+              ),
+              aggregateType: "thread",
+              aggregateId: initial.threadId,
+              kind: "message.created",
+              payload: {
+                messageId: steeringState.message_id,
+                runId: tenantRun.runId,
+                role: "user",
+                deliveryKind: "steer",
+                steeringMessageId,
+                fileCount: parsedInput.files?.length ?? 0,
+              },
+            });
+            await appendEventOnce(transaction, {
+              organizationId: tenantRun.organizationId,
+              projectId: tenantRun.projectId,
+              id: eventUuid(
+                `event:${tenantRun.runId}:steer:${steeringMessageId}:applied`,
+              ),
+              aggregateType: "run",
+              aggregateId: tenantRun.runId,
+              kind: "run.steering_applied",
+              payload: {
+                sessionId: initial.sessionId,
+                steeringMessageId,
+                messageId: steeringState.message_id,
+              },
+            });
+          }
+        },
+      );
+      const files = await loadManagedSteeringFiles(
+        config.pool,
+        config.runFileStorage,
+        { ...tenantRun, steeringMessageId },
+      );
+      if (files.length === 0) return;
+      if (!initial.snapshot.sandbox.enabled || !config.sandboxFactory)
+        throw new Error("Run files require a sandbox-enabled agent");
+      if (
+        !initial.snapshot.sandbox.capabilities.some((capability) =>
+          ["filesystem_read", "shell"].includes(capability),
+        )
+      )
+        throw new Error(
+          "Run files require the filesystem_read or shell sandbox capability",
+        );
+      await materializeManagedRunFiles(harness.sandbox, delivery, files);
+      log.info("Materialized steering files in the sandbox", {
+        runId: delivery.runId,
+        steeringMessageId,
+        fileCount: files.length,
+      });
+      return;
+    }
     const files = await loadManagedRunFiles(
       config.pool,
       config.runFileStorage,
-      {
-        organizationId: initial.organizationId as OrganizationId,
-        projectId: initial.projectId as ProjectId,
-        runId: delivery.runId as RunId,
-      },
+      tenantRun,
     );
     if (files.length === 0) return;
     if (!initial.snapshot.sandbox.enabled || !config.sandboxFactory)
@@ -3527,6 +3853,218 @@ async function closeRunObligations(
   );
 }
 
+interface SteeringMessageRow {
+  readonly id: string;
+  readonly organization_id: OrganizationId;
+  readonly project_id: ProjectId;
+  readonly run_id: RunId;
+  readonly thread_id: ThreadId;
+  readonly session_id: string;
+  readonly message_id: string;
+  readonly created_by_principal_id: string;
+  readonly mode: "steer" | "interrupt";
+  readonly on_settled: "reject" | "create_run";
+  readonly cancel_pending_approvals: boolean;
+  readonly state:
+    "queued" | "dispatched" | "applied" | "promoted" | "cancelled";
+  readonly input_public: unknown;
+  readonly flue_submission_id: string | null;
+  readonly dispatched_at?: Date | null;
+  readonly promoted_run_id: RunId | null;
+}
+
+/**
+ * Mirrors Flue's frozen keyed submission ID derivation (`sub_ik_<sha256[:32]>`)
+ * so settlement and `useAgentStart` can locate a steering submission even if
+ * `oao.run_steering_messages.flue_submission_id` has not committed yet.
+ */
+function deriveFlueSteeringSubmissionId(
+  flueConversationId: string,
+  runId: string,
+  steeringMessageId: string,
+): string {
+  const preimage = `flue-submission-key\n${ManagedAgent.agentName}\n${flueConversationId}\nsteer:${runId}:${steeringMessageId}`;
+  return `sub_ik_${createHash("sha256").update(preimage).digest("hex").slice(0, 32)}`;
+}
+
+/**
+ * Atomically checks whether a steering dispatch joined the host submission in
+ * Flue by locking the `flue_agent_submissions` row `FOR UPDATE`. If it is still
+ * queued without a host join, settles it directly; if Flue concurrently claimed
+ * it as a standalone running/terminalizing submission, requests abort so it can
+ * never execute unowned or leak onto a later run on the same thread.
+ *
+ * Always call outside any open tenant transaction so this never acquires a
+ * second connection from `pool` concurrently.
+ */
+async function reconcileFlueSteeringSubmission(
+  pool: PgPool,
+  steeringSubmissionId: string,
+  hostSubmissionId: string | null,
+): Promise<"joined" | "unjoined"> {
+  const client = await pool.connect();
+  let broken = false;
+  try {
+    await client.query("BEGIN");
+    const row = await client.query<{
+      status: string;
+      joined_into: string | null;
+    }>(
+      `SELECT status,joined_into FROM flue_agent_submissions
+        WHERE submission_id=$1
+        FOR UPDATE`,
+      [steeringSubmissionId],
+    );
+    const entry = row.rows[0];
+    if (!entry) {
+      await client.query("COMMIT");
+      return "unjoined";
+    }
+    if (
+      entry.joined_into !== null &&
+      (entry.status === "joined" || entry.status === "settled") &&
+      (hostSubmissionId === null || entry.joined_into === hostSubmissionId)
+    ) {
+      await client.query("COMMIT");
+      return "joined";
+    }
+    if (entry.status === "queued" && entry.joined_into === null) {
+      await client.query(
+        `UPDATE flue_agent_submissions
+            SET status='settled',settled_at=$2,
+                error='Steering message superseded after host submission settled'
+          WHERE submission_id=$1`,
+        [steeringSubmissionId, Date.now()],
+      );
+    } else if (
+      (entry.status === "running" || entry.status === "terminalizing") &&
+      entry.joined_into === null
+    ) {
+      await client.query(
+        `UPDATE flue_agent_submissions
+            SET abort_requested_at=COALESCE(abort_requested_at,$2)
+          WHERE submission_id=$1`,
+        [steeringSubmissionId, Date.now()],
+      );
+    }
+    await client.query("COMMIT");
+    return "unjoined";
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {
+      broken = true;
+    });
+    throw error;
+  } finally {
+    client.release(broken);
+  }
+}
+
+/**
+ * Promotes an unapplied steering message into a follow-up `oao.runs` row inside
+ * the caller's tenant transaction. Deterministic IDs make replays idempotent.
+ */
+async function promoteSteeringMessageToRun(
+  transaction: Queryable,
+  steering: SteeringMessageRow,
+  parentRun: {
+    readonly agentVersionId: string;
+    readonly requestedByRunId: string | null;
+  },
+): Promise<RunId> {
+  const promotedRunId = eventUuid(`run:promoted-steer:${steering.id}`) as RunId;
+  const parsedInput = v.parse(ManagedRunInputV1Schema, steering.input_public);
+  await transaction.query(
+    `INSERT INTO oao.runs (
+       organization_id,project_id,id,thread_id,session_id,agent_version_id,
+       created_by_principal_id,idempotency_key,input_public,requested_by_run_id
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+     ON CONFLICT (organization_id,project_id,id) DO NOTHING`,
+    [
+      steering.organization_id,
+      steering.project_id,
+      promotedRunId,
+      steering.thread_id,
+      steering.session_id,
+      parentRun.agentVersionId,
+      steering.created_by_principal_id,
+      `promoted-steer:${steering.id}`,
+      steering.input_public,
+      parentRun.requestedByRunId,
+    ],
+  );
+  await transaction.query(
+    `INSERT INTO oao.messages (
+       organization_id,project_id,id,thread_id,run_id,role,redacted_content
+     ) VALUES ($1,$2,$3,$4,$5,'user',$6)
+     ON CONFLICT (organization_id,project_id,id) DO NOTHING`,
+    [
+      steering.organization_id,
+      steering.project_id,
+      steering.message_id,
+      steering.thread_id,
+      promotedRunId,
+      parsedInput.message,
+    ],
+  );
+  const updated = await transaction.query(
+    `UPDATE oao.run_steering_messages
+        SET state='promoted',promoted_run_id=$4,updated_at=clock_timestamp()
+      WHERE organization_id=$1 AND project_id=$2 AND id=$3
+        AND state IN ('queued','dispatched')
+      RETURNING id`,
+    [steering.organization_id, steering.project_id, steering.id, promotedRunId],
+  );
+  if (updated.rowCount) {
+    await transaction.query(
+      `UPDATE oao.sessions SET last_activity_at=clock_timestamp()
+        WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
+      [steering.organization_id, steering.project_id, steering.session_id],
+    );
+    await appendEventOnce(transaction, {
+      organizationId: steering.organization_id,
+      projectId: steering.project_id,
+      id: eventUuid(`event:${promotedRunId}:created`),
+      aggregateType: "run",
+      aggregateId: promotedRunId,
+      kind: "run.created",
+      payload: {
+        state: "queued",
+        sessionId: steering.session_id,
+        promotedFromRunId: steering.run_id,
+        steeringMessageId: steering.id,
+      },
+    });
+    await appendEventOnce(transaction, {
+      organizationId: steering.organization_id,
+      projectId: steering.project_id,
+      id: eventUuid(`event:${promotedRunId}:user-message`),
+      aggregateType: "thread",
+      aggregateId: steering.thread_id,
+      kind: "message.created",
+      payload: {
+        messageId: steering.message_id,
+        runId: promotedRunId,
+        role: "user",
+        fileCount: parsedInput.files?.length ?? 0,
+      },
+    });
+    await appendEventOnce(transaction, {
+      organizationId: steering.organization_id,
+      projectId: steering.project_id,
+      id: eventUuid(`event:${steering.run_id}:steer:${steering.id}:promoted`),
+      aggregateType: "run",
+      aggregateId: steering.run_id,
+      kind: "run.steering_promoted",
+      payload: {
+        sessionId: steering.session_id,
+        steeringMessageId: steering.id,
+        promotedRunId,
+      },
+    });
+  }
+  return promotedRunId;
+}
+
 export class ManagedRuntimeOrchestrator {
   constructor(
     private readonly pool: PgPool,
@@ -3546,6 +4084,10 @@ export class ManagedRuntimeOrchestrator {
     }
     if (job.kind === "deadline") {
       await this.deadline(job);
+      return;
+    }
+    if (job.kind === "steer") {
+      await this.steer(job);
       return;
     }
     await this.admit(job);
@@ -3800,7 +4342,7 @@ export class ManagedRuntimeOrchestrator {
       const successor = await transaction.query<{ id: RunId }>(
         `SELECT id FROM oao.runs WHERE organization_id=$1 AND project_id=$2 AND thread_id=$3
           AND state IN ('queued','retry_scheduled') AND cancellation_requested_at IS NULL
-          ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`,
+          ORDER BY queue_priority DESC,created_at ASC,id ASC LIMIT 1 FOR UPDATE SKIP LOCKED`,
         tenantThread,
       );
       const next = successor.rows[0];
@@ -3988,6 +4530,44 @@ export class ManagedRuntimeOrchestrator {
                 "Existing admission recovery correlation mismatch",
               );
           } else {
+            // Serialize per-thread admission on oao.threads with FOR NO KEY UPDATE
+            // so concurrent admit wakes serialize without blocking FOR KEY SHARE
+            // foreign-key checks from concurrent run inserts (e.g. interrupts).
+            await transaction.query(
+              `SELECT 1 FROM oao.threads
+                WHERE organization_id=$1 AND project_id=$2 AND id=$3
+                FOR NO KEY UPDATE`,
+              [run.organizationId, run.projectId, run.threadId],
+            );
+            const occupied = await transaction.query<{ run_id: RunId }>(
+              `SELECT run_id FROM oao.thread_admission_heads
+                WHERE organization_id=$1 AND project_id=$2 AND thread_id=$3`,
+              [run.organizationId, run.projectId, run.threadId],
+            );
+            if (occupied.rows[0] && occupied.rows[0].run_id !== run.runId)
+              return undefined;
+            const nextEligible = await transaction.query<{ id: RunId }>(
+              `SELECT id FROM oao.runs
+                WHERE organization_id=$1 AND project_id=$2 AND thread_id=$3
+                  AND state IN ('queued','retry_scheduled')
+                  AND cancellation_requested_at IS NULL
+                ORDER BY queue_priority DESC,created_at ASC,id ASC
+                LIMIT 1`,
+              [run.organizationId, run.projectId, run.threadId],
+            );
+            const winner = nextEligible.rows[0];
+            if (winner && winner.id !== run.runId) {
+              await this.queue.enqueue(transaction, {
+                organizationId: run.organizationId,
+                projectId: run.projectId,
+                id: eventUuid(`wake:priority-admit:${run.runId}:${winner.id}`),
+                runId: winner.id,
+                dispatchKey: `priority-admit:${run.runId}:${winner.id}`,
+                kind: "admit",
+                payload: { reason: "priority_defer" },
+              });
+              return undefined;
+            }
             const headResult = await transaction.query<{ fence: string }>(
               "SELECT (oao.reserve_thread_admission($1,$2,$3,$4,$5,$6)).*",
               [
@@ -4260,11 +4840,707 @@ export class ManagedRuntimeOrchestrator {
           "SELECT oao.request_run_cancellation($1,$2,$3) AS outcome",
           [job.organizationId, job.projectId, job.runId],
         );
-        return (result.rows[0] as { outcome: string }).outcome;
+        const decision = (result.rows[0] as { outcome: string }).outcome;
+        if (decision === "cancelled_pre_admission") {
+          const cancelledSteers = await transaction.query<{
+            id: string;
+            session_id: string;
+          }>(
+            `UPDATE oao.run_steering_messages
+                SET state='cancelled',updated_at=clock_timestamp()
+              WHERE organization_id=$1 AND project_id=$2 AND run_id=$3
+                AND state IN ('queued','dispatched')
+              RETURNING id,session_id`,
+            [job.organizationId, job.projectId, job.runId],
+          );
+          for (const steer of cancelledSteers.rows)
+            await appendEventOnce(transaction, {
+              organizationId: job.organizationId,
+              projectId: job.projectId,
+              id: eventUuid(`event:${job.runId}:steer:${steer.id}:cancelled`),
+              aggregateType: "run",
+              aggregateId: job.runId,
+              kind: "run.steering_cancelled",
+              payload: {
+                sessionId: steer.session_id,
+                steeringMessageId: steer.id,
+                reason: "run_cancelled",
+              },
+            });
+          const runRow = await transaction.query<{ thread_id: ThreadId }>(
+            `SELECT thread_id FROM oao.runs
+              WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
+            [job.organizationId, job.projectId, job.runId],
+          );
+          const threadId = runRow.rows[0]?.thread_id;
+          if (threadId) {
+            const hasHead = await transaction.query(
+              `SELECT 1 FROM oao.thread_admission_heads
+                WHERE organization_id=$1 AND project_id=$2 AND thread_id=$3`,
+              [job.organizationId, job.projectId, threadId],
+            );
+            if (!hasHead.rowCount) {
+              const successor = await transaction.query<{ id: RunId }>(
+                `SELECT id FROM oao.runs
+                  WHERE organization_id=$1 AND project_id=$2 AND thread_id=$3
+                    AND state IN ('queued','retry_scheduled')
+                    AND cancellation_requested_at IS NULL
+                  ORDER BY queue_priority DESC,created_at ASC,id ASC
+                  LIMIT 1 FOR UPDATE SKIP LOCKED`,
+                [job.organizationId, job.projectId, threadId],
+              );
+              const next = successor.rows[0];
+              if (next)
+                await this.queue.enqueue(transaction, {
+                  organizationId: job.organizationId,
+                  projectId: job.projectId,
+                  id: eventUuid(`wake:successor-admit:${job.runId}:${next.id}`),
+                  runId: next.id,
+                  dispatchKey: `successor-admit:${job.runId}:${next.id}`,
+                  kind: "admit",
+                  payload: { reason: "predecessor_cancelled_pre_admission" },
+                });
+            }
+          }
+        }
+        return decision;
       },
     );
     if (outcome !== "reconcile_and_abort") return;
     await this.admit(job);
+  }
+
+  private async steer(job: RuntimeWakeJob): Promise<void> {
+    const steeringMessageId =
+      typeof job.payload.steeringMessageId === "string"
+        ? job.payload.steeringMessageId
+        : undefined;
+    if (!steeringMessageId) return;
+    const loaded = await withTenantTransaction(
+      this.pool,
+      job,
+      async (transaction) => {
+        const steeringResult = await transaction.query<SteeringMessageRow>(
+          `SELECT * FROM oao.run_steering_messages
+            WHERE organization_id=$1 AND project_id=$2 AND run_id=$3 AND id=$4`,
+          [job.organizationId, job.projectId, job.runId, steeringMessageId],
+        );
+        const steering = steeringResult.rows[0];
+        if (!steering) return undefined;
+        const dispatchResult = await transaction.query<DispatchRow>(
+          `SELECT * FROM oao.runtime_dispatches
+            WHERE organization_id=$1 AND project_id=$2 AND run_id=$3`,
+          [job.organizationId, job.projectId, job.runId],
+        );
+        const runMeta = await transaction.query<{
+          agent_version_id: string;
+          requested_by_run_id: string | null;
+        }>(
+          `SELECT agent_version_id,requested_by_run_id FROM oao.runs
+            WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
+          [job.organizationId, job.projectId, job.runId],
+        );
+        return {
+          steering,
+          dispatch: dispatchResult.rows[0],
+          agentVersionId: runMeta.rows[0]?.agent_version_id,
+          requestedByRunId: runMeta.rows[0]?.requested_by_run_id ?? null,
+        };
+      },
+    );
+    if (!loaded) return;
+    const { steering, dispatch: runtimeDispatch } = loaded;
+    if (steering.state === "applied") return;
+    if (steering.state === "promoted" || steering.state === "cancelled") {
+      const candidateFlueSubmissionId =
+        steering.flue_submission_id ??
+        (runtimeDispatch?.flue_conversation_id
+          ? deriveFlueSteeringSubmissionId(
+              runtimeDispatch.flue_conversation_id,
+              job.runId,
+              steering.id,
+            )
+          : null);
+      if (candidateFlueSubmissionId) {
+        await reconcileFlueSteeringSubmission(
+          this.pool,
+          candidateFlueSubmissionId,
+          runtimeDispatch?.flue_submission_id ?? null,
+        );
+      }
+      return;
+    }
+
+    const run = await this.loadRun(job);
+    const hostSettled =
+      TERMINAL_CHILD_STATES.has(run.state) ||
+      runtimeDispatch?.state === "settled";
+    if (hostSettled || run.cancellationRequested) {
+      await this.finishUnjoinedSteering(
+        steering,
+        loaded.agentVersionId ?? run.agentVersionId,
+        loaded.requestedByRunId,
+        run.cancellationRequested ? "run_cancelled" : "run_settled",
+        runtimeDispatch
+          ? {
+              hostSubmissionId: runtimeDispatch.flue_submission_id,
+              flueConversationId: runtimeDispatch.flue_conversation_id,
+            }
+          : undefined,
+      );
+      return;
+    }
+
+    // Host run is queued/admitting and has not obtained its Flue receipt yet;
+    // `commitAdmission` will enqueue a steer wake as soon as admission lands.
+    if (
+      !runtimeDispatch?.flue_submission_id ||
+      !runtimeDispatch.flue_instance_uid
+    )
+      return;
+
+    if (run.hasRevokedSkills) return;
+    await this.modelPresets?.activate(run, run.snapshot.modelPreset);
+    await this.skills?.activate(run, run.snapshot.skills);
+
+    const parsedInput = v.parse(ManagedRunInputV1Schema, steering.input_public);
+    const files = parsedInput.files ?? [];
+    const images = await this.deliveryImages(run, files);
+    const delivered = createManagedRunDeliveredMessage({
+      delivery: { ...this.delivery(run), steeringMessageId: steering.id },
+      message: parsedInput.message,
+      files,
+      ...(images ? { images } : {}),
+    });
+
+    const uid = runtimeDispatch.flue_instance_uid;
+    await this.assertFlueIncarnation(runtimeDispatch.flue_conversation_id, uid);
+
+    // Two-phase steering dispatch fence: never hold a tenant transaction
+    // connection while calling Flue's `dispatch()` or reconciling
+    // `flue_agent_submissions`, so `DATABASE_POOL_MAX=1` never self-deadlocks.
+    // Phase 1 locks `oao.sessions FOR UPDATE`, checks that settlement has not
+    // started (`settling_started_at IS NULL`), and acquires a short dispatch
+    // lease on the steering row before releasing the connection.
+    type SteerPhase1Decision =
+      | { readonly action: "noop" }
+      | {
+          readonly action: "reconcile_only";
+          readonly submissionId: string;
+          readonly hostSubmissionId: string | null;
+        }
+      | {
+          readonly action: "finish_unjoined";
+          readonly steering: SteeringMessageRow;
+          readonly submissionId: string | null;
+          readonly hostSubmissionId: string | null;
+          readonly reason: "run_cancelled" | "run_settled";
+        }
+      | {
+          readonly action: "dispatch";
+          readonly steeringId: string;
+          readonly flueConversationId: string;
+          readonly flueInstanceUid: string;
+          readonly hostSubmissionId: string;
+        };
+
+    const phase1 = await withTenantTransaction<SteerPhase1Decision>(
+      this.pool,
+      run,
+      async (transaction) => {
+        await transaction.query(
+          `SELECT 1 FROM oao.sessions
+            WHERE organization_id=$1 AND project_id=$2 AND id=$3
+            FOR UPDATE`,
+          [run.organizationId, run.projectId, run.sessionId],
+        );
+        const current = await transaction.query<
+          SteeringMessageRow & {
+            dispatched_at: Date | null;
+            has_active_dispatch_lease: boolean;
+            run_state: string;
+            cancellation_requested_at: Date | null;
+            dispatch_state: string | null;
+            settling_started_at: Date | null;
+            host_submission_id: string | null;
+            flue_conversation_id: string | null;
+            flue_instance_uid: string | null;
+          }
+        >(
+          `SELECT sm.*,
+                  (sm.dispatch_lease_expires_at IS NOT NULL
+                    AND sm.dispatch_lease_expires_at > clock_timestamp()) AS has_active_dispatch_lease,
+                  r.state::text AS run_state,r.cancellation_requested_at,
+                  d.state::text AS dispatch_state,d.settling_started_at,
+                  d.flue_submission_id AS host_submission_id,
+                  d.flue_conversation_id,d.flue_instance_uid
+             FROM oao.run_steering_messages sm
+             JOIN oao.runs r
+               ON r.organization_id=sm.organization_id
+              AND r.project_id=sm.project_id AND r.id=sm.run_id
+             LEFT JOIN oao.runtime_dispatches d
+               ON d.organization_id=r.organization_id
+              AND d.project_id=r.project_id AND d.run_id=r.id
+            WHERE sm.organization_id=$1 AND sm.project_id=$2 AND sm.id=$3`,
+          [run.organizationId, run.projectId, steering.id],
+        );
+        const locked = current.rows[0];
+        if (!locked || locked.state === "applied") return { action: "noop" };
+
+        const candidateFlueSubmissionId =
+          locked.flue_submission_id ??
+          (locked.flue_conversation_id
+            ? deriveFlueSteeringSubmissionId(
+                locked.flue_conversation_id,
+                run.runId,
+                locked.id,
+              )
+            : null);
+
+        if (locked.state === "promoted" || locked.state === "cancelled") {
+          return candidateFlueSubmissionId
+            ? {
+                action: "reconcile_only",
+                submissionId: candidateFlueSubmissionId,
+                hostSubmissionId: locked.host_submission_id,
+              }
+            : { action: "noop" };
+        }
+
+        // Settlement has already claimed the fence and will reconcile/promote/
+        // cancel this row once any active dispatch leases drain.
+        if (
+          locked.settling_started_at !== null &&
+          locked.dispatch_state !== "settled" &&
+          !TERMINAL_CHILD_STATES.has(locked.run_state)
+        )
+          return { action: "noop" };
+
+        if (
+          TERMINAL_CHILD_STATES.has(locked.run_state) ||
+          locked.dispatch_state === "settled" ||
+          locked.cancellation_requested_at !== null
+        ) {
+          return {
+            action: "finish_unjoined",
+            steering: locked,
+            submissionId: candidateFlueSubmissionId,
+            hostSubmissionId: locked.host_submission_id,
+            reason:
+              locked.cancellation_requested_at !== null ||
+              locked.run_state === "cancelled"
+                ? "run_cancelled"
+                : "run_settled",
+          };
+        }
+
+        if (
+          !locked.host_submission_id ||
+          !locked.flue_conversation_id ||
+          !locked.flue_instance_uid ||
+          locked.has_active_dispatch_lease
+        )
+          return { action: "noop" };
+
+        const derivedSubmissionId = deriveFlueSteeringSubmissionId(
+          locked.flue_conversation_id,
+          run.runId,
+          locked.id,
+        );
+        await transaction.query(
+          `UPDATE oao.run_steering_messages
+              SET flue_submission_id=COALESCE(flue_submission_id,$4),
+                  dispatch_lease_expires_at=clock_timestamp() + interval '15 seconds',
+                  updated_at=clock_timestamp()
+            WHERE organization_id=$1 AND project_id=$2 AND id=$3
+              AND state IN ('queued','dispatched')`,
+          [run.organizationId, run.projectId, locked.id, derivedSubmissionId],
+        );
+        return {
+          action: "dispatch",
+          steeringId: locked.id,
+          flueConversationId: locked.flue_conversation_id,
+          flueInstanceUid: locked.flue_instance_uid,
+          hostSubmissionId: locked.host_submission_id,
+        };
+      },
+    );
+
+    if (phase1.action === "noop") return;
+    if (phase1.action === "reconcile_only") {
+      await reconcileFlueSteeringSubmission(
+        this.pool,
+        phase1.submissionId,
+        phase1.hostSubmissionId,
+      );
+      return;
+    }
+    if (phase1.action === "finish_unjoined") {
+      await this.finishUnjoinedSteering(
+        phase1.steering,
+        loaded.agentVersionId ?? run.agentVersionId,
+        loaded.requestedByRunId,
+        phase1.reason,
+        phase1.submissionId
+          ? {
+              hostSubmissionId: phase1.hostSubmissionId,
+              steeringSubmissionId: phase1.submissionId,
+            }
+          : undefined,
+      );
+      return;
+    }
+
+    // Phase 2: dispatch into Flue with zero tenant transactions open.
+    let receipt: DispatchReceipt;
+    try {
+      receipt = await dispatch(ManagedAgent, {
+        id: phase1.flueConversationId,
+        uid: phase1.flueInstanceUid,
+        idempotencyKey: `steer:${run.runId}:${phase1.steeringId}`,
+        message: delivered,
+      });
+    } catch (error) {
+      await withTenantTransaction(this.pool, run, async (transaction) => {
+        await transaction.query(
+          `UPDATE oao.run_steering_messages
+              SET dispatch_lease_expires_at=NULL,updated_at=clock_timestamp()
+            WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
+          [run.organizationId, run.projectId, phase1.steeringId],
+        );
+      }).catch(() => undefined);
+      throw error;
+    }
+    if (receipt.uid !== phase1.flueInstanceUid) {
+      await withTenantTransaction(this.pool, run, async (transaction) => {
+        await transaction.query(
+          `UPDATE oao.run_steering_messages
+              SET dispatch_lease_expires_at=NULL,updated_at=clock_timestamp()
+            WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
+          [run.organizationId, run.projectId, phase1.steeringId],
+        );
+      }).catch(() => undefined);
+      throw new FlueIncarnationCorruptionError(
+        "Flue steering receipt UID does not match the thread binding",
+      );
+    }
+
+    // Phase 3: release the dispatch lease, deny pending approvals AT MOST ONCE
+    // (when `dispatched_at` is still null), and record `dispatched` state.
+    type SteerPhase3Outcome =
+      | { readonly action: "done" }
+      | {
+          readonly action: "reconcile_only";
+          readonly hostSubmissionId: string | null;
+        }
+      | {
+          readonly action: "finish_unjoined";
+          readonly steering: SteeringMessageRow;
+          readonly hostSubmissionId: string | null;
+          readonly reason: "run_cancelled" | "run_settled";
+        };
+
+    const phase3 = await withTenantTransaction<SteerPhase3Outcome>(
+      this.pool,
+      run,
+      async (transaction) => {
+        await transaction.query(
+          `SELECT 1 FROM oao.sessions
+            WHERE organization_id=$1 AND project_id=$2 AND id=$3
+            FOR UPDATE`,
+          [run.organizationId, run.projectId, run.sessionId],
+        );
+        const current = await transaction.query<
+          SteeringMessageRow & {
+            dispatched_at: Date | null;
+            run_state: string;
+            cancellation_requested_at: Date | null;
+            dispatch_state: string | null;
+            settling_started_at: Date | null;
+            host_submission_id: string | null;
+          }
+        >(
+          `SELECT sm.*,r.state::text AS run_state,r.cancellation_requested_at,
+                  d.state::text AS dispatch_state,d.settling_started_at,
+                  d.flue_submission_id AS host_submission_id
+             FROM oao.run_steering_messages sm
+             JOIN oao.runs r
+               ON r.organization_id=sm.organization_id
+              AND r.project_id=sm.project_id AND r.id=sm.run_id
+             LEFT JOIN oao.runtime_dispatches d
+               ON d.organization_id=r.organization_id
+              AND d.project_id=r.project_id AND d.run_id=r.id
+            WHERE sm.organization_id=$1 AND sm.project_id=$2 AND sm.id=$3`,
+          [run.organizationId, run.projectId, phase1.steeringId],
+        );
+        const locked = current.rows[0];
+        if (!locked) return { action: "done" };
+
+        if (locked.state === "applied") {
+          await transaction.query(
+            `UPDATE oao.run_steering_messages
+                SET flue_submission_id=COALESCE(flue_submission_id,$4),
+                    dispatched_at=COALESCE(dispatched_at,clock_timestamp()),
+                    dispatch_lease_expires_at=NULL,
+                    updated_at=clock_timestamp()
+              WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
+            [
+              run.organizationId,
+              run.projectId,
+              locked.id,
+              receipt.submissionId,
+            ],
+          );
+          return { action: "done" };
+        }
+
+        if (locked.state === "promoted" || locked.state === "cancelled") {
+          await transaction.query(
+            `UPDATE oao.run_steering_messages
+                SET flue_submission_id=COALESCE(flue_submission_id,$4),
+                    dispatch_lease_expires_at=NULL,
+                    updated_at=clock_timestamp()
+              WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
+            [
+              run.organizationId,
+              run.projectId,
+              locked.id,
+              receipt.submissionId,
+            ],
+          );
+          return {
+            action: "reconcile_only",
+            hostSubmissionId: locked.host_submission_id,
+          };
+        }
+
+        if (
+          TERMINAL_CHILD_STATES.has(locked.run_state) ||
+          locked.dispatch_state === "settled" ||
+          locked.cancellation_requested_at !== null
+        ) {
+          await transaction.query(
+            `UPDATE oao.run_steering_messages
+                SET flue_submission_id=COALESCE(flue_submission_id,$4),
+                    dispatch_lease_expires_at=NULL,
+                    updated_at=clock_timestamp()
+              WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
+            [
+              run.organizationId,
+              run.projectId,
+              locked.id,
+              receipt.submissionId,
+            ],
+          );
+          return {
+            action: "finish_unjoined",
+            steering: { ...locked, flue_submission_id: receipt.submissionId },
+            hostSubmissionId: locked.host_submission_id,
+            reason:
+              locked.cancellation_requested_at !== null ||
+              locked.run_state === "cancelled"
+                ? "run_cancelled"
+                : "run_settled",
+          };
+        }
+
+        // Deny pending approvals AT MOST ONCE (only on first dispatch, when
+        // `dispatched_at` is still null and settlement has not begun) AFTER
+        // the steer is durably queued in Flue so retries never deny approvals
+        // created after the steer landed.
+        if (
+          locked.cancel_pending_approvals &&
+          locked.dispatched_at === null &&
+          locked.settling_started_at === null
+        ) {
+          const pendingApprovals = await transaction.query<{ id: string }>(
+            `SELECT id FROM oao.approvals
+              WHERE organization_id=$1 AND project_id=$2 AND run_id=$3
+                AND status='pending'
+                AND (expires_at IS NULL OR expires_at > clock_timestamp())
+              ORDER BY created_at,id FOR UPDATE`,
+            [run.organizationId, run.projectId, run.runId],
+          );
+          for (const approval of pendingApprovals.rows) {
+            await transaction.query(
+              `SELECT oao.resolve_approval($1,$2,$3,'denied',$4,$5)`,
+              [
+                run.organizationId,
+                run.projectId,
+                approval.id,
+                locked.created_by_principal_id,
+                "Denied: superseded by user steering message",
+              ],
+            );
+            await appendEventOnce(transaction, {
+              organizationId: run.organizationId,
+              projectId: run.projectId,
+              id: eventUuid(
+                `event:approval:${approval.id}:superseded:${locked.id}`,
+              ),
+              aggregateType: "approval",
+              aggregateId: approval.id,
+              kind: "approval.resolved",
+              payload: {
+                status: "denied",
+                reason: "superseded_by_steer",
+                steeringMessageId: locked.id,
+              },
+            });
+          }
+        }
+        await transaction.query(
+          `UPDATE oao.run_steering_messages
+              SET state=CASE WHEN state='queued' THEN 'dispatched' ELSE state END,
+                  flue_submission_id=COALESCE(flue_submission_id,$4),
+                  dispatched_at=COALESCE(dispatched_at,clock_timestamp()),
+                  dispatch_lease_expires_at=NULL,
+                  updated_at=clock_timestamp()
+            WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
+          [run.organizationId, run.projectId, locked.id, receipt.submissionId],
+        );
+        return { action: "done" };
+      },
+    );
+
+    if (phase3.action === "reconcile_only") {
+      await reconcileFlueSteeringSubmission(
+        this.pool,
+        receipt.submissionId,
+        phase3.hostSubmissionId,
+      );
+      return;
+    }
+    if (phase3.action === "finish_unjoined") {
+      await this.finishUnjoinedSteering(
+        phase3.steering,
+        loaded.agentVersionId ?? run.agentVersionId,
+        loaded.requestedByRunId,
+        phase3.reason,
+        {
+          hostSubmissionId: phase3.hostSubmissionId,
+          steeringSubmissionId: receipt.submissionId,
+        },
+      );
+    }
+  }
+
+  private async settleUnjoinedSteeringInLockedSession(
+    transaction: Queryable,
+    locked: SteeringMessageRow,
+    agentVersionId: string,
+    requestedByRunId: string | null,
+    reason: "run_cancelled" | "run_settled",
+  ): Promise<void> {
+    if (locked.on_settled === "create_run" && reason !== "run_cancelled") {
+      const promotedRunId = await promoteSteeringMessageToRun(
+        transaction,
+        locked,
+        { agentVersionId, requestedByRunId },
+      );
+      await this.queue.enqueue(transaction, {
+        organizationId: locked.organization_id,
+        projectId: locked.project_id,
+        id: eventUuid(`wake:admit:${promotedRunId}`),
+        runId: promotedRunId,
+        dispatchKey: `admit:${promotedRunId}`,
+        kind: "admit",
+        payload: { reason: "steering_promoted" },
+      });
+      return;
+    }
+    await transaction.query(
+      `UPDATE oao.run_steering_messages
+          SET state='cancelled',updated_at=clock_timestamp()
+        WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
+      [locked.organization_id, locked.project_id, locked.id],
+    );
+    await appendEventOnce(transaction, {
+      organizationId: locked.organization_id,
+      projectId: locked.project_id,
+      id: eventUuid(`event:${locked.run_id}:steer:${locked.id}:cancelled`),
+      aggregateType: "run",
+      aggregateId: locked.run_id,
+      kind: "run.steering_cancelled",
+      payload: {
+        sessionId: locked.session_id,
+        steeringMessageId: locked.id,
+        reason,
+      },
+    });
+  }
+
+  private async finishUnjoinedSteering(
+    steering: SteeringMessageRow,
+    agentVersionId: string,
+    requestedByRunId: string | null,
+    reason: "run_cancelled" | "run_settled",
+    flueTarget?: {
+      readonly hostSubmissionId: string | null;
+      readonly flueConversationId?: string;
+      readonly steeringSubmissionId?: string;
+    },
+  ): Promise<void> {
+    // Reconcile the Flue row BEFORE opening the tenant transaction so this
+    // never holds two connections from `this.pool` at the same time.
+    const candidateFlueSubmissionId =
+      flueTarget?.steeringSubmissionId ??
+      steering.flue_submission_id ??
+      (flueTarget?.flueConversationId
+        ? deriveFlueSteeringSubmissionId(
+            flueTarget.flueConversationId,
+            steering.run_id,
+            steering.id,
+          )
+        : null);
+    const joinOutcome = candidateFlueSubmissionId
+      ? await reconcileFlueSteeringSubmission(
+          this.pool,
+          candidateFlueSubmissionId,
+          flueTarget?.hostSubmissionId ?? null,
+        )
+      : "unjoined";
+    await withTenantTransaction(
+      this.pool,
+      {
+        organizationId: steering.organization_id,
+        projectId: steering.project_id,
+      },
+      async (transaction) => {
+        // Always lock oao.sessions before oao.runs / oao.run_steering_messages
+        // so promotion shares the same lock order as API run/message routes.
+        await transaction.query(
+          `SELECT 1 FROM oao.sessions
+            WHERE organization_id=$1 AND project_id=$2 AND id=$3
+            FOR UPDATE`,
+          [steering.organization_id, steering.project_id, steering.session_id],
+        );
+        const current = await transaction.query<SteeringMessageRow>(
+          `SELECT * FROM oao.run_steering_messages
+            WHERE organization_id=$1 AND project_id=$2 AND id=$3 FOR UPDATE`,
+          [steering.organization_id, steering.project_id, steering.id],
+        );
+        const locked = current.rows[0];
+        if (!locked || !["queued", "dispatched"].includes(locked.state)) return;
+        if (joinOutcome === "joined") {
+          await transaction.query(
+            `UPDATE oao.run_steering_messages
+                SET state='applied',applied_at=COALESCE(applied_at,clock_timestamp()),
+                    dispatch_lease_expires_at=NULL,updated_at=clock_timestamp()
+              WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
+            [locked.organization_id, locked.project_id, locked.id],
+          );
+          return;
+        }
+        await this.settleUnjoinedSteeringInLockedSession(
+          transaction,
+          locked,
+          agentVersionId,
+          requestedByRunId,
+          reason,
+        );
+      },
+    );
   }
 
   private async deadline(job: RuntimeWakeJob): Promise<void> {
@@ -4420,13 +5696,22 @@ export class ManagedRuntimeOrchestrator {
       | RunFileStorageUnavailableError,
   ): Promise<void> {
     await withTenantTransaction(this.pool, run, async (transaction) => {
+      // Lock oao.sessions before oao.runs so steering promotion shares the
+      // canonical sessions -> runs -> run_steering_messages lock order.
+      await transaction.query(
+        `SELECT 1 FROM oao.sessions
+          WHERE organization_id=$1 AND project_id=$2 AND id=$3
+          FOR UPDATE`,
+        [run.organizationId, run.projectId, run.sessionId],
+      );
       // Admission reservation and cancellation also lock this run. Recheck
       // after taking that lock so a concurrent admission cannot be orphaned.
       const current = await transaction.query<{
         state: string;
         cancellation_requested_at: Date | null;
+        requested_by_run_id: string | null;
       }>(
-        `SELECT state,cancellation_requested_at FROM oao.runs
+        `SELECT state,cancellation_requested_at,requested_by_run_id FROM oao.runs
          WHERE organization_id=$1 AND project_id=$2 AND id=$3 FOR UPDATE`,
         [run.organizationId, run.projectId, run.runId],
       );
@@ -4498,10 +5783,47 @@ export class ManagedRuntimeOrchestrator {
         payload: { runId: run.runId, state: "failed" },
       });
       await closeRunObligations(transaction, run, "failed");
+      // Reconcile any steering messages accepted while this run was queued so
+      // they are either promoted to a follow-up run or cleanly cancelled.
+      const pendingSteers = await transaction.query<SteeringMessageRow>(
+        `SELECT * FROM oao.run_steering_messages
+          WHERE organization_id=$1 AND project_id=$2 AND run_id=$3
+            AND state IN ('queued','dispatched')
+          ORDER BY created_at,id FOR UPDATE`,
+        [run.organizationId, run.projectId, run.runId],
+      );
+      for (const steer of pendingSteers.rows) {
+        if (steer.on_settled === "create_run") {
+          await promoteSteeringMessageToRun(transaction, steer, {
+            agentVersionId: run.agentVersionId,
+            requestedByRunId: row.requested_by_run_id,
+          });
+          continue;
+        }
+        await transaction.query(
+          `UPDATE oao.run_steering_messages
+              SET state='cancelled',updated_at=clock_timestamp()
+            WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
+          [run.organizationId, run.projectId, steer.id],
+        );
+        await appendEventOnce(transaction, {
+          organizationId: run.organizationId,
+          projectId: run.projectId,
+          id: eventUuid(`event:${run.runId}:steer:${steer.id}:cancelled`),
+          aggregateType: "run",
+          aggregateId: run.runId,
+          kind: "run.steering_cancelled",
+          payload: {
+            sessionId: run.sessionId,
+            steeringMessageId: steer.id,
+            reason: "run_failed_before_dispatch",
+          },
+        });
+      }
       const successor = await transaction.query<{ id: RunId }>(
         `SELECT id FROM oao.runs WHERE organization_id=$1 AND project_id=$2 AND thread_id=$3
           AND state IN ('queued','retry_scheduled') AND cancellation_requested_at IS NULL
-          ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`,
+          ORDER BY queue_priority DESC,created_at ASC,id ASC LIMIT 1 FOR UPDATE SKIP LOCKED`,
         [run.organizationId, run.projectId, run.threadId],
       );
       const next = successor.rows[0];
@@ -4509,11 +5831,11 @@ export class ManagedRuntimeOrchestrator {
         await this.queue.enqueue(transaction, {
           organizationId: run.organizationId,
           projectId: run.projectId,
-          id: eventUuid(`wake:admit:${next.id}`),
+          id: eventUuid(`wake:successor-admit:${run.runId}:${next.id}`),
           runId: next.id,
-          dispatchKey: `admit:${next.id}`,
+          dispatchKey: `successor-admit:${run.runId}:${next.id}`,
           kind: "admit",
-          payload: {},
+          payload: { reason: "predecessor_failed_before_dispatch" },
         });
     });
   }
@@ -4610,6 +5932,25 @@ export class ManagedRuntimeOrchestrator {
         payload: { reason: "product_deadline" },
         availableAt: new Date(admitted.deadline_at),
       });
+      // Any steering messages submitted while this run was still queued can now
+      // be dispatched into the admitted Flue submission.
+      const queuedSteers = await transaction.query<{ id: string }>(
+        `SELECT id FROM oao.run_steering_messages
+          WHERE organization_id=$1 AND project_id=$2 AND run_id=$3
+            AND state='queued'
+          ORDER BY created_at,id`,
+        [run.organizationId, run.projectId, run.runId],
+      );
+      for (const steer of queuedSteers.rows)
+        await this.queue.enqueue(transaction, {
+          organizationId: run.organizationId,
+          projectId: run.projectId,
+          id: eventUuid(`wake:admitted-steer:${steer.id}`),
+          runId: run.runId,
+          dispatchKey: `admitted-steer:${steer.id}`,
+          kind: "steer",
+          payload: { steeringMessageId: steer.id, reason: "run_admitted" },
+        });
       return admitted;
     });
   }
@@ -4975,8 +6316,9 @@ export class ManagedRuntimeOrchestrator {
    */
   private async deliveryImages(
     run: RunContext,
+    files: readonly ManagedRunFileManifest[] = run.files,
   ): Promise<ReadonlyMap<string, ManagedRunImage> | undefined> {
-    const imageFiles = run.files.filter(isImageRunFile);
+    const imageFiles = files.filter(isImageRunFile);
     if (imageFiles.length === 0) return undefined;
     const acceptsImages =
       this.imageInput !== undefined &&
@@ -5811,10 +7153,13 @@ export class RuntimeProjection {
           timeout_requested_at: Date | null;
           session_id: string;
           thread_id: ThreadId;
+          agent_version_id: string;
+          requested_by_run_id: string | null;
           thread_instance_state: "ready" | "corrupt";
           suggests: boolean;
         }>(
-          `SELECT r.cancellation_requested_at,r.session_id,r.thread_id,d.timeout_requested_at,
+          `SELECT r.cancellation_requested_at,r.session_id,r.thread_id,
+             r.agent_version_id,r.requested_by_run_id,d.timeout_requested_at,
              i.state AS thread_instance_state,
              -- The agent version asks for a suggestion line, and the session
              -- is one somebody types in rather than a delegated child.
@@ -5884,7 +7229,89 @@ export class RuntimeProjection {
     }
     // PostgreSQL text rejects NUL, which a model reply can contain.
     redactedReply = jsonbSafeText(redactedReply);
+    // Fence out any new steering dispatches (`settling_started_at`), wait for
+    // any in-flight `steer()` dispatch lease to finish (releasing the DB
+    // connection while waiting so `DATABASE_POOL_MAX=1` never stalls), then
+    // reconcile pending Flue steering rows outside any tenant transaction.
+    let pendingSteersToReconcile: readonly {
+      readonly id: string;
+      readonly flue_submission_id: string | null;
+    }[];
+    for (;;) {
+      const fenceCheck = await withTenantTransaction(
+        this.pool,
+        tenant,
+        async (transaction) => {
+          await transaction.query(
+            `SELECT 1 FROM oao.sessions
+              WHERE organization_id=$1 AND project_id=$2 AND id=$3
+              FOR UPDATE`,
+            [tenant.organizationId, tenant.projectId, run.session_id],
+          );
+          const marked = await transaction.query<{ run_id: string }>(
+            `UPDATE oao.runtime_dispatches
+                SET settling_started_at=COALESCE(settling_started_at,clock_timestamp()),
+                    updated_at=clock_timestamp()
+              WHERE organization_id=$1 AND project_id=$2 AND run_id=$3
+                AND state <> 'settled'
+              RETURNING run_id`,
+            [tenant.organizationId, tenant.projectId, runtimeDispatch.run_id],
+          );
+          if (!marked.rowCount)
+            return { alreadySettled: true as const, hasLease: false, rows: [] };
+          const steers = await transaction.query<{
+            id: string;
+            flue_submission_id: string | null;
+            has_active_lease: boolean;
+          }>(
+            `SELECT id,flue_submission_id,
+                    (dispatch_lease_expires_at IS NOT NULL
+                      AND dispatch_lease_expires_at > clock_timestamp()) AS has_active_lease
+               FROM oao.run_steering_messages
+              WHERE organization_id=$1 AND project_id=$2 AND run_id=$3
+                AND state IN ('queued','dispatched')
+              ORDER BY created_at,id`,
+            [tenant.organizationId, tenant.projectId, runtimeDispatch.run_id],
+          );
+          return {
+            alreadySettled: false as const,
+            hasLease: steers.rows.some((row) => row.has_active_lease),
+            rows: steers.rows,
+          };
+        },
+      );
+      if (fenceCheck.alreadySettled) return;
+      if (!fenceCheck.hasLease) {
+        pendingSteersToReconcile = fenceCheck.rows;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    const joinedSteeringIds = new Set<string>();
+    for (const steer of pendingSteersToReconcile) {
+      const steerSubmissionId =
+        steer.flue_submission_id ??
+        deriveFlueSteeringSubmissionId(
+          runtimeDispatch.flue_conversation_id,
+          runtimeDispatch.run_id,
+          steer.id,
+        );
+      const joinStatus = await reconcileFlueSteeringSubmission(
+        this.pool,
+        steerSubmissionId,
+        submissionId,
+      );
+      if (joinStatus === "joined") joinedSteeringIds.add(steer.id);
+    }
     await withTenantTransaction(this.pool, tenant, async (transaction) => {
+      // Lock oao.sessions before oao.runs so settlement and steering promotion
+      // follow the same sessions -> runs lock order as API message routes.
+      await transaction.query(
+        `SELECT 1 FROM oao.sessions
+          WHERE organization_id=$1 AND project_id=$2 AND id=$3
+          FOR UPDATE`,
+        [tenant.organizationId, tenant.projectId, run.session_id],
+      );
       const fence = await transaction.query(
         `UPDATE oao.runtime_dispatches SET state='settled',updated_at=clock_timestamp()
          WHERE organization_id=$1 AND project_id=$2 AND run_id=$3 AND state <> 'settled'
@@ -6090,6 +7517,56 @@ export class RuntimeProjection {
         },
         settledState,
       );
+      const unappliedSteers = await transaction.query<SteeringMessageRow>(
+        `SELECT * FROM oao.run_steering_messages
+          WHERE organization_id=$1 AND project_id=$2 AND run_id=$3
+            AND state IN ('queued','dispatched')
+          ORDER BY created_at,id FOR UPDATE`,
+        [tenant.organizationId, tenant.projectId, runtimeDispatch.run_id],
+      );
+      for (const steer of unappliedSteers.rows) {
+        // Any row dispatched before `settling_started_at` was already
+        // reconciled atomically above; any row inserted after
+        // `settling_started_at` was fenced out from calling Flue `dispatch()`.
+        if (joinedSteeringIds.has(steer.id)) {
+          await transaction.query(
+            `UPDATE oao.run_steering_messages
+                SET state='applied',applied_at=COALESCE(applied_at,clock_timestamp()),
+                    dispatch_lease_expires_at=NULL,updated_at=clock_timestamp()
+              WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
+            [tenant.organizationId, tenant.projectId, steer.id],
+          );
+          continue;
+        }
+        if (steer.on_settled === "create_run" && settledState !== "cancelled") {
+          await promoteSteeringMessageToRun(transaction, steer, {
+            agentVersionId: run.agent_version_id,
+            requestedByRunId: run.requested_by_run_id,
+          });
+          continue;
+        }
+        await transaction.query(
+          `UPDATE oao.run_steering_messages
+              SET state='cancelled',updated_at=clock_timestamp()
+            WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
+          [tenant.organizationId, tenant.projectId, steer.id],
+        );
+        await appendEventOnce(transaction, {
+          ...tenant,
+          id: eventUuid(
+            `event:${runtimeDispatch.run_id}:steer:${steer.id}:cancelled`,
+          ),
+          aggregateType: "run",
+          aggregateId: runtimeDispatch.run_id,
+          kind: "run.steering_cancelled",
+          payload: {
+            sessionId: run.session_id,
+            steeringMessageId: steer.id,
+            reason:
+              settledState === "cancelled" ? "run_cancelled" : "run_settled",
+          },
+        });
+      }
       if (run.thread_instance_state === "corrupt") {
         await transaction.query(
           `UPDATE oao.thread_admission_heads SET state='ambiguous',
@@ -6106,16 +7583,18 @@ export class RuntimeProjection {
       const successor = await transaction.query<{ id: RunId }>(
         `SELECT id FROM oao.runs WHERE organization_id=$1 AND project_id=$2 AND thread_id=$3
           AND state IN ('queued','retry_scheduled') AND cancellation_requested_at IS NULL
-          ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`,
+          ORDER BY queue_priority DESC,created_at ASC,id ASC LIMIT 1 FOR UPDATE SKIP LOCKED`,
         [tenant.organizationId, tenant.projectId, run.thread_id],
       );
       const next = successor.rows[0];
       if (next) {
         await this.queue.enqueue(transaction, {
           ...tenant,
-          id: eventUuid(`wake:admit:${next.id}`),
+          id: eventUuid(
+            `wake:successor-admit:${runtimeDispatch.run_id}:${next.id}`,
+          ),
           runId: next.id,
-          dispatchKey: `admit:${next.id}`,
+          dispatchKey: `successor-admit:${runtimeDispatch.run_id}:${next.id}`,
           kind: "admit",
           payload: { reason: "predecessor_settled" },
         });
@@ -7285,5 +8764,7 @@ export const runtimeTesting = {
   oaoToolLedgerArguments,
   loadManagedRunFiles,
   deliveryContext,
+  deriveFlueSteeringSubmissionId,
+  reconcileFlueSteeringSubmission,
   recoveredAdmissionRequest,
 };

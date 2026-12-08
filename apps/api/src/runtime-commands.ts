@@ -3,13 +3,14 @@ import type { Queryable } from "@oao/db-postgres";
 import type { PublicValue } from "@oao/domain";
 import { assertPublicPayload } from "@oao/domain";
 
-export type RuntimeCommandKind = "admit" | "cancel";
+export type RuntimeCommandKind = "admit" | "cancel" | "steer";
 
 export interface RuntimeCommand {
   readonly organizationId: string;
   readonly projectId: string;
   readonly runId: string;
   readonly kind: RuntimeCommandKind;
+  readonly dispatchKey?: string;
   readonly payload: Readonly<Record<string, PublicValue>>;
 }
 
@@ -64,12 +65,16 @@ export function runtimeWakeRequestHash(input: {
 
 export function buildRuntimeWake(command: RuntimeCommand): RuntimeWakeInsert {
   assertPublicPayload(command.payload);
-  const dispatchKey = `${command.kind}:${command.runId}`;
+  const dispatchKey = command.dispatchKey ?? `${command.kind}:${command.runId}`;
   return {
     ...command,
     id: deterministicUuid(`wake:${dispatchKey}`),
     dispatchKey,
-    requestHash: runtimeWakeRequestHash(command),
+    requestHash: runtimeWakeRequestHash({
+      runId: command.runId,
+      kind: command.kind,
+      payload: command.payload,
+    }),
   };
 }
 

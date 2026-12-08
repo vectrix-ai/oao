@@ -163,6 +163,27 @@ OTel SDK -> optional Collector -> configured OTLP backend
     assistant message before it is stored and stays only in Flue's
     conversation. Delegated child sessions are not instructed. A suggestion
     is void once its session has a newer run.
+23. Mid-run steering, queued follow-up runs, and atomic interruption preserve
+    single-headed Flue admission per thread:
+    - `oao.runs.queue_priority` (`0` for normal/queued runs, `1` for interrupt
+      replacement runs) orders successor wake selection (`queue_priority DESC,
+created_at ASC, id ASC`) so an interrupt jumps ahead of already-queued
+      follow-up runs without cancelling them.
+    - `oao.run_steering_messages` durably records mid-run steering requests.
+      A `steer` wake dispatches the steering payload to the active Flue
+      instance (`idempotencyKey: steer:<runId>:<steeringId>`), where Flue
+      2.3.1 joins it into the live run at the next turn boundary. Pre-steer
+      assistant text is flushed before inserting the steered `oao.messages`
+      row (`delivery_kind = 'steer'`) so transcript ordering remains exact
+      without duplicating text at settlement.
+    - Plain steering never auto-denies pending approvals; opt-in
+      `cancelPendingApprovals: true` (`approval:resolve`) denies pending
+      non-expired approvals only after Flue accepts the steering dispatch so
+      the unblocked turn immediately sees the steering message.
+    - If a target run settles before a dispatched steering message joins,
+      settlement reconciles unjoined Flue submissions and either promotes the
+      steering record into a successor run (`on_settled = 'create_run'`) or
+      cancels it (`on_settled = 'reject'`).
 
 ## Public run states
 

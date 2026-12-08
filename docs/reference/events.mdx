@@ -136,6 +136,26 @@ suggestion is void once its session has a newer run, so ignore the event
 unless its run is still the session's latest. Because the kind is in the
 `run.` family, a webhook subscribed to `run.*` receives it.
 
+## Run steering events
+
+Mid-run steering and interruption emit `run.` lifecycle events correlated to
+the target run (`aggregateType: "run"`, `aggregateId: runId`):
+
+| Kind                     | Meaning                                                                                              |
+| ------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `run.steering_queued`    | A steering message was recorded for an active or queued run (`steeringMessageId`, `waitingOn`).      |
+| `run.steering_applied`   | The steering message joined the live run at a turn boundary and its `message.created` row committed. |
+| `run.steering_promoted`  | The steering or interrupt message was promoted into a new queued run (`promotedRunId`).              |
+| `run.steering_cancelled` | A queued steering message was cancelled before joining (for example, when its target run cancelled). |
+
+When a steering message is applied inside a live run, OAO commits any
+uncommitted pre-steer assistant text first, then appends a user
+`message.created` event whose `publicPayload` includes `deliveryKind: "steer"`
+and `steeringMessageId`. As with all default product events, steering events
+carry only identifiers, counts, and safe state metadata—never raw message text
+or attached file bytes. Because all four kinds belong to the `run.` family,
+event webhooks subscribed to `run.*` receive them automatically.
+
 ## Harness Operation events
 
 The runtime emits `harness.operation_started`,

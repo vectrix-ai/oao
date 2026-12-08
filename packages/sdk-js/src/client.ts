@@ -80,8 +80,12 @@ import type {
   SkillSummary,
   SkillVersionView,
   UpdateSkillDraftInput,
+  RunContentInput,
   RunInput,
+  RunMessageInput,
   RunTimelineEntry,
+  SendRunMessageResult,
+  SubmitRunResult,
   SandboxPolicyInput,
   SandboxProviderPage,
   SandboxSnapshotList,
@@ -1513,9 +1517,23 @@ export class OaoClient {
     sessionId: string,
     input: RunInput,
     options: WriteOptions,
-  ): Promise<Run> {
+  ): Promise<SubmitRunResult> {
     return this.#write(
       this.routes.sessionRuns(projectId, sessionId),
+      "POST",
+      input,
+      options,
+    );
+  }
+
+  sendRunMessage(
+    projectId: string,
+    runId: string,
+    input: RunMessageInput,
+    options: WriteOptions,
+  ): Promise<SendRunMessageResult> {
+    return this.#write(
+      this.routes.runMessages(projectId, runId),
       "POST",
       input,
       options,
@@ -1525,7 +1543,7 @@ export class OaoClient {
   resumeRun(
     projectId: string,
     runId: string,
-    input: RunInput,
+    input: RunContentInput,
     options: WriteOptions,
   ): Promise<Run> {
     return this.#write(
