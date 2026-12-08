@@ -435,7 +435,7 @@ export function UsageDashboardPage() {
       listAllPages((page) =>
         api.listAgents({
           page,
-          pageSize: 5000,
+          pageSize: Number.POSITIVE_INFINITY,
           ...(projectId ? { projectId } : {}),
         }),
       ),

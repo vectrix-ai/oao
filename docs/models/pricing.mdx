@@ -50,10 +50,13 @@ automatically applies the extended write multiplier at pricing time:
 If the provider reports a split between default and 1-hour write tokens
 (`cacheWrite1h`), OAO prices only the 1-hour tokens at 2× and the remaining
 write tokens at the default write rate. Each model call records the effective
-`cacheWriteTtl` and exact `inputUsdPerMillion` in
-`debug.modelInvocations[].pricingSnapshot` so the [Usage
-dashboard](/observability/usage-dashboard) can compute accurate net cache
-savings.
+`cacheWriteTtl` in `debug.modelInvocations[].pricingSnapshot`, and when priced
+from a preset price or catalog breakdown also records `costByKind` and the
+unrounded `inputUsdPerMillion` so the [Usage
+dashboard](/observability/usage-dashboard) can compute exact net cache savings.
+Provider-reported totals without itemized rates may omit `costByKind` and
+`inputUsdPerMillion`; those calls stay counted in `cachedCalls` and are
+excluded from `cacheSavingsCalls`.
 
 If you use a regional data-residency endpoint or Fast mode with different base
 rates, enter those rates directly on the preset.
@@ -69,13 +72,15 @@ OAO prices every completed model call using the first source that applies:
    are not covered by the built-in list, so they remain unpriced until you set
    a preset price.
 3. **Unpriced (`none`):** Recorded as unpriced — the session's `costProvenance`
-   becomes `unpriced` (or `partial` if other calls were priced), and the
-   console displays **no price** rather than `$0`. Calls made before a preset
-   had a price stay unpriced.
+   becomes `unpriced` (or `unavailable` if usage itself was unavailable), and
+   the console displays **no price** rather than `$0`. Calls made before a
+   preset had a price stay unpriced.
 
 For OpenRouter calls without a preset price, billed totals use
-provider-reported billing when available while itemized `costByKind` components
-use catalog estimates.
+provider-reported billing when available (producing `costProvenance:
+"provider_observed"` when observed, or `"estimated"` from catalog rates).
+Provider-reported totals may omit itemized `costByKind` and
+`inputUsdPerMillion`.
 
 ## Console prefill and price history
 
@@ -143,11 +148,12 @@ curl -sS -X POST "$API/v1/projects/$PROJECT_ID/model-presets/$PRESET_ID/prices" 
     "inputUsdPerMillion": 5,
     "cachedInputUsdPerMillion": 0.5,
     "cacheWriteUsdPerMillion": 6.25,
-    "outputUsdPerMillion": 30,
-    "validFrom": "2026-11-22T00:00:00.000Z"
+    "outputUsdPerMillion": 30
   }'
 ```
 
-Omit `validFrom` to take effect immediately. `GET /model-presets/{presetId}/prices`
-lists the preset's price history newest first, and `GET /model-presets` exposes
-the currently active price as `price` (or `null`).
+Omit `validFrom` to take effect immediately, or add a future ISO-8601
+`validFrom` timestamp to schedule a rate change in advance.
+`GET /model-presets/{presetId}/prices` lists the preset's price history newest
+first, and `GET /model-presets` exposes the currently active price as `price`
+(or `null`).

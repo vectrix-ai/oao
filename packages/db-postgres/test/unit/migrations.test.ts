@@ -1314,7 +1314,7 @@ test("project usage rollups migrations separate trigger install from non-blockin
   assert.match(schemaSql, /CREATE TABLE oao\.model_usage_rollup_live_handoff/u);
   assert.match(
     schemaSql,
-    /shard smallint NOT NULL CHECK \(shard >= 0 AND shard < 4\)/u,
+    /shard smallint NOT NULL CHECK \(shard >= 0 AND shard < 5\)/u,
   );
   assert.match(schemaSql, /cached_calls bigint NOT NULL DEFAULT 0/u);
   assert.match(
@@ -1344,6 +1344,7 @@ test("project usage rollups migrations separate trigger install from non-blockin
   assert.match(backfillSql, /set_config\('oao\.organization_id'/u);
   assert.match(backfillSql, /set_config\('oao\.project_id'/u);
   assert.match(backfillSql, /LIMIT 5000/u);
+  assert.match(backfillSql, /4::smallint AS shard/u);
   assert.match(
     backfillSql,
     /INSERT INTO oao\.model_usage_rollup_live_handoff[\s\S]*ON CONFLICT[\s\S]*DO NOTHING/u,

@@ -3,9 +3,11 @@
 -- and cache dashboards read O(buckets x active agent/model pairs) rows instead
 -- of scanning raw model_invocations at thousands of agents per hour.
 --
--- Rows are sharded across 4 write buckets (0..3) keyed by run_id so concurrent
--- completions for the same agent/model/hour spread lock contention across 4
--- rows while keeping read cardinality tiny.
+-- Rows are sharded across 4 live write buckets (0..3) keyed by run_id so
+-- concurrent completions for the same agent/model/hour spread lock contention
+-- across 4 rows while keeping read cardinality tiny. Shard 4 is reserved
+-- exclusively for the one-time historical backfill in 0073 so the backfill
+-- never touches or locks rows written by the live trigger.
 --
 -- This migration installs the tables and trigger in a short transaction so the
 -- ShareRowExclusiveLock taken by CREATE TRIGGER commits immediately. Historical
@@ -91,7 +93,7 @@ CREATE TABLE oao.model_usage_hourly (
   model_key text NOT NULL,
   cache_write_ttl text NOT NULL DEFAULT 'default'
     CHECK (cache_write_ttl IN ('default', '1h', '12h', '24h')),
-  shard smallint NOT NULL CHECK (shard >= 0 AND shard < 4),
+  shard smallint NOT NULL CHECK (shard >= 0 AND shard < 5),
   model_calls bigint NOT NULL DEFAULT 0 CHECK (model_calls >= 0),
   failed_calls bigint NOT NULL DEFAULT 0 CHECK (failed_calls >= 0),
   runs_started bigint NOT NULL DEFAULT 0 CHECK (runs_started >= 0),
@@ -142,7 +144,7 @@ CREATE TABLE oao.model_usage_daily (
   model_key text NOT NULL,
   cache_write_ttl text NOT NULL DEFAULT 'default'
     CHECK (cache_write_ttl IN ('default', '1h', '12h', '24h')),
-  shard smallint NOT NULL CHECK (shard >= 0 AND shard < 4),
+  shard smallint NOT NULL CHECK (shard >= 0 AND shard < 5),
   model_calls bigint NOT NULL DEFAULT 0 CHECK (model_calls >= 0),
   failed_calls bigint NOT NULL DEFAULT 0 CHECK (failed_calls >= 0),
   runs_started bigint NOT NULL DEFAULT 0 CHECK (runs_started >= 0),

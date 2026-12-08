@@ -133,7 +133,10 @@ export function ModelsPage() {
   const [duplicateFrom, setDuplicateFrom] = useState<ModelPreset | null>(null);
   const agents = useQuery({
     queryKey: ["agents", "preset-usage"],
-    queryFn: () => listAllPages((page) => api.listAgents({ page })),
+    queryFn: () =>
+      listAllPages((page) =>
+        api.listAgents({ page, pageSize: Number.POSITIVE_INFINITY }),
+      ),
   });
   const providers = useQuery({
     queryKey: ["model-providers"],

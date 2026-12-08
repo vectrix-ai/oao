@@ -1745,7 +1745,10 @@ function ResolvedVersions({ session }: { readonly session: SessionDetail }) {
     ) ?? false;
   const agents = useQuery({
     queryKey: ["agents", "delegate-roster"],
-    queryFn: () => listAllPages((page) => api.listAgents({ page })),
+    queryFn: () =>
+      listAllPages((page) =>
+        api.listAgents({ page, pageSize: Number.POSITIVE_INFINITY }),
+      ),
     enabled: needsNames,
   });
   if (!resolution) return null;

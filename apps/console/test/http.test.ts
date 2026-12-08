@@ -1237,7 +1237,7 @@ describe("HTTP console adapter", () => {
     const pagedAgents = await api.listAgents({
       projectId: otherProjectId,
       page: 1,
-      pageSize: 5000,
+      pageSize: Number.POSITIVE_INFINITY,
     });
     expect(pagedAgents.total).toBe(101);
     expect(pagedAgents.data).toHaveLength(101);
@@ -1246,6 +1246,23 @@ describe("HTTP console adapter", () => {
     );
     expect(fetchMock.mock.calls.at(-1)?.[0]).toBe(
       `/v1/projects/${otherProjectId}/agents?limit=100&cursor=cursor-page-2`,
+    );
+
+    // Ordinary first-page listAgents stops after the first cursor page without walking all pages.
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        data: firstBatch,
+        pageInfo: { hasMore: true, nextCursor: "cursor-page-2" },
+      }),
+    );
+    const singlePage = await api.listAgents({
+      projectId: otherProjectId,
+      page: 1,
+    });
+    expect(singlePage.data).toHaveLength(10);
+    expect(singlePage.total).toBe(101);
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toBe(
+      `/v1/projects/${otherProjectId}/agents?limit=100`,
     );
   });
 

@@ -6138,22 +6138,28 @@ describe("management console", () => {
     expect(screen.getByText("0/6 calls")).toBeInTheDocument();
 
     // Demo throughput does not inflate when `to` extends into future buckets
-    const now = Date.now();
-    const fromIso = new Date(now - 6 * 3_600_000).toISOString();
-    const demoApi = new DemoConsoleApi({ eventDelayMs: 60_000 });
-    const toNow = await demoApi.getProjectUsageDashboard({
-      from: fromIso,
-      to: new Date(now).toISOString(),
-      bucket: "hour",
-    });
-    const toFuture = await demoApi.getProjectUsageDashboard({
-      from: fromIso,
-      to: new Date(now + 12 * 3_600_000).toISOString(),
-      bucket: "hour",
-    });
-    expect(toFuture.summary.modelCalls).toBe(toNow.summary.modelCalls);
-    expect(
-      Math.abs(toFuture.summary.callsPerHour - toNow.summary.callsPerHour),
-    ).toBeLessThan(0.5);
+    const fixedNow = Date.parse("2026-11-04T15:30:00.000Z");
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(fixedNow);
+    try {
+      const fromIso = new Date(fixedNow - 6 * 3_600_000).toISOString();
+      const demoApi = new DemoConsoleApi({ eventDelayMs: 60_000 });
+      const toNow = await demoApi.getProjectUsageDashboard({
+        from: fromIso,
+        to: new Date(fixedNow).toISOString(),
+        bucket: "hour",
+      });
+      const toFuture = await demoApi.getProjectUsageDashboard({
+        from: fromIso,
+        to: new Date(fixedNow + 12 * 3_600_000).toISOString(),
+        bucket: "hour",
+      });
+      expect(toFuture.summary.modelCalls).toBe(toNow.summary.modelCalls);
+      expect(toFuture.summary.callsPerHour).toBeCloseTo(
+        toNow.summary.callsPerHour,
+        6,
+      );
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

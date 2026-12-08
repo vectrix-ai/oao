@@ -1740,9 +1740,17 @@ export class HttpConsoleApi implements ConsoleApi {
     ) {
       return first as PageResult<AgentSummary>;
     }
+    const page = filters.page ?? 1;
+    const pageSize = filters.pageSize ?? 10;
+    const needsFullWalk =
+      !Number.isFinite(pageSize) ||
+      Boolean(filters.search?.trim() || filters.status || filters.date);
+    const neededItems = needsFullWalk
+      ? Number.POSITIVE_INFINITY
+      : page * pageSize;
     const items: AgentSummary[] = [...first.data];
     let cursor = first.pageInfo?.nextCursor ?? null;
-    for (let pages = 1; cursor && pages < 50; pages += 1) {
+    while (cursor && items.length < neededItems) {
       const next = await this.#projectRequest<CursorPage<AgentSummary>>(
         `/agents?limit=100&cursor=${encodeURIComponent(cursor)}`,
         undefined,
@@ -1751,12 +1759,15 @@ export class HttpConsoleApi implements ConsoleApi {
       items.push(...next.data);
       cursor = next.pageInfo?.nextCursor ?? null;
     }
-    return this.#page(
+    const paged = this.#page(
       { data: items },
       filters,
       (agent) =>
         `${agent.name} ${agent.key} ${agent.description} ${agent.model}`,
     );
+    return cursor
+      ? { ...paged, total: Math.max(paged.total, items.length + 1) }
+      : paged;
   };
 
   getAgent = async (id: string): Promise<AgentDetail> => {

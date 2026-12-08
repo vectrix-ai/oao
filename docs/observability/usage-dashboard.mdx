@@ -122,7 +122,7 @@ schema.
 ### JavaScript SDK (`@oao/sdk-js`)
 
 ```ts
-const dashboard = await client.getProjectUsageDashboard({
+const dashboard = await client.getProjectUsageDashboard(projectId, {
   from: "2026-11-01T00:00:00.000Z",
   to: "2026-11-08T00:00:00.000Z",
   bucket: "hour",
@@ -143,6 +143,10 @@ console.log({
 ### OAO MCP server
 
 Agents or IDE assistants connected to the [OAO MCP
-server](/integrations/oao-mcp-server) can call `get_project_usage_dashboard`
-(or `get_project_usage`) directly with `from`, `to`, `bucket`, `agentId`, and
-`model` parameters.
+server](/integrations/oao-mcp-server) can call:
+
+- `get_project_usage_dashboard` with `from`, `to`, `bucket`, `agentId`, and
+  `model` for pre-aggregated dashboard metrics, series, and cache-lifetime
+  breakdowns.
+- `get_project_usage` with `from`, `to`, and `groupBy` (`hour`, `day`, `agent`,
+  or `model`) for grouped usage totals with exact distinct `sessionCount`.

@@ -3,11 +3,13 @@
 --
 -- Runs in its own transaction after 0072_project_usage_rollups.sql has already
 -- committed the trigger, so this migration takes only ACCESS SHARE locks on
--- oao.model_invocations, oao.runs, and oao.agent_versions and never blocks
--- live invocation writes. Each historical invocation is claimed through
--- oao.model_usage_rollup_live_handoff (ON CONFLICT DO NOTHING) in bounded
--- keyset batches so invocations already rolled up by the live trigger are
--- skipped and every invocation is counted exactly once.
+-- oao.model_invocations, oao.runs, and oao.agent_versions. Historical rows are
+-- written exclusively to reserved shard 4 while the live trigger writes shards
+-- 0..3, so the backfill shares zero rollup row keys with live invocation writes
+-- and cannot block or deadlock them. Each historical invocation is claimed
+-- through oao.model_usage_rollup_live_handoff (ON CONFLICT DO NOTHING) in
+-- bounded keyset batches so invocations already rolled up by the live trigger
+-- are skipped and every invocation is counted exactly once.
 --
 -- Once the backfill completes, record_model_usage_rollup() is replaced with
 -- the steady-state trigger function that omits the handoff table write.
@@ -68,7 +70,7 @@ BEGIN
           COALESCE(v.config->>'modelPreset', '') AS model_preset,
           m.model_key,
           oao.extract_cache_write_ttl(m.pricing_snapshot, m.safe_request) AS cache_write_ttl,
-          (hashtext(m.run_id::text) & 3)::smallint AS shard,
+          4::smallint AS shard,
           CASE WHEN m.status = 'failed' THEN 1 ELSE 0 END AS failed,
           CASE WHEN m.attempt = 1 THEN 1 ELSE 0 END AS is_first_run_call,
           COALESCE(m.input_tokens, 0) AS input_tokens,

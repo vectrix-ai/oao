@@ -1,49 +1,50 @@
 ---
 title: Session & run metrics
-description: Inspect per-session and per-run token usage, cost provenance, model invocation snapshots, and real-time event streams.
+description: Inspect per-session token usage, cost provenance, timing breakdowns, model invocation snapshots, and real-time event streams.
 ---
 
 Alongside the project-wide [Usage & prompt cache
 dashboard](/observability/usage-dashboard), OAO records exact token counts,
 cost breakdowns, timing, and pricing provenance for every individual model
-invocation, run, and session.
+invocation and session.
 
-## Session and run usage endpoints
+## Session usage endpoint
 
-Both endpoints require `session:read`:
+`GET /v1/projects/{projectId}/sessions/{sessionId}/usage` (requiring
+`session:read`, and exposed in `@oao/sdk-js` as
+`client.getSessionUsage(projectId, sessionId)`) returns usage, cost, and timing
+across the session and any delegated child sessions it started:
 
-- `GET /v1/projects/{projectId}/sessions/{sessionId}/usage` — totals across
-  every model invocation in the session (including delegated child runs owned
-  by that session's coordinator tree when queried through the run/session
-  rollup).
-- `GET /v1/projects/{projectId}/runs/{runId}/usage` — totals for one run,
-  including delegated child runs when applicable.
-
-Each response returns:
-
-| Field              | Meaning                                                                                                                                   |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `modelCalls`       | Total recorded model invocation attempts.                                                                                                 |
-| `inputTokens`      | Uncached input tokens.                                                                                                                    |
-| `cacheReadTokens`  | Prompt tokens served from the provider's cache.                                                                                           |
-| `cacheWriteTokens` | Prompt tokens written to the provider's cache.                                                                                            |
-| `outputTokens`     | Output tokens, including model reasoning tokens.                                                                                          |
-| `costMicrounits`   | Total billed or estimated cost in microunits (`1,000,000` microunits = `$1.00 USD`).                                                      |
-| `costByKind`       | Itemized `{ inputMicrounits, cacheReadMicrounits, cacheWriteMicrounits, outputMicrounits }`, or `null` if any priced call lacked a split. |
-| `unpricedCalls`    | Number of calls with token usage that had no active preset or catalog price.                                                              |
-| `costProvenance`   | `"priced"` (every call with tokens was priced), `"partial"` (mix of priced and unpriced calls), or `"unpriced"` (no call had a price).    |
-| `usageSource`      | `"provider_reported"`, `"estimated"`, or `"unavailable"` (for example, a timed-out call that ended before the provider reported usage).   |
+| Field              | Meaning                                                                                                                                        |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sessionId`        | Root session ID being inspected.                                                                                                               |
+| `sessionCount`     | Number of sessions included (the root session plus delegated child sessions).                                                                  |
+| `modelCalls`       | Total recorded model invocation attempts.                                                                                                      |
+| `inputTokens`      | Uncached input tokens.                                                                                                                         |
+| `cacheReadTokens`  | Prompt tokens served from the provider's cache.                                                                                                |
+| `cacheWriteTokens` | Prompt tokens written to the provider's cache.                                                                                                 |
+| `outputTokens`     | Output tokens, including model reasoning tokens.                                                                                               |
+| `costMicrounits`   | Total billed or estimated cost in microunits (`1,000,000` microunits = `$1.00 USD`).                                                           |
+| `costByKind`       | Itemized `{ inputMicrounits, cacheReadMicrounits, cacheWriteMicrounits, outputMicrounits }`, or `null` if any priced call lacked a split.      |
+| `unpricedCalls`    | Number of calls with token usage that had no active preset or catalog price.                                                                   |
+| `costProvenance`   | `"provider_observed"`, `"estimated"`, `"unpriced"`, or `"unavailable"` (for example, when calls ended before provider usage arrived).          |
+| `time`             | Timing breakdown: `startedAt`, `completedAt`, `wallMs`, `activeMs`, `modelMs`, and `toolMs` (excluding approval waits and delegate wait time). |
+| `byAgent`          | Per-agent breakdown of calls, tokens, cost, and sessions across the coordinator and its delegates.                                             |
+| `byModel`          | Per-model breakdown of calls, tokens, and cost across the session tree.                                                                        |
 
 ## Per-invocation audit snapshots (`debug.modelInvocations`)
 
-Opening a session's **Debug** tab in the Console (or reading the session detail
-with `sections=debug`) exposes each model invocation with safe diagnostic
-metadata:
+Opening a session's **Debug** tab in the Console (or calling
+`GET /v1/projects/{projectId}/sessions/{sessionId}?include=debug`) exposes each
+individual model invocation with safe diagnostic metadata:
 
+- **`usageSource`:** Per-invocation usage source (`"provider_reported"`,
+  `"estimated"`, or `"unavailable"`).
 - **`pricingSnapshot`:** Exact pricing source (`preset_price`, `catalog`,
-  `provider_reported`, or `none`), itemized `costByKind`, unrounded
-  `inputUsdPerMillion`, `longContext` flag, and effective `cacheWriteTtl`
-  (`"1h"`, `"12h"`, `"24h"`, or omitted for provider default).
+  `provider_reported`, or `none`), itemized `costByKind` (when available),
+  unrounded `inputUsdPerMillion` (when available), `longContext` flag, and
+  effective `cacheWriteTtl` (`"1h"`, `"12h"`, `"24h"`, or omitted for provider
+  default).
 - **`safeRequest.modelLimits`:** Active `contextWindow`, `maxOutputTokens`,
   and `promptCacheTtl` that governed that call.
 - **Timing waterfall:** Start/completion timestamps, retry scheduling

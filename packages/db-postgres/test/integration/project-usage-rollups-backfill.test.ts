@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { cp, mkdtemp, readdir, rm } from "node:fs/promises";
+import { cp, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -227,9 +227,55 @@ test(
       [tenantA.orgId, tenantA.projectId, randomUUID(), tenantA.runId, snapshot],
     );
 
-    // Step 3: Run 0073 (non-blocking batched backfill + steady-state trigger swap).
-    const backfill = await migrate(runtime);
-    assert.deepEqual(backfill.applied, [BACKFILL_MIGRATION]);
+    // Step 3: Execute 0073 inside an open transaction on one connection and
+    // verify a live invocation for the SAME project, agent, model, and hour/day
+    // commits immediately on a second connection without blocking or deadlocking.
+    const backfillSql = await readFile(
+      join(migrations, BACKFILL_MIGRATION),
+      "utf8",
+    );
+    const backfillClient = await runtime.connect();
+    try {
+      await backfillClient.query("BEGIN");
+      await backfillClient.query(backfillSql);
+      // Backfill transaction is STILL OPEN and holding its shard-4 row locks.
+      // A live invocation for the exact same bucket/agent/model/ttl must commit
+      // immediately (writes shards 0..3, disjoint from shard 4).
+      const liveClient = await seed.connect();
+      try {
+        await liveClient.query("BEGIN");
+        await liveClient.query("SET LOCAL lock_timeout = '2s'");
+        await liveClient.query(
+          `INSERT INTO oao.model_invocations (
+             organization_id, project_id, id, run_id, attempt, provider_key, model_key, status,
+             input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+             cost_microunits, safe_request, safe_response, started_at, completed_at,
+             usage_source, pricing_snapshot, provider_route
+           ) VALUES (
+             $1, $2, $3, $4, 5, 'openrouter', 'anthropic/claude-sonnet-4.6', 'completed',
+             100, 100, 10000, 1000, 10800, '{}', '{}',
+             '2026-11-04T12:35:00.000Z', '2026-11-04T12:35:02.000Z',
+             'provider_reported', $5, '{}'
+           )`,
+          [
+            tenantA.orgId,
+            tenantA.projectId,
+            randomUUID(),
+            tenantA.runId,
+            snapshot,
+          ],
+        );
+        await liveClient.query("COMMIT");
+      } finally {
+        liveClient.release();
+      }
+      await backfillClient.query("COMMIT");
+    } catch (error) {
+      await backfillClient.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      backfillClient.release();
+    }
 
     const hourlyA = await seed.query<{
       model_calls: string;
@@ -244,30 +290,38 @@ test(
       model_preset: string;
       duration_ms: string;
     }>(
-      `SELECT model_calls, runs_started, cache_read_tokens, cache_write_tokens,
-              cost_microunits, cached_calls, cache_savings_calls,
-              estimated_cache_savings_microunits, cache_write_ttl,
-              model_preset, duration_ms
+      `SELECT sum(model_calls)::text AS model_calls,
+              sum(runs_started)::text AS runs_started,
+              sum(cache_read_tokens)::text AS cache_read_tokens,
+              sum(cache_write_tokens)::text AS cache_write_tokens,
+              sum(cost_microunits)::text AS cost_microunits,
+              sum(cached_calls)::text AS cached_calls,
+              sum(cache_savings_calls)::text AS cache_savings_calls,
+              sum(estimated_cache_savings_microunits)::text AS estimated_cache_savings_microunits,
+              cache_write_ttl,
+              model_preset,
+              sum(duration_ms)::text AS duration_ms
          FROM oao.model_usage_hourly
-        WHERE organization_id = $1 AND project_id = $2`,
+        WHERE organization_id = $1 AND project_id = $2
+        GROUP BY cache_write_ttl, model_preset`,
       [tenantA.orgId, tenantA.projectId],
     );
     assert.equal(hourlyA.rowCount, 1);
     assert.deepEqual(hourlyA.rows[0], {
-      // 3 historical + 1 live between 0072 and 0073 = 4 exact (zero double-counting)
-      model_calls: "4",
+      // 3 historical (shard 4) + 1 live between 0072 and 0073 + 1 live during open 0073 = 5 exact
+      model_calls: "5",
       runs_started: "1",
-      cache_read_tokens: "130000",
-      cache_write_tokens: "3000",
-      cost_microunits: "38701",
-      // All 4 have cache tokens; only the 3 with explicit inputUsdPerMillion estimate savings.
-      cached_calls: "4",
-      cache_savings_calls: "3",
-      // Per explicit call: (10000 + 1000) * 3 - (3000 + 6000) = 24000; x3 = 72000
-      estimated_cache_savings_microunits: "72000",
+      cache_read_tokens: "140000",
+      cache_write_tokens: "4000",
+      cost_microunits: "49501",
+      // All 5 have cache tokens; 4 have explicit inputUsdPerMillion (legacy snapshot excluded).
+      cached_calls: "5",
+      cache_savings_calls: "4",
+      // Per explicit call: (10000 + 1000) * 3 - (3000 + 6000) = 24000; x4 = 96000
+      estimated_cache_savings_microunits: "96000",
       cache_write_ttl: "1h",
       model_preset: "fast",
-      duration_ms: "11000",
+      duration_ms: "13000",
     });
 
     const hourlyB = await seed.query<{
@@ -278,10 +332,15 @@ test(
       cache_savings_calls: string;
       cache_write_ttl: string;
     }>(
-      `SELECT model_calls, failed_calls, runs_started, cached_calls,
-              cache_savings_calls, cache_write_ttl
+      `SELECT sum(model_calls)::text AS model_calls,
+              sum(failed_calls)::text AS failed_calls,
+              sum(runs_started)::text AS runs_started,
+              sum(cached_calls)::text AS cached_calls,
+              sum(cache_savings_calls)::text AS cache_savings_calls,
+              cache_write_ttl
          FROM oao.model_usage_hourly
-        WHERE organization_id = $1 AND project_id = $2`,
+        WHERE organization_id = $1 AND project_id = $2
+        GROUP BY cache_write_ttl`,
       [tenantB.orgId, tenantB.projectId],
     );
     assert.equal(hourlyB.rowCount, 1);
@@ -301,19 +360,22 @@ test(
       cache_savings_calls: string;
       estimated_cache_savings_microunits: string;
     }>(
-      `SELECT model_calls, runs_started, cached_calls, cache_savings_calls,
-              estimated_cache_savings_microunits
+      `SELECT sum(model_calls)::text AS model_calls,
+              sum(runs_started)::text AS runs_started,
+              sum(cached_calls)::text AS cached_calls,
+              sum(cache_savings_calls)::text AS cache_savings_calls,
+              sum(estimated_cache_savings_microunits)::text AS estimated_cache_savings_microunits
          FROM oao.model_usage_daily
         WHERE organization_id = $1 AND project_id = $2`,
       [tenantA.orgId, tenantA.projectId],
     );
     assert.equal(dailyA.rowCount, 1);
     assert.deepEqual(dailyA.rows[0], {
-      model_calls: "4",
+      model_calls: "5",
       runs_started: "1",
-      cached_calls: "4",
-      cache_savings_calls: "3",
-      estimated_cache_savings_microunits: "72000",
+      cached_calls: "5",
+      cache_savings_calls: "4",
+      estimated_cache_savings_microunits: "96000",
     });
 
     // Step 4: Verify steady-state inserts after 0073 update rollups without growing live_handoff.
@@ -327,9 +389,9 @@ test(
          cost_microunits, safe_request, safe_response, started_at, completed_at,
          usage_source, pricing_snapshot, provider_route
        ) VALUES (
-         $1, $2, $3, $4, 5, 'openrouter', 'anthropic/claude-sonnet-4.6', 'completed',
+         $1, $2, $3, $4, 6, 'openrouter', 'anthropic/claude-sonnet-4.6', 'completed',
          100, 100, 10000, 1000, 10800, '{}', '{}',
-         '2026-11-04T12:35:00.000Z', '2026-11-04T12:35:02.000Z',
+         '2026-11-04T12:40:00.000Z', '2026-11-04T12:40:02.000Z',
          'provider_reported', $5, '{}'
        )`,
       [tenantA.orgId, tenantA.projectId, randomUUID(), tenantA.runId, snapshot],
@@ -339,11 +401,11 @@ test(
     );
     assert.equal(handoffAfter.rows[0]?.count, handoffBefore.rows[0]?.count);
     const hourlyAfterSteady = await seed.query<{ model_calls: string }>(
-      `SELECT model_calls FROM oao.model_usage_hourly
+      `SELECT sum(model_calls)::text AS model_calls FROM oao.model_usage_hourly
         WHERE organization_id = $1 AND project_id = $2`,
       [tenantA.orgId, tenantA.projectId],
     );
-    assert.equal(hourlyAfterSteady.rows[0]?.model_calls, "5");
+    assert.equal(hourlyAfterSteady.rows[0]?.model_calls, "6");
 
     // Forced row-level security remains active on all 6 tables.
     const forced = await seed.query<{ relname: string }>(
