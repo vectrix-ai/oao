@@ -71,8 +71,9 @@
         ]
       },
       {
-        "group": "Dashboards & metrics",
+        "group": "Dashboards",
         "pages": [
+          "observability/dashboards",
           "observability/usage-dashboard",
           "observability/session-and-run-metrics"
         ]

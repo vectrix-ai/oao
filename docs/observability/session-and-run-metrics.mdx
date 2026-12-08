@@ -8,6 +8,20 @@ dashboard](/observability/usage-dashboard), OAO records exact token counts,
 cost breakdowns, timing, and pricing provenance for every individual model
 invocation and session.
 
+## Console session inspector
+
+Opening a session under **Observe → Sessions** displays its **Cost** chart,
+**Session total** usage and cost provenance, and **Whole run** breakdown
+(including **Long cache hits (>5m)**, **Confirmed writes (5m / 1h)**, and
+wall/active/model/tool timing) in the right-hand inspector panel.
+
+<Frame caption="Session inspector panel showing the cumulative session Cost chart, Session total usage, and Whole run breakdown including Long cache hits (>5m) and Confirmed writes (5m / 1h).">
+  <img
+    src="/images/dashboards/session-usage-panel.png"
+    alt="OAO Console session inspector panel with cumulative session Cost chart, Usage totals, and Whole run metrics"
+  />
+</Frame>
+
 ## Session usage endpoint
 
 `GET /v1/projects/{projectId}/sessions/{sessionId}/usage` (requiring

@@ -23,8 +23,24 @@ project:
   Switching projects resets active filters automatically.
 - **Time-series chart:** Toggle between **Prompt cache** (stacked bar chart of
   `cacheReadTokens`, `cacheWriteTokens`, and uncached `inputTokens`) and
-  **Cost** (total USD per hour or day, with hover tooltips showing exact
-  totals, hit rate, and savings).
+  **Cost** (stacked USD per hour or day split into `Cache read`, `Cache write`,
+  `Uncached input`, and `Output / total`, with an interactive readout bar
+  showing exact cost, hit rate, token volume, and call count for the hovered
+  bucket).
+
+<Frame caption="Usage & prompt cache dashboard in 7-day Prompt cache mode with KPI cards, hourly cache volume, lifetime comparison, and By agent and By model tables.">
+  <img
+    src="/images/dashboards/usage-prompt-cache.png"
+    alt="OAO Console Usage and prompt cache dashboard in 7-day Prompt cache mode"
+  />
+</Frame>
+
+<Frame caption="30-day Cost view showing itemized daily UTC spend across cache read, cache write, uncached input, and output.">
+  <img
+    src="/images/dashboards/usage-cost-over-time.png"
+    alt="OAO Console Usage and prompt cache dashboard in 30-day Cost mode"
+  />
+</Frame>
 
 ### Key metrics
 
