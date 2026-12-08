@@ -736,20 +736,24 @@ export function SessionDetailPage() {
     currentProjectId !== undefined &&
     linkedProjectId.toLowerCase() === currentProjectId.toLowerCase();
   // The link keeps its project, so a copied or reloaded address opens the
-  // same project again. Each link switches once: a later switch in the top
-  // bar is the user's choice and is not undone; "Try again" retries a refusal.
-  const switchedForLink =
-    linkedProjectId !== null && openLinkedProject.variables === linkedProjectId;
+  // same project again. Each link is handled once, whether its project was
+  // already open or had to be opened: a later switch in the top bar is the
+  // user's choice and is not undone; "Try again" retries a refusal.
+  const [handledLink, setHandledLink] = useState<string | null>(null);
+  const linkHandled =
+    linkedProjectId !== null && handledLink === linkedProjectId;
   useEffect(() => {
-    if (!linkedProjectId || !currentProjectId || inLinkedProject) return;
-    if (openLinkedProject.isPending || switchedForLink) return;
-    openLinkedProject.mutate(linkedProjectId);
-  }, [linkedProjectId, currentProjectId, inLinkedProject]);
-  const linkRefused = switchedForLink && openLinkedProject.isError;
+    if (!linkedProjectId || !currentProjectId || linkHandled) return;
+    setHandledLink(linkedProjectId);
+    if (!inLinkedProject) openLinkedProject.mutate(linkedProjectId);
+  }, [linkedProjectId, currentProjectId, inLinkedProject, linkHandled]);
+  const switchingForLink =
+    linkHandled && openLinkedProject.variables === linkedProjectId;
+  const linkRefused = switchingForLink && openLinkedProject.isError;
   const projectReady =
     linkedProjectId === null ||
     inLinkedProject ||
-    (switchedForLink && openLinkedProject.isSuccess);
+    (linkHandled && !openLinkedProject.isPending && !linkRefused);
   const query = useQuery({
     queryKey: ["session", sessionId],
     queryFn: () => api.getSession(sessionId),

@@ -72,6 +72,25 @@ describe("project links to a session", () => {
     ]);
   });
 
+  it("does not undo a top-bar switch when the link named the project already open", async () => {
+    const user = userEvent.setup();
+    const api = new DemoConsoleApi({ eventDelayMs: 60_000 });
+    const openProject = vi.spyOn(api, "openProject");
+
+    renderConsole(`/sessions/${SESSION_ID}?project=${CURRENT_PROJECT_ID}`, api);
+    expect(
+      await screen.findByRole("button", { name: /^lookup_customer/u }),
+    ).toBeInTheDocument();
+    const select = screen.getByRole("combobox", { name: "Project" });
+    await user.selectOptions(select, OTHER_PROJECT_ID);
+
+    await waitFor(() => expect(select).toHaveValue(OTHER_PROJECT_ID));
+    expect(
+      await screen.findByRole("button", { name: /^lookup_customer/u }),
+    ).toBeInTheDocument();
+    expect(openProject.mock.calls).toEqual([[OTHER_PROJECT_ID]]);
+  });
+
   it("reads the session straight away when the linked project is already open", async () => {
     const api = new DemoConsoleApi({ eventDelayMs: 60_000 });
     const openProject = vi.spyOn(api, "openProject");
