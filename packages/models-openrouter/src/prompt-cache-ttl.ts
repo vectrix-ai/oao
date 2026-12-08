@@ -93,7 +93,7 @@ export function isExplicitPromptCacheOpenAIId(catalogId: string): boolean {
  * Bedrock only accept the default 5-minute TTL and reject `ttl: "1h"`.
  */
 const BEDROCK_CLAUDE_1H_PATTERN =
-  /claude-(?:haiku|sonnet|opus|fable)-(?:4-(?:[5-9]|[1-9]\d)|[5-9](?:[-.]|$))/iu;
+  /claude-(?:haiku|sonnet|opus|fable)-(?:4-(?:[5-9]|[1-9]\d)(?!\d)|[5-9](?:[-.]|$))/iu;
 
 function supportsBedrockClaude1hPromptCache(catalogId: string): boolean {
   return BEDROCK_CLAUDE_1H_PATTERN.test(catalogId);

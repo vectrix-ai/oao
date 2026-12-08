@@ -1016,7 +1016,7 @@ function demoPromptCacheTtls(
   if (!catalogId) return [];
   if (providerType === "anthropic") return ["1h"];
   if (providerType === "bedrock")
-    return /claude-(?:haiku|sonnet|opus|fable)-(?:4-(?:[5-9]|[1-9]\d)|[5-9](?:[-.]|$))/iu.test(
+    return /claude-(?:haiku|sonnet|opus|fable)-(?:4-(?:[5-9]|[1-9]\d)(?!\d)|[5-9](?:[-.]|$))/iu.test(
       catalogId,
     )
       ? ["1h"]

@@ -1896,6 +1896,27 @@ test("supportedPromptCacheTtls maps every provider family and OpenRouter saved p
   assert.deepEqual(
     supportedPromptCacheTtls(
       "bedrock",
+      "bedrock/anthropic.claude-haiku-4-5-20251001-v1:0",
+    ),
+    ["1h"],
+  );
+  assert.deepEqual(
+    supportedPromptCacheTtls(
+      "bedrock",
+      "bedrock/anthropic.claude-opus-4-20250514-v1:0",
+    ),
+    [],
+  );
+  assert.deepEqual(
+    supportedPromptCacheTtls(
+      "bedrock",
+      "bedrock/us.anthropic.claude-sonnet-4-20250514-v1:0",
+    ),
+    [],
+  );
+  assert.deepEqual(
+    supportedPromptCacheTtls(
+      "bedrock",
       "bedrock/anthropic.claude-opus-4-1-20250805-v1:0",
     ),
     [],
