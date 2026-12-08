@@ -208,6 +208,9 @@ function recordingPool(
           return { rowCount: 0, rows: [] };
         if (text.includes("set_tenant_context"))
           return { rowCount: 0, rows: [] };
+        // The signed-in user is a member of no other project.
+        if (text.includes("FROM oao.principals p"))
+          return { rowCount: 0, rows: [] };
         if (text.includes("oao.project_members"))
           return { rowCount: 1, rows: [{ ok: 1 }] };
         for (const [fragment, rows] of Object.entries(rowsByFragment))
@@ -301,8 +304,8 @@ const validPreset = {
 test("model preset routes are scoped to the principal's project", async () => {
   const harness = app({ catalog });
   const foreignProject = "/v1/projects/00000000-0000-4000-8000-000000000099";
-  // The tenant scope is refused before any database access, with and without
-  // an established session.
+  // A project the user is not a member of is refused before any preset is
+  // read, with and without an established session.
   assert.equal(
     (await harness.app.request(`${foreignProject}/model-presets`)).status,
     403,

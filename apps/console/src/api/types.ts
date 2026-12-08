@@ -797,7 +797,15 @@ export interface RunFileUpload {
 }
 
 export interface ConsoleApi {
+  /**
+   * Binds every project-scoped call to the project the console URL names.
+   * Null reads the signed-in user's home project (the one they last opened).
+   */
+  setProjectId(projectId: string | null): void;
+  /** Context of the project the console URL names, or the home project. */
   getContext(): Promise<ProjectContext>;
+  /** Context of the home project, for links that do not name a project. */
+  getHomeContext(): Promise<ProjectContext>;
   logout(): Promise<void>;
   listAgents(filters: ListFilters): Promise<PageResult<AgentSummary>>;
   getAgent(id: string): Promise<AgentDetail>;
@@ -1035,7 +1043,7 @@ export interface ConsoleApi {
   createProject(input: CreateProjectInput): Promise<void>;
   /** Permanently deletes a project and every run, agent, and event in it. */
   deleteProject(id: string): Promise<void>;
-  /** Switches the session's active project; the caller reloads all queries. */
+  /** Makes a project the one `/` opens next time (the home project). */
   openProject(id: string): Promise<void>;
   /** Exports the organization's configuration; it never contains credentials. */
   downloadConfigurationBackup(): Promise<ConfigurationBackup>;

@@ -11,6 +11,7 @@ import {
   type AuthTenantAdapter,
 } from "@oao/auth-core";
 import type { PgPool } from "@oao/db-postgres";
+import type { Principal } from "@oao/domain";
 import { createApiApp } from "../../src/app.js";
 import {
   apiErrorLogFields,
@@ -121,9 +122,83 @@ test("unexpected errors retain their type and message in server log fields", () 
   });
 });
 
-test("route tenant scope is checked before database access", async () => {
+test("a signed-in person acts in the project the URL addresses when they are a member", async () => {
+  const memberProject = "00000000-0000-4000-8000-0000000000aa";
+  const otherProject = "00000000-0000-4000-8000-0000000000bb";
+  const lookups: string[] = [];
+  class MembershipStore extends PostgresApiStore {
+    override async resolveProjectPrincipal(
+      organizationId: Principal["organizationId"],
+      projectId: string,
+      subject: string,
+    ): Promise<Principal | undefined> {
+      lookups.push(projectId);
+      return projectId === memberProject
+        ? {
+            ...DEVELOPMENT_PRINCIPAL,
+            organizationId,
+            projectId: projectId as Principal["projectId"],
+            subject,
+          }
+        : undefined;
+    }
+  }
   const app = createApiApp({
-    store: new PostgresApiStore(unusedPool, "unit-test-api-key-pepper"),
+    store: new MembershipStore(unusedPool, "unit-test-api-key-pepper"),
+    auth: new DevelopmentAuthAdapter(),
+    runtimeCommands: unusedRuntimeCommands,
+  });
+
+  const refused = await app.request(`/v1/projects/${otherProject}/context`);
+  assert.equal(refused.status, 403);
+  assert.equal(
+    ((await refused.json()) as { error: { message: string } }).error.message,
+    "The signed-in user is not a member of that project",
+  );
+
+  // A member passes authentication and reaches the route; the stub pool has
+  // no rows, so the context itself is not found.
+  const member = await app.request(`/v1/projects/${memberProject}/context`);
+  assert.notEqual(member.status, 403);
+  assert.notEqual(member.status, 401);
+
+  // Deleting a project addresses its target, so it never re-homes the caller.
+  await app.request(`/v1/projects/${memberProject}`, {
+    method: "DELETE",
+    headers: { "idempotency-key": "delete-member-project" },
+  });
+  assert.deepEqual(lookups, [otherProject, memberProject]);
+
+  // A console tab names the project it works in for such requests, so the
+  // delete acts from that project, not from the shared home-project cookie.
+  await app.request(`/v1/projects/${otherProject}`, {
+    method: "DELETE",
+    headers: {
+      "idempotency-key": "delete-other-project",
+      "x-oao-project-id": memberProject,
+    },
+  });
+  assert.deepEqual(lookups, [otherProject, memberProject, memberProject]);
+  const refusedTab = await app.request("/v1/context", {
+    headers: { "x-oao-project-id": otherProject },
+  });
+  assert.equal(refusedTab.status, 403);
+});
+
+test("route tenant scope refuses a project the user is not a member of", async () => {
+  const queries: string[] = [];
+  const noMembershipPool = {
+    query: async () => ({ rowCount: 0, rows: [] }),
+    connect: async () => ({
+      query: async (text: string) => {
+        queries.push(text);
+        return { rowCount: 0, rows: [] };
+      },
+      release: () => undefined,
+    }),
+  } as unknown as PgPool;
+  const app = createApiApp({
+    store: new PostgresApiStore(noMembershipPool, "unit-test-api-key-pepper"),
     auth: new DevelopmentAuthAdapter(),
     runtimeCommands: unusedRuntimeCommands,
   });
@@ -136,6 +211,9 @@ test("route tenant scope is checked before database access", async () => {
     "message",
     "requestId",
   ]);
+  // Only the membership lookup ran; no agent was read.
+  assert.ok(queries.some((text) => text.includes("oao.project_members")));
+  assert.ok(!queries.some((text) => text.includes("oao.agent")));
 });
 
 test("organization routes authenticate before reading principal context", async () => {

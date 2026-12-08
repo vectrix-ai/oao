@@ -1,6 +1,7 @@
 import { FileText, Folder } from "lucide-react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { Link, useParams, useSearchParams } from "react-router";
+import { useParams, useSearchParams } from "react-router";
+import { Link } from "../components/project-link";
 import { useApi } from "../api/context";
 import {
   Button,

@@ -62,7 +62,8 @@ const DISMISS_MS = 5000;
 
 /**
  * Transient confirmation of something that already happened. One line, past
- * tense. Blocking errors belong inline with the task, not here.
+ * tense. Blocking errors belong inline with the task, not here; a danger toast
+ * stays until it is dismissed.
  */
 export function ToastProvider({ children }: { readonly children: ReactNode }) {
   const [toasts, setToasts] = useState<readonly Toast[]>([]);
@@ -79,6 +80,8 @@ export function ToastProvider({ children }: { readonly children: ReactNode }) {
       setToasts((current) =>
         [...current, { id, tone, message }].slice(-MAX_TOASTS),
       );
+      // A failure stays until it is dismissed, so it can be read in full.
+      if (tone === "danger") return;
       const timer = setTimeout(() => {
         timers.current.delete(timer);
         dismiss(id);

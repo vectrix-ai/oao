@@ -1,7 +1,7 @@
 import { BarChart3, RefreshCw, X } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { Link } from "react-router";
+import { Link } from "../components/project-link";
 import { useApi } from "../api/context";
 import { listAllPages } from "../api/paginate";
 import type {

@@ -447,7 +447,7 @@ export async function runSetup(options: SetupOptions): Promise<SetupResult> {
     const sessionId = state.sessionId;
     if (!sessionId)
       throw new Error("Setup session identifier was not persisted");
-    const consoleSessionUrl = `${stack.addresses.consoleOrigin}/sessions/${sessionId}`;
+    const consoleSessionUrl = `${stack.addresses.consoleOrigin}/${context.project.id}/sessions/${sessionId}`;
     if (settled.state !== "completed") {
       throw new Error(
         `The first run settled as ${settled.state}. Inspect ${consoleSessionUrl}`,

@@ -20,6 +20,9 @@ import { DemoConsoleApi } from "../src/api/context";
 import type { SessionUsage } from "../src/api/types";
 import type { ProductEvent } from "@oao/contracts";
 
+/** Console paths start with the project; this is the demo's home project. */
+const DEMO_PROJECT = "/22222222-2222-4222-8222-222222222222";
+
 /** Editor sections other than the definition start collapsed; open one by its heading. */
 async function openSection(
   user: ReturnType<typeof userEvent.setup>,
@@ -673,8 +676,9 @@ describe("management console", () => {
     const user = userEvent.setup();
     const { api } = renderConsole("/members");
     const addMember = vi.spyOn(api, "addMember");
-    expect(await screen.findByText("Demo Operator")).toBeInTheDocument();
-    expect(screen.getByLabelText("Role for Demo Operator")).toBeDisabled();
+    expect(
+      await screen.findByLabelText("Role for Demo Operator"),
+    ).toBeDisabled();
 
     await user.click(screen.getByRole("button", { name: "Add member" }));
     const add = within(
@@ -2067,7 +2071,7 @@ describe("management console", () => {
     });
     expect(uploadedFile).toHaveAttribute(
       "href",
-      "/storage-providers/88888888-8888-4888-8888-000000000001?prefix=run-files%2Fruns%2Frun%2Ffile-1%2F&highlight=input.xlsx",
+      `${DEMO_PROJECT}/storage-providers/88888888-8888-4888-8888-000000000001?prefix=run-files%2Fruns%2Frun%2Ffile-1%2F&highlight=input.xlsx`,
     );
     expect(uploadedFile).toHaveAttribute(
       "title",
@@ -2667,11 +2671,11 @@ describe("management console", () => {
     );
     expect(parentLink).toHaveAttribute(
       "href",
-      "/sessions/session_01J5QTXE7W9M2R6C4A8K3N1P0V",
+      `${DEMO_PROJECT}/sessions/session_01J5QTXE7W9M2R6C4A8K3N1P0V`,
     );
     expect(childLink).toHaveAttribute(
       "href",
-      "/sessions/session_01J5PDRS7WZTP4H3F6M2A9B8CX",
+      `${DEMO_PROJECT}/sessions/session_01J5PDRS7WZTP4H3F6M2A9B8CX`,
     );
   });
 
@@ -5657,7 +5661,10 @@ describe("management console", () => {
     expect(within(delegate).getByText("Latest")).toBeInTheDocument();
     expect(
       within(region).getByRole("link", { name: "Document analyst" }),
-    ).toHaveAttribute("href", "/agents/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+    ).toHaveAttribute(
+      "href",
+      `${DEMO_PROJECT}/agents/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb`,
+    );
     expect(
       within(region).getByText("No Skills or delegates."),
     ).toBeInTheDocument();
@@ -6033,7 +6040,12 @@ describe("management console", () => {
       from: "now",
     });
 
-    await user.selectOptions(projectSelect, projectA);
+    // A project switch opens the same section in the other project, so the
+    // top bar is rendered again.
+    await user.selectOptions(
+      await screen.findByRole("combobox", { name: "Project" }),
+      projectA,
+    );
     await waitFor(() => expect(opened).toHaveLength(3));
     expect(closed).toContain(projectB);
     expect(opened[2]).toEqual({

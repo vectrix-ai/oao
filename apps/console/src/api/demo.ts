@@ -83,6 +83,7 @@ import type {
   McpCredentialPolicy,
   McpToolset,
 } from "./types";
+import { ConsoleRequestError } from "./errors";
 
 const ORG_ID = "11111111-1111-4111-8111-111111111111";
 const PROJECT_ID = "22222222-2222-4222-8222-222222222222";
@@ -1545,9 +1546,39 @@ export class DemoConsoleApi implements ConsoleApi {
     );
   }
 
+  #urlProjectId: string | null = null;
+  /** Listed projects the demo user is not a member of, for access tests. */
+  readonly deniedProjectIds = new Set<string>();
+
+  setProjectId(projectId: string | null): void {
+    this.#urlProjectId = projectId?.toLowerCase() ?? null;
+  }
+
+  async getHomeContext(): Promise<ProjectContext> {
+    return this.#context(null);
+  }
+
   async getContext(): Promise<ProjectContext> {
+    return this.#context(this.#urlProjectId);
+  }
+
+  async #context(projectId: string | null): Promise<ProjectContext> {
+    if (
+      projectId &&
+      (this.deniedProjectIds.has(projectId) ||
+        !this.#projects.some((project) => project.id === projectId))
+    )
+      throw new ConsoleRequestError(
+        403,
+        "The signed-in user is not a member of that project",
+        "forbidden",
+      );
     const current =
-      this.#projects.find((project) => project.current) ?? this.#projects[0];
+      (projectId
+        ? this.#projects.find((project) => project.id === projectId)
+        : undefined) ??
+      this.#projects.find((project) => project.current) ??
+      this.#projects[0];
     return {
       authProvider: "development",
       isIapDefaultProject: false,
@@ -3301,7 +3332,8 @@ export class DemoConsoleApi implements ConsoleApi {
   ) {
     this.#guard();
     const value = this.#sessions.find((session) => session.id === id);
-    if (!value) throw new Error("Session not found");
+    if (!value)
+      throw new ConsoleRequestError(404, "Session not found", "not_found");
     const detail = structuredClone(value);
     if (!options?.include) return detail;
     // Like the API, sections that were not asked for are left out.
@@ -4555,8 +4587,16 @@ export class DemoConsoleApi implements ConsoleApi {
 
   async openProject(id: string): Promise<void> {
     this.#guard();
-    if (!this.#projects.some((entry) => entry.id === id))
-      throw new Error("Project not found");
+    // Like the API, an unknown project reads as one the user cannot open.
+    if (
+      this.deniedProjectIds.has(id) ||
+      !this.#projects.some((entry) => entry.id === id)
+    )
+      throw new ConsoleRequestError(
+        403,
+        "The signed-in user is not a member of that project",
+        "forbidden",
+      );
     this.#projects = this.#projects.map((entry) => ({
       ...entry,
       current: entry.id === id,

@@ -40,6 +40,52 @@ function jsonResponse(body: unknown, status = 200): Response {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("HTTP console adapter", () => {
+  it("reads the URL's project, and names it on requests whose path names none", async () => {
+    const tabProject = "44444444-4444-4444-8444-444444444444";
+    const calls: { url: string; headers: Record<string, string> }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push({
+          url,
+          headers: (init?.headers ?? {}) as Record<string, string>,
+        });
+        return url.endsWith("/projects/55555555-5555-4555-8555-555555555555")
+          ? jsonResponse({ id: "55555555", deleted: true })
+          : jsonResponse({
+              ...CONTEXT,
+              project: url.includes(tabProject)
+                ? { id: tabProject, name: "Tab project" }
+                : CONTEXT.project,
+            });
+      }),
+    );
+    const api = new HttpConsoleApi({ authProvider: "development" });
+    api.setProjectId(tabProject.toUpperCase());
+
+    expect((await api.getContext()).project.id).toBe(tabProject);
+    await api.deleteProject("55555555-5555-4555-8555-555555555555");
+    expect((await api.getHomeContext()).project.id).toBe(PROJECT_ID);
+
+    const signIn = calls.filter((call) => call.url.startsWith("/v1/auth/"));
+    expect(signIn.every((call) => !call.headers["x-oao-project-id"])).toBe(
+      true,
+    );
+    calls.splice(
+      0,
+      calls.length,
+      ...calls.filter((call) => !signIn.includes(call)),
+    );
+    expect(calls.map((call) => call.url)).toEqual([
+      `/v1/projects/${tabProject}/context`,
+      "/v1/projects/55555555-5555-4555-8555-555555555555",
+      "/v1/context",
+    ]);
+    expect(calls[1]?.headers["x-oao-project-id"]).toBe(tabProject);
+    // The home project is the cookie's, whatever this tab shows.
+    expect(calls[2]?.headers["x-oao-project-id"]).toBeUndefined();
+  });
+
   it.each(["owner", "admin", "member", "viewer"])(
     "displays the persisted %s organization role independently of scopes",
     async (role) => {

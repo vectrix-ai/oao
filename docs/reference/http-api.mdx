@@ -74,8 +74,8 @@ from an OAO release that did not record it, and `getSession` returns a
 | `GET`  | `/auth/callback`       | Validate one-time state and set HTTP-only session cookies. |
 | `POST` | `/auth/refresh`        | Refresh a cookie-authenticated browser session.            |
 | `POST` | `/auth/logout`         | Clear OAO cookies and end the provider session.            |
-| `POST` | `/auth/switch-project` | Set the session's active project cookie.                   |
-| `GET`  | `/context`             | Return the active tenant, project, and public principal.   |
+| `POST` | `/auth/switch-project` | Set the session's home project cookie.                     |
+| `GET`  | `/context`             | Return the home tenant, project, and public principal.     |
 
 `GET /context` returns `principal` with `id`, `organizationId`, `projectId`,
 `kind`, internal `subject`, `scopes`, and optional `displayName`, plus the
@@ -95,8 +95,12 @@ is ended as well. Cookie-authenticated writes require an allowed `Origin` and an
 
 Organization and project reads expose the PostgreSQL-authoritative tenant.
 `GET /projects` lists every project of the authenticated organization,
-projects can be created and deleted through the API, and a signed-in session
-switches its active project with `POST /auth/switch-project`.
+projects can be created and deleted through the API. A signed-in person acts
+in the project that a `/projects/{projectId}/…` path names when they are a
+member of it, and gets `403` when they are not. For a path without a project,
+the `x-oao-project-id` header names the project to act from, with the same
+membership check; without it, the home project set by
+`POST /auth/switch-project` applies. API keys ignore the header.
 
 | Method   | Path                                                            | Purpose                                                                      |
 | -------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------- |
@@ -109,6 +113,7 @@ switches its active project with `POST /auth/switch-project`.
 | `POST`   | `/projects`                                                     | Create a project in the organization.                                        |
 | `DELETE` | `/projects/{projectId}`                                         | Hard-delete a project and all of its data.                                   |
 | `GET`    | `/projects/{projectId}`                                         | Read the active project and organization metadata.                           |
+| `GET`    | `/projects/{projectId}/context`                                 | Return the same context as `/context`, for that project.                     |
 | `GET`    | `/projects/{projectId}/members`                                 | List project principals, roles, and scopes.                                  |
 | `POST`   | `/projects/{projectId}/members`                                 | Create or update a project principal and membership.                         |
 | `PATCH`  | `/projects/{projectId}/members/{memberId}`                      | Change a project member's role.                                              |

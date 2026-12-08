@@ -90,3 +90,42 @@ export function EmptyState({
     </div>
   );
 }
+
+/**
+ * A project the signed-in user may not open. It names the project and what to
+ * ask for, because a silent fallback to another project reads as "missing".
+ */
+export function ProjectAccessState({
+  title,
+  message,
+  detail,
+  retry,
+  action,
+}: {
+  readonly title: string;
+  readonly message: string;
+  readonly detail?: string;
+  readonly retry: () => void;
+  /** A way out, such as opening a project the user is a member of. */
+  readonly action?: ReactNode;
+}) {
+  return (
+    <div
+      className="state-panel state-panel--error state-panel--wide"
+      role="alert"
+    >
+      <div className="state-icon" aria-hidden="true">
+        ✕
+      </div>
+      <h2>{title}</h2>
+      <p>{message}</p>
+      {detail ? <p>{detail}</p> : null}
+      <div className="btn-group">
+        <Button size="sm" onClick={retry}>
+          Try again
+        </Button>
+        {action}
+      </div>
+    </div>
+  );
+}

@@ -44,8 +44,10 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router";
+import { useParams, useSearchParams } from "react-router";
+import { Link, useNavigate } from "../components/project-link";
 import { useApi } from "../api/context";
+import { requestStatus } from "../api/errors";
 import { listAllPages } from "../api/paginate";
 import type {
   RunFileUpload,
@@ -704,6 +706,10 @@ export function SessionDetailPage() {
   const api = useApi();
   const queryClient = useQueryClient();
   const notify = useToast();
+  const context = useQuery({
+    queryKey: ["context"],
+    queryFn: () => api.getContext(),
+  });
   const query = useQuery({
     queryKey: ["session", sessionId],
     queryFn: () => api.getSession(sessionId),
@@ -745,7 +751,22 @@ export function SessionDetailPage() {
   if (query.isError)
     return (
       <Page wide>
-        <ErrorState error={query.error} retry={() => void query.refetch()} />
+        {requestStatus(query.error) === 404 ? (
+          <EmptyState
+            icon="?"
+            title="Session not found"
+            description={`No session with ID ${sessionId} exists in the project “${
+              context.data?.project.name ?? "this project"
+            }”. A session belongs to one project: if it was started in another one, open it from that project.`}
+            action={
+              <Link className="btn btn--sm" to="/sessions">
+                Back to sessions
+              </Link>
+            }
+          />
+        ) : (
+          <ErrorState error={query.error} retry={() => void query.refetch()} />
+        )}
       </Page>
     );
   return (

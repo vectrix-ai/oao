@@ -62,6 +62,7 @@ import type {
   McpCredentialPolicyList,
   McpToolsetList,
 } from "./types";
+import { ConsoleRequestError } from "./errors";
 import { parseProductEvent, parseSseFrames } from "./sse";
 
 interface CursorPage<T> {
@@ -97,17 +98,6 @@ interface ContextResponse {
   readonly isIapDefaultProject?: boolean;
 }
 
-class HttpConsoleError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-    readonly code?: string,
-  ) {
-    super(message);
-    this.name = "HttpConsoleError";
-  }
-}
-
 class AuthenticationRedirectError extends Error {
   constructor(cause: unknown) {
     super("Redirecting to WorkOS sign in.", { cause });
@@ -115,7 +105,7 @@ class AuthenticationRedirectError extends Error {
   }
 }
 
-function hasMismatchedWorkOsOrigin(error: HttpConsoleError): boolean {
+function hasMismatchedWorkOsOrigin(error: ConsoleRequestError): boolean {
   return (
     error.status === 403 &&
     error.code === "forbidden" &&
@@ -1569,6 +1559,7 @@ export class HttpConsoleApi implements ConsoleApi {
   readonly #getAccessToken: () => Promise<string | null>;
   readonly #navigateTo: (url: string) => void;
   #authProvider: "development" | "iap" | "workos" | undefined;
+  #projectId: string | null = null;
   #contextPromise: Promise<ProjectContext> | undefined;
   #authenticationRedirectPromise: Promise<never> | undefined;
   #refreshPromise: Promise<boolean> | undefined;
@@ -1592,8 +1583,14 @@ export class HttpConsoleApi implements ConsoleApi {
     path: string,
     init: RequestInit = {},
     allowRefresh = true,
+    inTabProject = true,
   ): Promise<T> {
-    const response = await this.#response(path, init, allowRefresh);
+    const response = await this.#response(
+      path,
+      init,
+      allowRefresh,
+      inTabProject,
+    );
     if (response.status === 204) return undefined as T;
     return (await response.json()) as T;
   }
@@ -1602,6 +1599,7 @@ export class HttpConsoleApi implements ConsoleApi {
     path: string,
     init: RequestInit = {},
     allowRefresh = true,
+    inTabProject = true,
   ): Promise<Response> {
     const token = await this.#getAccessToken();
     const method = (init.method ?? "GET").toUpperCase();
@@ -1616,6 +1614,12 @@ export class HttpConsoleApi implements ConsoleApi {
           ? { "idempotency-key": idempotencyKey() }
           : {}),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
+        // Requests whose path names no project (deleting a project,
+        // organization pages) act in this tab's project, not in the home
+        // project another tab may have changed. Sign-in calls stay neutral.
+        ...(this.#projectId && inTabProject && !path.startsWith("/auth/")
+          ? { "x-oao-project-id": this.#projectId }
+          : {}),
         ...init.headers,
       },
     });
@@ -1635,11 +1639,11 @@ export class HttpConsoleApi implements ConsoleApi {
       } catch {
         // The status remains actionable when a proxy returns a non-JSON body.
       }
-      const error = new HttpConsoleError(response.status, message, code);
+      const error = new ConsoleRequestError(response.status, message, code);
       if (this.#authProvider === "workos" && path !== "/auth/login") {
         if (error.status === 401 && allowRefresh && path !== "/auth/refresh") {
           if (await this.#refreshSession())
-            return this.#response(path, init, false);
+            return this.#response(path, init, false, inTabProject);
           return this.#startWorkOsLogin(error);
         }
         if (hasMismatchedWorkOsOrigin(error))
@@ -1658,7 +1662,7 @@ export class HttpConsoleApi implements ConsoleApi {
     )
       .then(() => true)
       .catch((error: unknown) => {
-        if (error instanceof HttpConsoleError && error.status === 401)
+        if (error instanceof ConsoleRequestError && error.status === 401)
           return false;
         throw error;
       })
@@ -1706,8 +1710,18 @@ export class HttpConsoleApi implements ConsoleApi {
     return provider;
   }
 
-  async #requestContext(): Promise<ProjectContext> {
-    const response = await this.#request<ContextResponse>("/context");
+  async #requestContext(
+    projectId: string | null = this.#projectId,
+  ): Promise<ProjectContext> {
+    const response = await this.#request<ContextResponse>(
+      projectId
+        ? `/projects/${encodeURIComponent(projectId)}/context`
+        : "/context",
+      {},
+      true,
+      // The home context is the cookie's project, whatever this tab shows.
+      false,
+    );
     if (
       response.authProvider === "development" ||
       response.authProvider === "iap" ||
@@ -1729,7 +1743,7 @@ export class HttpConsoleApi implements ConsoleApi {
     try {
       return await this.#requestContext();
     } catch (error) {
-      if (!(error instanceof HttpConsoleError) || error.status !== 401)
+      if (!(error instanceof ConsoleRequestError) || error.status !== 401)
         throw error;
       if (this.#authProvider === "workos") return this.#startWorkOsLogin(error);
       const provider = await this.#discoverAuthProvider();
@@ -1745,6 +1759,24 @@ export class HttpConsoleApi implements ConsoleApi {
       return this.#requestContext();
     }
   }
+
+  setProjectId = (projectId: string | null): void => {
+    const next = projectId?.toLowerCase() ?? null;
+    if (next === this.#projectId) return;
+    this.#projectId = next;
+    this.#contextPromise = undefined;
+  };
+
+  getHomeContext = async (): Promise<ProjectContext> => {
+    if (!this.#projectId) return this.getContext();
+    // Signs in through the project context first when that is needed; a
+    // project the user may not open still leaves them signed in.
+    await this.getContext().catch((error: unknown) => {
+      if (!(error instanceof ConsoleRequestError) || error.status !== 403)
+        throw error;
+    });
+    return this.#requestContext(null);
+  };
 
   getContext = (): Promise<ProjectContext> => {
     if (!this.#contextPromise) {
@@ -1780,7 +1812,8 @@ export class HttpConsoleApi implements ConsoleApi {
   }
 
   async #projectPath(path: string, projectId?: string): Promise<string> {
-    if (projectId) return `/projects/${encodeURIComponent(projectId)}${path}`;
+    const scoped = projectId ?? this.#projectId;
+    if (scoped) return `/projects/${encodeURIComponent(scoped)}${path}`;
     const context = await this.getContext();
     return `/projects/${encodeURIComponent(context.project.id)}${path}`;
   }
@@ -2814,7 +2847,9 @@ export class HttpConsoleApi implements ConsoleApi {
       method: "POST",
       body: JSON.stringify({ projectId: id }),
     });
-    this.#contextPromise = undefined;
+    // A console bound to a URL project keeps its context; only the home
+    // project changed.
+    if (!this.#projectId) this.#contextPromise = undefined;
   };
 
   downloadConfigurationBackup = async (): Promise<ConfigurationBackup> =>
