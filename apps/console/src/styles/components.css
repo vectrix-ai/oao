@@ -211,7 +211,7 @@
   background: var(--surface);
   color: var(--text);
   font-size: 13px;
-  transition: background var(--dur-1) var(--ease);
+  transition: background-color var(--dur-1) var(--ease);
 }
 .textarea {
   height: auto;
@@ -227,7 +227,7 @@
 .input:hover,
 .select:hover,
 .textarea:hover {
-  background: var(--surface-2);
+  background-color: var(--surface-2);
 }
 .input:focus-visible,
 .select:focus-visible,
@@ -239,7 +239,7 @@
 .input[disabled],
 .select[disabled],
 .textarea[disabled] {
-  background: var(--surface-2);
+  background-color: var(--surface-2);
   color: var(--text-3);
   cursor: not-allowed;
 }

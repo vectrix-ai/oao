@@ -488,6 +488,311 @@ test("a Responses reply with reasoning and a tool call is replayed on the next c
   });
 });
 
+test("an OpenRouter Anthropic Messages reply with thinking, a tool call, cache usage, and provider cost is replayed on the next call", async () => {
+  const { providers, registry } = projectRegistry();
+  registry.activate({
+    ...tenantA,
+    key: "claude-replay",
+    model: "openrouter/anthropic/claude-sonnet-4.6",
+    routing: { zeroDataRetention: true },
+    limits: {
+      id: "limits-claude-replay",
+      contextWindow: null,
+      maxOutputTokens: null,
+      promptCacheTtl: "1h",
+    },
+  });
+  const provider = providers[0]!;
+  const model = provider.getModels()[0]!;
+  const sent: Record<string, unknown>[] = [];
+  const requests: Request[] = [];
+  const fetch = async (input: string | URL | Request, init?: RequestInit) => {
+    const request = new Request(input, init);
+    requests.push(request);
+    sent.push(
+      JSON.parse(await request.clone().text()) as Record<string, unknown>,
+    );
+    const first = sent.length === 1;
+    if (first) {
+      return responsesStream([
+        {
+          type: "message_start",
+          message: {
+            id: "msg_or_1",
+            type: "message",
+            role: "assistant",
+            model: "anthropic/claude-sonnet-4.6",
+            content: [],
+            stop_reason: null,
+            stop_sequence: null,
+            usage: {
+              input_tokens: 1_000,
+              output_tokens: 0,
+              cache_creation_input_tokens: 5_000,
+              cache_read_input_tokens: 2_000,
+              cache_creation: { ephemeral_1h_input_tokens: 5_000 },
+            },
+          },
+        },
+        {
+          type: "content_block_start",
+          index: 0,
+          content_block: { type: "thinking", thinking: "", signature: "" },
+        },
+        {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "thinking_delta", thinking: "Look up the address." },
+        },
+        {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "signature_delta", signature: "sig-claude-1" },
+        },
+        { type: "content_block_stop", index: 0 },
+        {
+          type: "content_block_start",
+          index: 1,
+          content_block: { type: "text", text: "" },
+        },
+        {
+          type: "content_block_delta",
+          index: 1,
+          delta: { type: "text_delta", text: "Checking location." },
+        },
+        { type: "content_block_stop", index: 1 },
+        {
+          type: "content_block_start",
+          index: 2,
+          content_block: {
+            type: "tool_use",
+            id: "toolu_1",
+            name: "match_location",
+            input: {},
+          },
+        },
+        {
+          type: "content_block_delta",
+          index: 2,
+          delta: {
+            type: "input_json_delta",
+            partial_json: '{"address":"Keizerslaan 12"}',
+          },
+        },
+        { type: "content_block_stop", index: 2 },
+        {
+          type: "message_delta",
+          delta: { stop_reason: "tool_use", stop_sequence: null },
+          usage: {
+            output_tokens: 120,
+            cache_creation_input_tokens: 5_000,
+            cache_read_input_tokens: 2_000,
+            cache_creation: { ephemeral_1h_input_tokens: 5_000 },
+            cost: 0.0354,
+            is_byok: false,
+          },
+        },
+        { type: "message_stop" },
+      ]);
+    }
+    return responsesStream([
+      {
+        type: "message_start",
+        message: {
+          id: "msg_or_2",
+          type: "message",
+          role: "assistant",
+          model: "anthropic/claude-sonnet-4.6",
+          content: [],
+          stop_reason: null,
+          stop_sequence: null,
+          usage: {
+            input_tokens: 200,
+            output_tokens: 0,
+            cache_creation_input_tokens: 400,
+            cache_read_input_tokens: 7_000,
+            cache_creation: { ephemeral_1h_input_tokens: 400 },
+          },
+        },
+      },
+      {
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "text", text: "" },
+      },
+      {
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "text_delta", text: "LOC-1" },
+      },
+      { type: "content_block_stop", index: 0 },
+      {
+        type: "message_delta",
+        delta: { stop_reason: "end_turn", stop_sequence: null },
+        usage: {
+          output_tokens: 30,
+          cache_creation_input_tokens: 400,
+          cache_read_input_tokens: 7_000,
+          cache_creation: { ephemeral_1h_input_tokens: 400 },
+          cost: 0.001,
+          is_byok: true,
+          cost_details: {
+            upstream_inference_cost: 0.0055,
+            upstream_inference_prompt_cost: 0.005,
+            upstream_inference_completions_cost: 0.0005,
+          },
+        },
+      },
+      { type: "message_stop" },
+    ]);
+  };
+  const tools = [
+    {
+      name: "match_location",
+      description: "Find a location.",
+      parameters: {
+        type: "object",
+        properties: { address: { type: "string" } },
+        required: ["address"],
+      },
+    },
+  ];
+  const user = { role: "user" as const, content: "Order.", timestamp: 1 };
+  const options = {
+    apiKey: "sk-openrouter-test",
+    sessionId: "session-claude-1",
+    maxRetries: 0,
+    fetch,
+  };
+
+  const first = await provider
+    .stream(
+      model,
+      normalizeContext({
+        systemPrompt: "Instructions.",
+        messages: [user],
+        tools,
+      }),
+      options as never,
+    )
+    .result();
+  assert.equal(first.stopReason, "toolUse");
+  assert.deepEqual(
+    {
+      input: first.usage.input,
+      output: first.usage.output,
+      cacheRead: first.usage.cacheRead,
+      cacheWrite: first.usage.cacheWrite,
+      cacheWrite1h: first.usage.cacheWrite1h,
+      costTotal: first.usage.cost.total,
+      totalFromProvider: first.usage.cost.totalFromProvider,
+    },
+    {
+      input: 1_000,
+      output: 120,
+      cacheRead: 2_000,
+      cacheWrite: 5_000,
+      cacheWrite1h: 5_000,
+      costTotal: 0.0354,
+      totalFromProvider: true,
+    },
+  );
+  const thinking = first.content.find((block) => block.type === "thinking");
+  assert.ok(thinking?.type === "thinking");
+  assert.equal(thinking.thinking, "Look up the address.");
+  assert.equal(thinking.thinkingSignature, "sig-claude-1");
+  const toolCall = first.content.find((block) => block.type === "toolCall");
+  assert.ok(toolCall?.type === "toolCall");
+  assert.equal(toolCall.id, "toolu_1");
+  assert.deepEqual(toolCall.arguments, { address: "Keizerslaan 12" });
+
+  const second = await provider
+    .stream(
+      model,
+      normalizeContext({
+        systemPrompt: "Instructions.",
+        messages: [
+          user,
+          first,
+          {
+            role: "toolResult",
+            toolCallId: toolCall.id,
+            toolName: "match_location",
+            content: [{ type: "text", text: '{"locationId":"LOC-1"}' }],
+            isError: false,
+            timestamp: 2,
+          },
+        ],
+        tools,
+      }),
+      options as never,
+    )
+    .result();
+  assert.equal(second.stopReason, "stop");
+  assert.deepEqual(
+    second.content
+      .filter((block) => block.type === "text")
+      .map((block) => block.text),
+    ["LOC-1"],
+  );
+  assert.equal(second.usage.cacheRead, 7_000);
+  assert.equal(second.usage.cacheWrite, 400);
+  assert.equal(second.usage.cacheWrite1h, 400);
+  assert.equal(second.usage.cost.total, 0.0065);
+  assert.equal(second.usage.cost.totalFromProvider, true);
+
+  // The second request hits OpenRouter's Anthropic Messages endpoint, keeps
+  // routing and session affinity, replays thinking+signature and tool_use, and
+  // marks the tool_result with the 1-hour cache breakpoint.
+  assert.equal(requests.length, 2);
+  const secondUrl = new URL(requests[1]!.url);
+  assert.equal(
+    `${secondUrl.origin}${secondUrl.pathname}`,
+    "https://openrouter.ai/api/v1/messages",
+  );
+  assert.equal(requests[1]!.headers.get("x-session-id"), "session-claude-1");
+  const replay = sent[1]!;
+  assert.deepEqual(replay.provider, { zdr: true });
+  assert.deepEqual(replay.system, [
+    {
+      type: "text",
+      text: "Instructions.",
+      cache_control: { type: "ephemeral", ttl: "1h" },
+    },
+  ]);
+  const messages = replay.messages as {
+    role: string;
+    content: Record<string, unknown>[];
+  }[];
+  assert.deepEqual(
+    messages.map((message) => message.role),
+    ["user", "assistant", "user"],
+  );
+  assert.deepEqual(messages[1]?.content, [
+    {
+      type: "thinking",
+      thinking: "Look up the address.",
+      signature: "sig-claude-1",
+    },
+    { type: "text", text: "Checking location." },
+    {
+      type: "tool_use",
+      id: "toolu_1",
+      name: "match_location",
+      input: { address: "Keizerslaan 12" },
+    },
+  ]);
+  assert.deepEqual(messages[2]?.content, [
+    {
+      type: "tool_result",
+      tool_use_id: "toolu_1",
+      content: '{"locationId":"LOC-1"}',
+      is_error: false,
+      cache_control: { type: "ephemeral", ttl: "1h" },
+    },
+  ]);
+});
+
 test("pinned OpenRouter Claude models use Anthropic Messages and others use Responses", () => {
   const models = createOpenRouterProvider().getModels();
   assert.ok(models.some((model) => model.id.startsWith("anthropic/claude-")));
