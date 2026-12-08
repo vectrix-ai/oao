@@ -1260,7 +1260,9 @@ describe("HTTP console adapter", () => {
       page: 1,
     });
     expect(singlePage.data).toHaveLength(10);
-    expect(singlePage.total).toBe(101);
+    // Only the first cursor page is loaded, so the total is a lower bound.
+    expect(singlePage.total).toBe(100);
+    expect(singlePage.hasMore).toBe(true);
     expect(fetchMock.mock.calls.at(-1)?.[0]).toBe(
       `/v1/projects/${otherProjectId}/agents?limit=100`,
     );

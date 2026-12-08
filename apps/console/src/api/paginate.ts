@@ -16,8 +16,8 @@ export async function listAllPages<T>(
     items.push(...result.data);
     const done =
       result.data.length === 0 ||
-      items.length >= result.total ||
-      result.data.length < result.pageSize;
+      (!result.hasMore &&
+        (items.length >= result.total || result.data.length < result.pageSize));
     if (done) return items;
     page += 1;
   }

@@ -15,22 +15,22 @@ invocation and session.
 `client.getSessionUsage(projectId, sessionId)`) returns usage, cost, and timing
 across the session and any delegated child sessions it started:
 
-| Field              | Meaning                                                                                                                                        |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sessionId`        | Root session ID being inspected.                                                                                                               |
-| `sessionCount`     | Number of sessions included (the root session plus delegated child sessions).                                                                  |
-| `modelCalls`       | Total recorded model invocation attempts.                                                                                                      |
-| `inputTokens`      | Uncached input tokens.                                                                                                                         |
-| `cacheReadTokens`  | Prompt tokens served from the provider's cache.                                                                                                |
-| `cacheWriteTokens` | Prompt tokens written to the provider's cache.                                                                                                 |
-| `outputTokens`     | Output tokens, including model reasoning tokens.                                                                                               |
-| `costMicrounits`   | Total billed or estimated cost in microunits (`1,000,000` microunits = `$1.00 USD`).                                                           |
-| `costByKind`       | Itemized `{ inputMicrounits, cacheReadMicrounits, cacheWriteMicrounits, outputMicrounits }`, or `null` if any priced call lacked a split.      |
-| `unpricedCalls`    | Number of calls with token usage that had no active preset or catalog price.                                                                   |
-| `costProvenance`   | `"provider_observed"`, `"estimated"`, `"unpriced"`, or `"unavailable"` (for example, when calls ended before provider usage arrived).          |
-| `time`             | Timing breakdown: `startedAt`, `completedAt`, `wallMs`, `activeMs`, `modelMs`, and `toolMs` (excluding approval waits and delegate wait time). |
-| `byAgent`          | Per-agent breakdown of calls, tokens, cost, and sessions across the coordinator and its delegates.                                             |
-| `byModel`          | Per-model breakdown of calls, tokens, and cost across the session tree.                                                                        |
+| Field              | Meaning                                                                                                                                                                                                  |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sessionId`        | Root session ID being inspected.                                                                                                                                                                         |
+| `sessionCount`     | Number of sessions included (the root session plus delegated child sessions).                                                                                                                            |
+| `modelCalls`       | Total recorded model invocation attempts.                                                                                                                                                                |
+| `inputTokens`      | Uncached input tokens.                                                                                                                                                                                   |
+| `cacheReadTokens`  | Prompt tokens served from the provider's cache.                                                                                                                                                          |
+| `cacheWriteTokens` | Prompt tokens written to the provider's cache.                                                                                                                                                           |
+| `outputTokens`     | Output tokens, including model reasoning tokens.                                                                                                                                                         |
+| `costMicrounits`   | Total billed or estimated cost in microunits (`1,000,000` microunits = `$1.00 USD`).                                                                                                                     |
+| `costByKind`       | Itemized `{ inputMicrounits, cacheReadMicrounits, cacheWriteMicrounits, outputMicrounits }`, or `null` if any priced call lacked a split.                                                                |
+| `unpricedCalls`    | Number of calls with token usage that had no active preset or catalog price.                                                                                                                             |
+| `costProvenance`   | `"provider_observed"` (only when every call recorded `usageSource: "provider_reported"`), `"estimated"`, `"unpriced"`, or `"unavailable"` (for example, when calls ended before provider usage arrived). |
+| `time`             | Timing breakdown: `startedAt`, `completedAt`, `wallMs`, `activeMs`, `modelMs`, and `toolMs` (excluding approval waits and delegate wait time).                                                           |
+| `byAgent`          | Per-agent breakdown of calls, tokens, cost, and sessions across the coordinator and its delegates.                                                                                                       |
+| `byModel`          | Per-model breakdown of calls, tokens, and cost across the session tree.                                                                                                                                  |
 
 ## Per-invocation audit snapshots (`debug.modelInvocations`)
 
@@ -40,8 +40,8 @@ individual model invocation with safe diagnostic metadata:
 
 - **`usageSource`:** Per-invocation usage source (`"provider_reported"`,
   `"estimated"`, or `"unavailable"`).
-- **`pricingSnapshot`:** Exact pricing source (`preset_price`, `catalog`,
-  `provider_reported`, or `none`), itemized `costByKind` (when available),
+- **`pricingSnapshot`:** Exact pricing source (`preset_price`, `catalog`, or
+  `none`), itemized `costByKind` (when available),
   unrounded `inputUsdPerMillion` (when available), `longContext` flag, and
   effective `cacheWriteTtl` (`"1h"`, `"12h"`, `"24h"`, or omitted for provider
   default).

@@ -1765,9 +1765,7 @@ export class HttpConsoleApi implements ConsoleApi {
       (agent) =>
         `${agent.name} ${agent.key} ${agent.description} ${agent.model}`,
     );
-    return cursor
-      ? { ...paged, total: Math.max(paged.total, items.length + 1) }
-      : paged;
+    return cursor ? { ...paged, hasMore: true } : paged;
   };
 
   getAgent = async (id: string): Promise<AgentDetail> => {

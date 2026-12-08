@@ -679,6 +679,8 @@ export interface PageResult<T> {
   readonly page: number;
   readonly pageSize: number;
   readonly total: number;
+  /** True when more items exist past `total`, which is then a lower bound. */
+  readonly hasMore?: boolean;
 }
 
 export interface ListFilters {

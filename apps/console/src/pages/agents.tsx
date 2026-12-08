@@ -623,6 +623,7 @@ export function AgentsPage() {
               page={query.data.page}
               pageSize={query.data.pageSize}
               total={query.data.total}
+              hasMore={query.data.hasMore === true}
               onChange={setPage}
             />
           }

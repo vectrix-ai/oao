@@ -50,13 +50,19 @@ automatically applies the extended write multiplier at pricing time:
 If the provider reports a split between default and 1-hour write tokens
 (`cacheWrite1h`), OAO prices only the 1-hour tokens at 2× and the remaining
 write tokens at the default write rate. Each model call records the effective
-`cacheWriteTtl` in `debug.modelInvocations[].pricingSnapshot`, and when priced
-from a preset price or catalog breakdown also records `costByKind` and the
-unrounded `inputUsdPerMillion` so the [Usage
-dashboard](/observability/usage-dashboard) can compute exact net cache savings.
-Provider-reported totals without itemized rates may omit `costByKind` and
-`inputUsdPerMillion`; those calls stay counted in `cachedCalls` and are
-excluded from `cacheSavingsCalls`.
+`cacheWriteTtl` in `debug.modelInvocations[].pricingSnapshot`. Two more
+snapshot fields are recorded independently, only when the data exists:
+
+- `costByKind`: the per-kind cost split. Recorded for preset prices and
+  itemized catalog prices; a provider-reported billing total (OpenRouter)
+  carries only the total.
+- `inputUsdPerMillion`: the unrounded uncached input rate. Recorded for preset
+  prices, and for catalog prices when the call had priced uncached input
+  tokens or OAO has built-in catalog rates for the model.
+
+The [Usage dashboard](/observability/usage-dashboard) estimates net cache
+savings only for cached calls that recorded both fields. Other cached calls
+still count in `cachedCalls` but not in `cacheSavingsCalls`.
 
 If you use a regional data-residency endpoint or Fast mode with different base
 rates, enter those rates directly on the preset.
@@ -76,11 +82,17 @@ OAO prices every completed model call using the first source that applies:
    the console displays **no price** rather than `$0`. Calls made before a
    preset had a price stay unpriced.
 
-For OpenRouter calls without a preset price, billed totals use
-provider-reported billing when available (producing `costProvenance:
-"provider_observed"` when observed, or `"estimated"` from catalog rates).
-Provider-reported totals may omit itemized `costByKind` and
-`inputUsdPerMillion`.
+For OpenRouter calls without a preset price, the recorded cost is OpenRouter's
+billed total when the response reports one, and otherwise OAO's catalog
+estimate. Both are recorded with pricing source `catalog`; a billed total has
+no itemized `costByKind` or `inputUsdPerMillion`.
+
+Cost provenance is separate from the pricing source. A session's
+`costProvenance` is derived from each call's recorded `usageSource`: it is
+`provider_observed` only when every call recorded `provider_reported` usage.
+The Flue runtime records `usageSource: "estimated"` for every call with usage,
+including calls whose cost is an OpenRouter billed total, so those sessions
+report `estimated`.
 
 ## Console prefill and price history
 
