@@ -1194,9 +1194,23 @@ function CostChart({
   const [hover, setHover] = useState<number | null>(null);
   const W = 320;
   const H = 132;
-  const PAD = { top: 10, right: 10, bottom: 18, left: 40 };
   const span = Math.max(end - start, 1);
   const maxCost = niceCeiling(points.at(-1)?.total ?? 1);
+  const ticks = [0, maxCost / 2, maxCost];
+  // Enough decimals that half-scale ticks stay distinct at micro-cost scales.
+  const tickDecimals = Math.max(2, 1 - Math.floor(Math.log10(maxCost)));
+  const tickLabels = ticks.map((tick) => `$${tick.toFixed(tickDecimals)}`);
+  // The gutter follows the longest tick (9px mono advances 5.4px a glyph), so
+  // a micro-cost label such as `$0.0005` is never cut off at the left edge.
+  const PAD = {
+    top: 10,
+    right: 10,
+    bottom: 18,
+    left: Math.max(
+      40,
+      Math.ceil(Math.max(...tickLabels.map((label) => label.length)) * 5.4) + 9,
+    ),
+  };
   const x = (at: number) =>
     PAD.left + ((at - start) / span) * (W - PAD.left - PAD.right);
   const y = (cost: number) =>
@@ -1212,11 +1226,11 @@ function CostChart({
   const area = `${path} V ${y(0)} Z`;
   const last = points.at(-1);
   const hovered = hover === null ? null : points[hover];
-  const ticks = [0, maxCost / 2, maxCost];
-  // Enough decimals that half-scale ticks stay distinct at micro-cost scales.
-  const tickDecimals = Math.max(2, 1 - Math.floor(Math.log10(maxCost)));
   const pick = (clientX: number, rect: DOMRect) => {
-    const at = start + ((clientX - rect.left) / rect.width) * span;
+    const svgX = ((clientX - rect.left) / rect.width) * W;
+    const plotWidth = Math.max(W - PAD.left - PAD.right, 1);
+    const ratio = Math.max(0, Math.min(1, (svgX - PAD.left) / plotWidth));
+    const at = start + ratio * span;
     let best = 0;
     points.forEach((point, index) => {
       if (Math.abs(point.at - at) < Math.abs(points[best]!.at - at))
@@ -1239,7 +1253,7 @@ function CostChart({
       }
       onMouseLeave={() => setHover(null)}
     >
-      {ticks.map((tick) => (
+      {ticks.map((tick, tickIndex) => (
         <g key={tick}>
           <line
             x1={PAD.left}
@@ -1253,7 +1267,7 @@ function CostChart({
             y={y(tick) + 3}
             className="chart-tick chart-tick--y"
           >
-            ${tick.toFixed(tickDecimals)}
+            {tickLabels[tickIndex]}
           </text>
         </g>
       ))}
@@ -1377,11 +1391,31 @@ function callCount(count: number, noun = "call"): string {
 
 /** Tokens, cost, and time of the whole run, with the delegates it started. */
 function RunUsageSection({ usage }: { readonly usage: SessionUsage }) {
+  const longCacheReadTokens =
+    usage.cacheRead1hTokens + usage.cacheReadOver1hTokens;
+  const hasConfirmedWrites =
+    usage.cacheWrite5mTokens + usage.cacheWrite1hTokens > 0;
   const rows: readonly (readonly [string, string])[] = [
     ["Model calls", formatNumber(usage.modelCalls)],
     ["Not cached", formatNumber(usage.inputTokens)],
     ["Read from cache", formatNumber(usage.cacheReadTokens)],
+    ...(usage.longCacheHitCalls > 0 || longCacheReadTokens > 0
+      ? ([
+          [
+            "Long cache hits (>5m)",
+            `${formatNumber(longCacheReadTokens)} (${callCount(usage.longCacheHitCalls)})`,
+          ],
+        ] as const)
+      : []),
     ["Written to cache", formatNumber(usage.cacheWriteTokens)],
+    ...(hasConfirmedWrites
+      ? ([
+          [
+            "Confirmed writes (5m / 1h)",
+            `${formatNumber(usage.cacheWrite5mTokens)} / ${formatNumber(usage.cacheWrite1hTokens)}`,
+          ],
+        ] as const)
+      : []),
     ["Output", formatNumber(usage.outputTokens)],
     ["Start to finish", formatElapsed(usage.time.wallMs)],
     ["Active", formatElapsed(usage.time.activeMs)],

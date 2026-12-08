@@ -14,6 +14,7 @@ import {
   fauxToolCall,
   MODEL_CALL_TIMEOUT_MS,
   withModelCallTimeout,
+  withModelPromptCacheScope,
 } from "../src/index.js";
 
 const context = normalizeContext({ messages: [] });
@@ -179,4 +180,27 @@ test("model calls send no provider attribution headers", async () => {
   assert.equal(headers.get("x-openrouter-title"), null);
   assert.equal(headers.get("x-openrouter-categories"), null);
   assert.equal(headers.get("user-agent"), "pi");
+});
+
+test("model calls report provider cacheWrite1h usage to the active prompt cache scope", async () => {
+  const { provider, model } = fixture(() => {
+    const stream = createAssistantMessageEventStream();
+    queueMicrotask(() => {
+      const msg = fauxAssistantMessage("done");
+      msg.usage.cacheWrite = 6_000;
+      msg.usage.cacheWrite1h = 5_000;
+      stream.push({ type: "done", reason: "stop", message: msg });
+      stream.end();
+    });
+    return stream;
+  });
+  const observed: { cacheWrite: number; cacheWrite1h?: number }[] = [];
+  await withModelPromptCacheScope(
+    { onCacheWriteUsage: (u) => observed.push(u) },
+    () =>
+      withModelCallTimeout(provider, 1_000)
+        .streamSimple(model, context)
+        .result(),
+  );
+  assert.deepEqual(observed, [{ cacheWrite: 6_000, cacheWrite1h: 5_000 }]);
 });

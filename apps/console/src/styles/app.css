@@ -2258,11 +2258,19 @@ code.mcp-connection-card-subtitle {
   padding: 6px 0;
   border-bottom: var(--bw) solid var(--border-soft);
 }
+/* A long agent or model name wraps inside its own column, so it never runs
+   into the figure beside it. */
 .usage-rows dt {
+  min-width: 0;
   color: var(--text-3);
+  overflow-wrap: anywhere;
 }
 .usage-rows dd {
+  flex: none;
+  max-width: 65%;
   margin: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
 }
 .workspace-file-list {
   display: grid;
@@ -3107,50 +3115,71 @@ code.mcp-connection-card-subtitle {
 .usage-dashboard-stack {
   display: grid;
   gap: var(--sp-5);
+  /* A grid item defaults to min-width: auto; without this a wide table
+     would push the page sideways instead of scrolling inside its panel. */
+  grid-template-columns: minmax(0, 1fr);
+}
+/* Controls of one height on one centre line, selects pushed to the right. */
+.filter-bar:has(.usage-filter-selects) {
+  align-items: center;
 }
 .usage-filter-selects {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-2);
+  min-width: 0;
   margin-left: auto;
 }
 .usage-filter-selects .select {
-  width: auto;
-  min-width: 170px;
+  flex: 0 1 220px;
+  width: 220px;
+  min-width: 150px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
+
 .usage-kpis {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--sp-4);
 }
 .usage-kpi-card {
-  display: grid;
-  gap: var(--sp-2);
-  align-content: start;
-  padding: var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  min-width: 0;
+  padding: var(--sp-4) var(--sp-5) var(--sp-5);
   border: var(--bw-control) solid var(--line);
   background: var(--surface);
   box-shadow: var(--shadow-2);
 }
 .usage-kpi-label {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--text-3);
 }
 .usage-kpi-value-row {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
   flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-3);
+}
+.usage-kpi-value-row .chip {
+  flex: none;
 }
 .usage-kpi-value {
-  font-size: 24px;
+  font-size: 28px;
   font-weight: 700;
   line-height: 1.1;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   color: var(--text);
 }
 .usage-kpi-meter {
@@ -3161,37 +3190,131 @@ code.mcp-connection-card-subtitle {
 .usage-kpi-meter-fill {
   height: 100%;
   background: var(--highlight);
-  border-right: var(--bw) solid var(--line);
+  box-shadow: 1px 0 0 var(--line);
+}
+/* Label left, figure right, one fact per line. */
+.usage-kpi-rows {
+  display: grid;
+  margin: 0;
+  border-top: var(--bw) solid var(--border-soft);
+  font-size: 12px;
+}
+.usage-kpi-rows > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: 6px 0;
+  border-bottom: var(--bw) solid var(--border-soft);
+}
+.usage-kpi-rows > div:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.usage-kpi-rows dt {
+  min-width: 0;
+  color: var(--text-3);
+}
+.usage-kpi-rows dd {
+  flex: none;
+  margin: 0;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--text);
 }
 .usage-kpi-sub {
   margin: 0;
   font-size: 12px;
-  line-height: 1.45;
+  line-height: 1.5;
   color: var(--text-2);
 }
+
 .usage-chart-wrap {
   display: grid;
-  gap: var(--sp-3);
+  gap: var(--sp-4);
+  grid-template-columns: minmax(0, 1fr);
 }
+/* The bucket under the pointer: when on the left, its figures in equal cells. */
 .usage-chart-readout {
   display: flex;
+  align-items: stretch;
   flex-wrap: wrap;
-  gap: var(--sp-2) var(--sp-4);
-  padding: var(--sp-2) var(--sp-3);
   border: var(--bw) solid var(--line);
   background: var(--surface-2);
+}
+.usage-chart-readout-when {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  padding: var(--sp-2) var(--sp-4);
+  background: var(--line);
+  color: var(--on-ink);
   font-size: 12px;
-  color: var(--text-2);
+  font-weight: 700;
+  white-space: nowrap;
+}
+.usage-chart-stats {
+  display: grid;
+  flex: 1 1 420px;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  margin: 0;
+  overflow: hidden;
+}
+.usage-chart-stats > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: var(--sp-2) var(--sp-3);
+  /* Dividers that survive wrapping: each cell draws its own left and top
+     rule, and the grid clips the outermost ones. */
+  margin: -1px 0 0 -1px;
+  border-top: var(--bw) solid var(--border-soft);
+  border-left: var(--bw) solid var(--border-soft);
+}
+.usage-chart-stats dt {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--text-3);
+}
+.usage-chart-stats dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--text);
+}
+.usage-chart-plot {
+  min-width: 0;
 }
 .usage-chart-svg {
   width: 100%;
   height: auto;
   display: block;
 }
+.usage-chart-grid {
+  stroke: var(--border-soft);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+.usage-chart-baseline {
+  stroke: var(--line);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+.usage-chart-active {
+  fill: var(--surface-3);
+}
 .usage-chart-tick {
   font-family: var(--font-mono);
   font-size: 10px;
-  fill: #6f6f6a;
+  fill: var(--text-3);
 }
 .usage-chart-col {
   cursor: crosshair;
@@ -3199,7 +3322,9 @@ code.mcp-connection-card-subtitle {
 .usage-chart-legend {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--sp-3) var(--sp-5);
+  gap: var(--sp-2) var(--sp-5);
+  padding-top: var(--sp-3);
+  border-top: var(--bw) solid var(--border-soft);
   font-size: 12px;
   color: var(--text-2);
 }
@@ -3207,66 +3332,98 @@ code.mcp-connection-card-subtitle {
   display: inline-flex;
   align-items: center;
   gap: var(--sp-2);
+  white-space: nowrap;
 }
 .usage-chart-legend i {
   display: inline-block;
-  width: 10px;
-  height: 10px;
-  border: 1px solid var(--line);
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: var(--bw) solid var(--line);
+}
+
+/* Usage tables: the name column takes the slack and truncates; every figure
+   column keeps its natural width. Below the minimum the panel scrolls. */
+.usage-table table {
+  min-width: 760px;
+}
+.usage-table--wide table {
+  min-width: 880px;
+}
+.usage-table td.usage-entity {
+  width: 100%;
+  max-width: 0;
+}
+.usage-entity-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+a.usage-entity-name {
+  width: fit-content;
+  max-width: 100%;
+  color: var(--text);
+  font-weight: 500;
+}
+span.usage-entity-name.mono {
+  font-size: 12px;
+  color: var(--text);
 }
 .usage-hit-cell {
   display: inline-flex;
   align-items: center;
-  gap: var(--sp-2);
-  min-width: 110px;
+  gap: var(--sp-3);
+  white-space: nowrap;
+}
+.usage-hit-value {
+  min-width: 46px;
+  font-size: 12px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 .usage-hit-track {
   display: inline-block;
-  width: 56px;
+  flex: none;
+  width: 72px;
   height: 8px;
   border: var(--bw) solid var(--line);
-  background: var(--surface-2);
+  background: var(--surface);
 }
 .usage-hit-fill {
   display: block;
   height: 100%;
   background: var(--highlight);
 }
-.usage-breakdown-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--sp-4);
-  align-items: start;
-}
-.usage-entity-cell {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-2);
-}
-.usage-sub-key {
-  font-size: 11px;
-  color: var(--text-3);
-}
 .usage-inline-filter {
-  padding: 2px 6px;
+  height: 22px;
+  min-width: 64px;
+  padding: 0 var(--sp-2);
   border: var(--bw) solid var(--line);
-  background: var(--surface-2);
+  background: var(--surface);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
   color: var(--text-2);
   cursor: pointer;
 }
 .usage-inline-filter:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+.usage-inline-filter[aria-pressed="true"] {
   background: var(--selected);
   color: var(--text);
+}
+.usage-inline-filter:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 @media (max-width: 1180px) {
   .usage-kpis {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .usage-breakdown-grid {
-    grid-template-columns: minmax(0, 1fr);
   }
 }
 @media (max-width: 680px) {
@@ -3274,7 +3431,15 @@ code.mcp-connection-card-subtitle {
     grid-template-columns: minmax(0, 1fr);
   }
   .usage-filter-selects {
+    width: 100%;
     margin-left: 0;
+  }
+  .usage-filter-selects .select {
+    flex: 1 1 150px;
+  }
+  .filter-bar:has(.usage-filter-selects) .tabs--segmented {
+    max-width: 100%;
+    overflow-x: auto;
   }
 }
 

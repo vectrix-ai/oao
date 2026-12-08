@@ -8,6 +8,20 @@ dashboard](/observability/usage-dashboard), OAO records exact token counts,
 cost breakdowns, timing, and pricing provenance for every individual model
 invocation and session.
 
+## Console session inspector
+
+Opening a session under **Observe → Sessions** displays its **Cost** chart,
+**Session total** usage and cost provenance, and **Whole run** breakdown
+(including **Long cache hits (>5m)**, **Confirmed writes (5m / 1h)**, and
+wall/active/model/tool timing) in the right-hand inspector panel.
+
+<Frame caption="Session inspector panel showing the cumulative session Cost chart, Session total usage, and Whole run breakdown including Long cache hits (>5m) and Confirmed writes (5m / 1h).">
+  <img
+    src="/images/dashboards/session-usage-panel.png"
+    alt="OAO Console session inspector panel with cumulative session Cost chart, Usage totals, and Whole run metrics"
+  />
+</Frame>
+
 ## Session usage endpoint
 
 `GET /v1/projects/{projectId}/sessions/{sessionId}/usage` (requiring
@@ -15,22 +29,28 @@ invocation and session.
 `client.getSessionUsage(projectId, sessionId)`) returns usage, cost, and timing
 across the session and any delegated child sessions it started:
 
-| Field              | Meaning                                                                                                                                                                                                  |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sessionId`        | Root session ID being inspected.                                                                                                                                                                         |
-| `sessionCount`     | Number of sessions included (the root session plus delegated child sessions).                                                                                                                            |
-| `modelCalls`       | Total recorded model invocation attempts.                                                                                                                                                                |
-| `inputTokens`      | Uncached input tokens.                                                                                                                                                                                   |
-| `cacheReadTokens`  | Prompt tokens served from the provider's cache.                                                                                                                                                          |
-| `cacheWriteTokens` | Prompt tokens written to the provider's cache.                                                                                                                                                           |
-| `outputTokens`     | Output tokens, including model reasoning tokens.                                                                                                                                                         |
-| `costMicrounits`   | Total billed or estimated cost in microunits (`1,000,000` microunits = `$1.00 USD`).                                                                                                                     |
-| `costByKind`       | Itemized `{ inputMicrounits, cacheReadMicrounits, cacheWriteMicrounits, outputMicrounits }`, or `null` if any priced call lacked a split.                                                                |
-| `unpricedCalls`    | Number of calls with token usage that had no active preset or catalog price.                                                                                                                             |
-| `costProvenance`   | `"provider_observed"` (only when every call recorded `usageSource: "provider_reported"`), `"estimated"`, `"unpriced"`, or `"unavailable"` (for example, when calls ended before provider usage arrived). |
-| `time`             | Timing breakdown: `startedAt`, `completedAt`, `wallMs`, `activeMs`, `modelMs`, and `toolMs` (excluding approval waits and delegate wait time).                                                           |
-| `byAgent`          | Per-agent breakdown of calls, tokens, cost, and sessions across the coordinator and its delegates.                                                                                                       |
-| `byModel`          | Per-model breakdown of calls, tokens, and cost across the session tree.                                                                                                                                  |
+| Field                   | Meaning                                                                                                                                                                                                  |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sessionId`             | Root session ID being inspected.                                                                                                                                                                         |
+| `sessionCount`          | Number of sessions included (the root session plus delegated child sessions).                                                                                                                            |
+| `modelCalls`            | Total recorded model invocation attempts.                                                                                                                                                                |
+| `inputTokens`           | Uncached input tokens.                                                                                                                                                                                   |
+| `cacheReadTokens`       | Prompt tokens served from the provider's cache.                                                                                                                                                          |
+| `cacheRead5mTokens`     | In-session cache read tokens served after an idle gap of at most 5 minutes.                                                                                                                              |
+| `cacheRead1hTokens`     | Cache read tokens served after this session was idle between 5 minutes and 1 hour (may include shared prefixes refreshed by other sessions).                                                             |
+| `cacheReadOver1hTokens` | Cache read tokens served after this session was idle longer than 1 hour (may include shared prefixes refreshed by other sessions).                                                                       |
+| `longCacheHitCalls`     | Calls with cache read tokens after this session was idle longer than 5 minutes.                                                                                                                          |
+| `cacheWriteTokens`      | Prompt tokens written to the provider's cache.                                                                                                                                                           |
+| `cacheWrite5mTokens`    | Best-effort 5-minute cache write tokens captured in-process (Anthropic, Amazon Bedrock, and OpenRouter Anthropic Messages).                                                                              |
+| `cacheWrite1hTokens`    | Best-effort provider-reported 1-hour cache write tokens captured in-process (Anthropic, Amazon Bedrock, and OpenRouter Anthropic Messages).                                                              |
+| `outputTokens`          | Output tokens, including model reasoning tokens.                                                                                                                                                         |
+| `costMicrounits`        | Total billed or estimated cost in microunits (`1,000,000` microunits = `$1.00 USD`).                                                                                                                     |
+| `costByKind`            | Itemized `{ inputMicrounits, cacheReadMicrounits, cacheWriteMicrounits, outputMicrounits }`, or `null` if any priced call lacked a split.                                                                |
+| `unpricedCalls`         | Number of calls with token usage that had no active preset or catalog price.                                                                                                                             |
+| `costProvenance`        | `"provider_observed"` (only when every call recorded `usageSource: "provider_reported"`), `"estimated"`, `"unpriced"`, or `"unavailable"` (for example, when calls ended before provider usage arrived). |
+| `time`                  | Timing breakdown: `startedAt`, `completedAt`, `wallMs`, `activeMs`, `modelMs`, and `toolMs` (excluding approval waits and delegate wait time).                                                           |
+| `byAgent`               | Per-agent breakdown of calls, tokens, cost, and sessions across the coordinator and its delegates.                                                                                                       |
+| `byModel`               | Per-model breakdown of calls, tokens, and cost across the session tree.                                                                                                                                  |
 
 ## Per-invocation audit snapshots (`debug.modelInvocations`)
 
@@ -44,7 +64,9 @@ individual model invocation with safe diagnostic metadata:
   `none`), itemized `costByKind` (when available),
   unrounded `inputUsdPerMillion` (when available), `longContext` flag, and
   effective `cacheWriteTtl` (`"1h"`, `"12h"`, `"24h"`, or omitted for provider
-  default).
+  default), optional in-session `cacheHitGapMs` (idle gap before a cache read),
+  and provider-reported `cacheWrite5mTokens` / `cacheWrite1hTokens` when
+  available.
 - **`safeRequest.modelLimits`:** Active `contextWindow`, `maxOutputTokens`,
   and `promptCacheTtl` that governed that call.
 - **Timing waterfall:** Start/completion timestamps, retry scheduling

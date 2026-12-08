@@ -1396,3 +1396,35 @@ test("run steering migration enforces RLS, priority indexing, cascade cleanup, a
     assert.match(sql, new RegExp(`'${kind.replace(".", "\\.")}'`, "u"));
   }
 });
+
+test("project usage cache telemetry migration adds fast-default rollup columns without table scans or trigger locks", async () => {
+  const sql = await readFile(
+    new URL(
+      "../../migrations/0075_project_usage_cache_telemetry.sql",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  assert.match(sql, /SET LOCAL lock_timeout = '5s';/u);
+  assert.match(
+    sql,
+    /ALTER TABLE oao\.session_summaries\s+ADD COLUMN last_model_invocation_at timestamptz;/u,
+  );
+  for (const table of ["model_usage_hourly", "model_usage_daily"]) {
+    assert.match(
+      sql,
+      new RegExp(
+        `ALTER TABLE oao\\.${table}[\\s\\S]*cache_read_5m_tokens bigint NOT NULL DEFAULT 0[\\s\\S]*cache_read_1h_tokens bigint NOT NULL DEFAULT 0[\\s\\S]*cache_read_over_1h_tokens bigint NOT NULL DEFAULT 0[\\s\\S]*long_cache_hit_calls bigint NOT NULL DEFAULT 0[\\s\\S]*cache_write_5m_tokens bigint NOT NULL DEFAULT 0[\\s\\S]*cache_write_1h_tokens bigint NOT NULL DEFAULT 0[\\s\\S]*NOT VALID`,
+        "u",
+      ),
+    );
+  }
+  assert.match(
+    sql,
+    /CREATE OR REPLACE FUNCTION oao\.record_model_usage_rollup/u,
+  );
+  assert.doesNotMatch(
+    sql,
+    /FROM oao\.model_invocations|CREATE TRIGGER|NO FORCE ROW LEVEL SECURITY|DROP TABLE|DELETE FROM|BYPASSRLS/u,
+  );
+});

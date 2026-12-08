@@ -792,12 +792,14 @@ details.policy-details .policy-body {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
-.table-card table {
+.table-card table,
+.panel-table table {
   width: 100%;
   border-collapse: collapse;
   font-size: 13px;
 }
-.table-card th {
+.table-card th,
+.panel-table th {
   padding: 8px var(--sp-4);
   border-bottom: var(--bw) solid var(--line);
   background: var(--surface-2);
@@ -810,34 +812,48 @@ details.policy-details .policy-body {
   text-align: left;
   white-space: nowrap;
 }
-.table-card td {
+.table-card td,
+.panel-table td {
   padding: 10px var(--sp-4);
   border-bottom: var(--bw) solid var(--border-soft);
   vertical-align: middle;
   color: var(--text-2);
 }
-.table-card tbody tr:last-child td {
+.table-card tbody tr:last-child td,
+.panel-table tbody tr:last-child td {
   border-bottom: 0;
 }
-.table-card tbody tr:hover {
+.table-card tbody tr:hover,
+.panel-table tbody tr:hover {
   background: var(--surface-2);
 }
-.table-card td strong {
+.table-card td strong,
+.panel-table td strong {
   color: var(--text);
   font-weight: 500;
 }
 .table-card th.numeric,
-.table-card td.numeric {
+.panel-table th.numeric,
+.table-card td.numeric,
+.panel-table td.numeric {
   text-align: right;
 }
-.table-card td.numeric {
+.table-card td.numeric,
+.panel-table td.numeric {
   font-family: var(--font-mono);
   font-size: 12px;
   white-space: nowrap;
 }
-.table-card td.actions {
+.table-card td.actions,
+.panel-table td.actions {
   text-align: right;
   white-space: nowrap;
+}
+
+/* The same table inside a flush Panel: the panel already draws the ink edge,
+   so the scroll container adds none of its own. */
+.panel-table {
+  max-width: 100%;
 }
 
 /* Two-line "entity" cell: icon + name over a mono identifier. */

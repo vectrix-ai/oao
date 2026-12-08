@@ -1125,6 +1125,12 @@ every delegate it started, so a coordinator's response is the whole run:
   "outputTokens": 20780,
   "costMicrounits": 852500,
   "unpricedCalls": 0,
+  "cacheRead5mTokens": 1120000,
+  "cacheRead1hTokens": 520000,
+  "cacheReadOver1hTokens": 0,
+  "longCacheHitCalls": 14,
+  "cacheWrite5mTokens": 0,
+  "cacheWrite1hTokens": 188338,
   "time": {
     "startedAt": "2026-11-04T12:32:26.016Z",
     "completedAt": "2026-11-04T12:46:30.016Z",
@@ -1216,7 +1222,10 @@ Response shape:
   `callsPerHour`, `averageCallMs`, `inputTokens`, `cacheReadTokens`,
   `cacheWriteTokens`, `outputTokens`, `totalPromptTokens`, `cacheHitRate`,
   `costMicrounits`, `costByKind`, `cachedCalls`, `cacheSavingsCalls`,
-  `estimatedCacheSavingsMicrounits`, `unpricedCalls`). `runsStarted` counts
+  `estimatedCacheSavingsMicrounits`, `unpricedCalls`, plus cache retention and
+  write-tier counters: `cacheRead5mTokens`, `cacheRead1hTokens`,
+  `cacheReadOver1hTokens`, `longCacheHitCalls`, `cacheWrite5mTokens`, and
+  `cacheWrite1hTokens`). `runsStarted` counts
   first model invocation attempts (`attempt = 1`) in the period; it is
   approximate if concurrent calls claim the first attempt, and when filtered by
   `model` reflects runs whose first call used that model. `cacheHitRate` is
@@ -1232,7 +1241,9 @@ Response shape:
 - `byCacheTtl`: comparison across `default`, `1h`, `12h`, and `24h` prompt
   cache lifetimes (`modelCalls`, token counts, `cacheHitRate`, `costMicrounits`,
   `cacheWriteCostMicrounits`, `cachedCalls`, `cacheSavingsCalls`,
-  `estimatedCacheSavingsMicrounits`).
+  `estimatedCacheSavingsMicrounits`, plus `cacheRead5mTokens`,
+  `cacheRead1hTokens`, `cacheReadOver1hTokens`, `longCacheHitCalls`,
+  `cacheWrite5mTokens`, and `cacheWrite1hTokens`).
 - `byAgent` and `byModel`: top 50 agents (with `runsStarted`) and models/presets
   by spend.
 

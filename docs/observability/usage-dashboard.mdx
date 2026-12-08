@@ -23,17 +23,33 @@ project:
   Switching projects resets active filters automatically.
 - **Time-series chart:** Toggle between **Prompt cache** (stacked bar chart of
   `cacheReadTokens`, `cacheWriteTokens`, and uncached `inputTokens`) and
-  **Cost** (total USD per hour or day, with hover tooltips showing exact
-  totals, hit rate, and savings).
+  **Cost** (stacked USD per hour or day split into `Cache read`, `Cache write`,
+  `Uncached input`, and `Output / total`, with an interactive readout bar
+  showing exact cost, hit rate, token volume, and call count for the hovered
+  bucket).
+
+<Frame caption="Usage & prompt cache dashboard in 7-day Prompt cache mode with KPI cards, hourly cache volume, lifetime comparison, and By agent and By model tables.">
+  <img
+    src="/images/dashboards/usage-prompt-cache.png"
+    alt="OAO Console Usage and prompt cache dashboard in 7-day Prompt cache mode"
+  />
+</Frame>
+
+<Frame caption="30-day Cost view showing itemized daily UTC spend across cache read, cache write, uncached input, and output.">
+  <img
+    src="/images/dashboards/usage-cost-over-time.png"
+    alt="OAO Console Usage and prompt cache dashboard in 30-day Cost mode"
+  />
+</Frame>
 
 ### Key metrics
 
-| KPI card              | Formula / source                                                                                                                                                                                             | What to watch                                                                                                                                           |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Total cost**        | Sum of `costMicrounits` across all priced calls in the window (plus itemized `costByKind`: input, cached read, cache write, output when every priced call carries a cost split, and count of unpriced calls) | Sudden spikes in write spend or unpriced calls (presets missing prices).                                                                                |
-| **Cache hit rate**    | `cacheReadTokens / (inputTokens + cacheReadTokens + cacheWriteTokens)` (`null` when no prompt tokens exist)                                                                                                  | Steady-state agents with shared prefixes typically reach 75–95%+. Drops signal prefix churn or cache expirations.                                       |
-| **Net cache savings** | Sum over estimable calls of `(cacheReadTokens + cacheWriteTokens) × inputRate − (cacheReadCost + cacheWriteCost)`                                                                                            | **Saving** (positive) means cache reads outweighed write premiums. **Write-heavy** (negative) means caches are expiring before being read enough times. |
-| **Throughput**        | `modelCalls / elapsedHours` (clamped at `now` so future window tails never depress throughput), plus total calls, `runsStarted`, average call latency, and failed call count                                 | Sustained calls/hour and error rates across your active fleet.                                                                                          |
+| KPI card              | Formula / source                                                                                                                                                                                             | What to watch                                                                                                                                                                                                                                                                       |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Total cost**        | Sum of `costMicrounits` across all priced calls in the window (plus itemized `costByKind`: input, cached read, cache write, output when every priced call carries a cost split, and count of unpriced calls) | Sudden spikes in write spend or unpriced calls (presets missing prices).                                                                                                                                                                                                            |
+| **Cache hit rate**    | `cacheReadTokens / (inputTokens + cacheReadTokens + cacheWriteTokens)` (`null` when no prompt tokens exist), plus **Long hits (>5m)** (`cacheRead1hTokens + cacheReadOver1hTokens` and `longCacheHitCalls`)  | Steady-state agents with shared prefixes typically reach 75–95%+. Drops signal prefix churn or cache expirations; **Long hits (>5m)** counts cache reads after the session itself was idle for more than 5 minutes (these may include shared prefixes refreshed by other sessions). |
+| **Net cache savings** | Sum over estimable calls of `(cacheReadTokens + cacheWriteTokens) × inputRate − (cacheReadCost + cacheWriteCost)`                                                                                            | **Saving** (positive) means cache reads outweighed write premiums. **Write-heavy** (negative) means caches are expiring before being read enough times.                                                                                                                             |
+| **Throughput**        | `modelCalls / elapsedHours` (clamped at `now` so future window tails never depress throughput), plus total calls, `runsStarted`, average call latency, and failed call count                                 | Sustained calls/hour and error rates across your active fleet.                                                                                                                                                                                                                      |
 
 #### Partial cache savings coverage
 
@@ -54,15 +70,49 @@ from X of Y cached calls with itemized pricing"` (and `X/Y calls` in table
 
 ### Breakdowns
 
-- **Prompt cache lifetime comparison:** Compares **Provider default**,
-  **1 hour**, **12 hours**, and **24 hours** side by side by calls, hit rate,
-  cache read/write tokens, write cost, total cost, and net savings so you can
-  prove whether switching a preset to `1h` or `12h` actually saves money.
+- **Prompt cache lifetime comparison:** Compares **Provider default** (5 minutes
+  on Anthropic/Bedrock Claude, 30 minutes on OpenAI GPT-5.6+), **1 hour**,
+  **12 hours**, and **24 hours** side by side by calls, hit rate, **Long hits
+  (>5m)**, read/write volume, **5m / 1h writes**, write cost, total cost, and
+  net savings so you can verify both whether 1-hour writes took effect and
+  whether extended caches are producing hits after pauses longer than 5 minutes.
 - **By agent:** Top 50 agents by spend with `runsStarted`, calls, hit rate,
-  total cost, and net savings (plus direct links to each agent and one-click
-  filtering).
+  **Long hits (>5m)**, total cost, and net savings (plus direct links to each
+  agent and one-click filtering).
 - **By model:** Top 50 `(modelPreset, model)` pairs by spend with calls, hit
-  rate, read/write volume, total cost, and net savings.
+  rate, **Long hits (>5m)**, read/write volume, total cost, and net savings.
+
+### Long cache hits and 5m / 1h write reporting
+
+Model providers return a single `cache_read` token counter per call without
+tagging whether the hit came from a 5-minute or extended cache entry. OAO
+combines two zero-overhead signals to make cache retention visible:
+
+- **Long cache hits (`>5m` idle gap):** Each session tracks
+  `last_model_invocation_at` on `oao.session_summaries`. When a subsequent turn
+  reads cached tokens, OAO records the elapsed in-session idle gap
+  (`cacheHitGapMs`) and buckets those read tokens in the rollups into
+  `cacheRead5mTokens` (≤ 5 min), `cacheRead1hTokens` (5 min – 1 hour), and
+  `cacheReadOver1hTokens` (> 1 hour), incrementing `longCacheHitCalls` whenever
+  the session itself was idle for more than 5 minutes. Because the gap is
+  measured per session, a call after a >5-minute pause may still read a shared
+  agent-version or `promptCache.key` prefix that another session refreshed more
+  recently. First turns of a new session remain in `cacheReadTokens` without
+  being attributed to an in-session gap bucket.
+- **Provider-reported 5m / 1h writes (`cacheWrite5mTokens`, `cacheWrite1hTokens`):**
+  Anthropic, Amazon Bedrock, and OpenRouter Anthropic Messages expose 1h cache
+  creation tokens (`ephemeral_1h_input_tokens` / Bedrock `cacheDetails`). OAO
+  captures this best-effort from the in-process provider stream: non-zero 1h
+  write counts are always explicitly provider-reported, default-TTL calls on
+  Anthropic/Bedrock attribute writes to 5m, and 1h-TTL calls whose upstream
+  proxy omitted the breakdown (or providers such as OpenAI that report no
+  write-TTL split) are left unclassified (`—` in **5m / 1h writes**).
+
+<Note>
+  Both signals are collected inside the existing per-turn projection query and
+  aggregated by the O(1) sharded rollup trigger with zero extra SQL round trips,
+  so dashboard reads scan zero raw `oao.model_invocations` rows.
+</Note>
 
 ## Architecture for high-scale fleets
 
