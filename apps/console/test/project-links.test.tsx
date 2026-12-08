@@ -22,6 +22,18 @@ function renderConsole(path: string, api: DemoConsoleApi) {
   );
 }
 
+/**
+ * The session page is the console's heaviest view; its first render in a
+ * cold CI worker can take longer than Testing Library's one-second default.
+ */
+function findSessionTranscript(): Promise<HTMLElement> {
+  return screen.findByRole(
+    "button",
+    { name: /^lookup_customer/u },
+    { timeout: 10_000 },
+  );
+}
+
 function notProvisioned(): ConsoleRequestError {
   return new ConsoleRequestError(
     403,
@@ -40,9 +52,7 @@ describe("project links to a session", () => {
 
     renderConsole(`/sessions/${SESSION_ID}?project=${OTHER_PROJECT_ID}`, api);
 
-    expect(
-      await screen.findByRole("button", { name: /^lookup_customer/u }),
-    ).toBeInTheDocument();
+    expect(await findSessionTranscript()).toBeInTheDocument();
     expect(openProject).toHaveBeenCalledExactlyOnceWith(OTHER_PROJECT_ID);
     // The session is only read once the linked project is the open one.
     expect(openProject.mock.invocationCallOrder[0]).toBeLessThan(
@@ -59,9 +69,7 @@ describe("project links to a session", () => {
     const openProject = vi.spyOn(api, "openProject");
 
     renderConsole(`/sessions/${SESSION_ID}?project=${OTHER_PROJECT_ID}`, api);
-    expect(
-      await screen.findByRole("button", { name: /^lookup_customer/u }),
-    ).toBeInTheDocument();
+    expect(await findSessionTranscript()).toBeInTheDocument();
     const select = screen.getByRole("combobox", { name: "Project" });
     await user.selectOptions(select, CURRENT_PROJECT_ID);
 
@@ -78,16 +86,12 @@ describe("project links to a session", () => {
     const openProject = vi.spyOn(api, "openProject");
 
     renderConsole(`/sessions/${SESSION_ID}?project=${CURRENT_PROJECT_ID}`, api);
-    expect(
-      await screen.findByRole("button", { name: /^lookup_customer/u }),
-    ).toBeInTheDocument();
+    expect(await findSessionTranscript()).toBeInTheDocument();
     const select = screen.getByRole("combobox", { name: "Project" });
     await user.selectOptions(select, OTHER_PROJECT_ID);
 
     await waitFor(() => expect(select).toHaveValue(OTHER_PROJECT_ID));
-    expect(
-      await screen.findByRole("button", { name: /^lookup_customer/u }),
-    ).toBeInTheDocument();
+    expect(await findSessionTranscript()).toBeInTheDocument();
     expect(openProject.mock.calls).toEqual([[OTHER_PROJECT_ID]]);
   });
 
@@ -97,9 +101,7 @@ describe("project links to a session", () => {
 
     renderConsole(`/sessions/${SESSION_ID}?project=${CURRENT_PROJECT_ID}`, api);
 
-    expect(
-      await screen.findByRole("button", { name: /^lookup_customer/u }),
-    ).toBeInTheDocument();
+    expect(await findSessionTranscript()).toBeInTheDocument();
     expect(openProject).not.toHaveBeenCalled();
   });
 
@@ -130,9 +132,7 @@ describe("project links to a session", () => {
 
     openProject.mockResolvedValue(undefined);
     await user.click(within(panel).getByRole("button", { name: "Try again" }));
-    expect(
-      await screen.findByRole("button", { name: /^lookup_customer/u }),
-    ).toBeInTheDocument();
+    expect(await findSessionTranscript()).toBeInTheDocument();
     expect(openProject).toHaveBeenCalledTimes(2);
   });
 
