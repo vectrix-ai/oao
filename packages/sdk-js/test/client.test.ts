@@ -1440,6 +1440,7 @@ test("reads and sets model preset limits", async () => {
     contextWindow: 250_000,
     maxOutputTokens: 128_000,
     maxPromptCachePrefixChars: 800_000,
+    promptCacheTtl: "1h" as const,
   };
   await client.setModelPresetLimits("project-1", "preset/1", limits, {
     idempotencyKey: "limits-1",

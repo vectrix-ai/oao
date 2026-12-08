@@ -20,6 +20,8 @@ export interface ModelUsageCounts {
   readonly cacheWrite: number;
   /** The part of `cacheWrite` with one-hour retention, which providers bill at twice the input rate. */
   readonly cacheWrite1h?: number | undefined;
+  /** The part of `cacheWrite` with twelve-hour retention, which providers bill at 2.5× the input rate. */
+  readonly cacheWrite12h?: number | undefined;
 }
 
 /** A cost split by the kind of token, in millionths of a USD. */
@@ -50,14 +52,16 @@ export function priceModelCall(
   const longContext =
     rates.longContext != null && inputSize > rates.longContext.aboveInputTokens;
   const tier: ModelPriceTier = longContext ? rates.longContext! : rates;
-  const longWrite = usage.cacheWrite1h ?? 0;
-  const shortWrite = usage.cacheWrite - longWrite;
+  const longWrite1h = usage.cacheWrite1h ?? 0;
+  const longWrite12h = usage.cacheWrite12h ?? 0;
+  const shortWrite = Math.max(0, usage.cacheWrite - longWrite1h - longWrite12h);
   const input = usage.input * tier.inputUsdPerMillion;
   const output = usage.output * tier.outputUsdPerMillion;
   const cacheRead = usage.cacheRead * tier.cachedInputUsdPerMillion;
   const cacheWrite =
     shortWrite * tier.cacheWriteUsdPerMillion +
-    longWrite * tier.inputUsdPerMillion * 2;
+    longWrite1h * tier.inputUsdPerMillion * 2 +
+    longWrite12h * tier.inputUsdPerMillion * 2.5;
   return {
     costMicrounits: Math.round(input + output + cacheRead + cacheWrite),
     costByKind: {

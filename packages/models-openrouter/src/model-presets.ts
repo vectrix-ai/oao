@@ -7,6 +7,7 @@ import {
   type ModelGenerationSettings,
   type ModelProviderType,
   type ModelRoutingPolicy,
+  type PromptCacheTtl,
 } from "@oao/contracts";
 import * as v from "valibot";
 import { isApprovedCatalogModel } from "./catalog.js";
@@ -18,6 +19,11 @@ import {
   type EffectiveModelLimits,
   type ModelPresetLimitsInput,
 } from "./model-limits.js";
+import {
+  effectivePromptCacheTtl,
+  isOpenRouterPresetCatalogId,
+  withPromptCacheTtl,
+} from "./prompt-cache-ttl.js";
 import { createAnthropicProjectProvider } from "./providers/anthropic.js";
 import { createBedrockProjectProvider } from "./providers/bedrock.js";
 import { createOpenAIProjectProvider } from "./providers/openai.js";
@@ -165,11 +171,24 @@ function assertGenerationSettingsMatchProvider(
   if (settings === null) return;
   const anthropic = "thinking" in settings;
   const openai = "mode" in settings;
+  const openrouter = "apiFormat" in settings;
+  if (isOpenRouterProviderType(providerType)) {
+    if (!openrouter)
+      throw new TypeError(
+        "OpenRouter model presets do not support direct generation settings",
+      );
+    const catalogId = model.slice(providerType.length + 1);
+    if (!isOpenRouterPresetCatalogId(catalogId))
+      throw new TypeError(
+        "OpenRouter API format settings are only supported on saved @preset models",
+      );
+    return;
+  }
   if (providerType === "anthropic" && !anthropic)
     throw new TypeError("Anthropic model presets require Anthropic settings");
   if (providerType === "openai" && !openai)
     throw new TypeError("OpenAI model presets require OpenAI settings");
-  if (providerType === "xai" && (anthropic || openai))
+  if (providerType === "xai" && (anthropic || openai || openrouter))
     throw new TypeError("xAI model presets require xAI settings");
   if (
     providerType === "anthropic" &&
@@ -187,24 +206,33 @@ function createProjectPresetProvider(input: {
   readonly providerId: string;
   readonly providerType: ModelProviderType;
   readonly catalogId: string;
+  readonly model: string;
   readonly label: string;
   readonly apiKey: string;
   readonly routing: OpenRouterRouting | undefined;
   readonly settings: ModelGenerationSettings | null;
   readonly maxOutputTokens: number | null;
+  readonly promptCacheTtl: PromptCacheTtl | null;
 }): Provider {
   if (isOpenRouterProviderType(input.providerType))
     return createOpenRouterProjectProvider({
       ...input,
       providerType: input.providerType,
     });
-  if (input.providerType === "openai")
-    return createOpenAIProjectProvider(input);
-  if (input.providerType === "anthropic")
-    return createAnthropicProjectProvider(input);
-  if (input.providerType === "bedrock")
-    return createBedrockProjectProvider(input);
-  return createXAIProjectProvider(input);
+  const base =
+    input.providerType === "openai"
+      ? createOpenAIProjectProvider(input)
+      : input.providerType === "anthropic"
+        ? createAnthropicProjectProvider(input)
+        : input.providerType === "bedrock"
+          ? createBedrockProjectProvider(input)
+          : createXAIProjectProvider(input);
+  return withPromptCacheTtl(base, {
+    providerType: input.providerType,
+    model: input.model,
+    settings: input.settings,
+    promptCacheTtl: input.promptCacheTtl,
+  });
 }
 
 /**
@@ -256,7 +284,11 @@ export class ProjectModelPresetRegistry {
       throw new Error(
         `${input.providerType} model presets do not support routing policy`,
       );
-    if (isOpenRouterProviderType(input.providerType) && input.settings != null)
+    if (
+      isOpenRouterProviderType(input.providerType) &&
+      input.settings != null &&
+      !("apiFormat" in input.settings)
+    )
       throw new Error(
         "OpenRouter model presets do not support direct generation settings",
       );
@@ -269,7 +301,8 @@ export class ProjectModelPresetRegistry {
         ? (input.settings ?? DEFAULT_OPENAI_MODEL_GENERATION_SETTINGS)
         : input.providerType === "anthropic"
           ? (input.settings ?? DEFAULT_ANTHROPIC_MODEL_GENERATION_SETTINGS)
-          : input.providerType === "xai"
+          : input.providerType === "xai" ||
+              isOpenRouterProviderType(input.providerType)
             ? (input.settings ?? null)
             : null;
     assertGenerationSettingsMatchProvider(
@@ -306,16 +339,24 @@ export class ProjectModelPresetRegistry {
     }
     const providerId = projectPresetProviderId(input);
     const catalogId = input.model.slice(input.providerType.length + 1);
+    const promptCacheTtl = effectivePromptCacheTtl({
+      providerType: input.providerType,
+      model: input.model,
+      settings,
+      promptCacheTtl: input.limits?.promptCacheTtl,
+    });
     const provider = withModelLimits(
       createProjectPresetProvider({
         providerId,
         providerType: input.providerType,
         catalogId,
+        model: input.model,
         label: input.key,
         apiKey: input.apiKey,
         routing: toOpenRouterRouting(input.routing),
         settings,
         maxOutputTokens: input.limits?.maxOutputTokens ?? null,
+        promptCacheTtl,
       }),
       input.limits,
     );
@@ -335,6 +376,7 @@ export class ProjectModelPresetRegistry {
             limits: effectiveModelLimits({
               model,
               limits: input.limits,
+              promptCacheTtl,
               settingsMaxTokens:
                 settings && "thinking" in settings
                   ? settings.maxTokens

@@ -294,6 +294,7 @@ async function exportProject(
             contextWindow: view.contextWindow,
             maxOutputTokens: view.maxOutputTokens,
             maxPromptCachePrefixChars: view.maxPromptCachePrefixChars,
+            promptCacheTtl: view.promptCacheTtl,
             createdAt: view.createdAt,
           };
         }),

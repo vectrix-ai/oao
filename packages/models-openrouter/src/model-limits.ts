@@ -1,14 +1,16 @@
 import type { Api, Model, Provider } from "@earendil-works/pi-ai";
+import type { PromptCacheTtl } from "@oao/contracts";
 
 /**
- * A model preset's own limits, in tokens. A null one leaves the model's value:
- * its catalog's, or OAO's placeholder when the catalog does not know it.
+ * A model preset's own limits, in tokens, plus optional prompt cache lifetime.
+ * A null one leaves the model's catalog value or provider default in place.
  */
 export interface ModelPresetLimitsInput {
   /** The limits row in effect, when the preset has one. */
   readonly id: string | null;
   readonly contextWindow: number | null;
   readonly maxOutputTokens: number | null;
+  readonly promptCacheTtl?: PromptCacheTtl | null;
   /**
    * When the row was saved. Rows of a preset get strictly later times, so an
    * activation can tell that it read older limits than another one.
@@ -44,6 +46,7 @@ export interface EffectiveModelLimits {
   /** The most output a call asks for, before pi fits it into the context. */
   readonly maxOutputTokens: number;
   readonly maxOutputTokensSource: ModelLimitSource;
+  readonly promptCacheTtl?: PromptCacheTtl | null;
   readonly presetLimitsId: string | null;
 }
 
@@ -55,6 +58,7 @@ export function modelLimitsKey(
     limits?.id ?? null,
     limits?.contextWindow ?? null,
     limits?.maxOutputTokens ?? null,
+    limits?.promptCacheTtl ?? null,
   ]);
 }
 
@@ -117,9 +121,14 @@ export function effectiveModelLimits(input: {
   readonly model: Pick<Model<Api>, "contextWindow" | "maxTokens">;
   readonly limits: ModelPresetLimitsInput | null | undefined;
   readonly settingsMaxTokens?: number | undefined;
+  readonly promptCacheTtl?: PromptCacheTtl | null | undefined;
 }): EffectiveModelLimits {
   const contextWindow = input.limits?.contextWindow ?? null;
   const maxOutputTokens = input.limits?.maxOutputTokens ?? null;
+  const promptCacheTtl =
+    input.promptCacheTtl !== undefined
+      ? input.promptCacheTtl
+      : (input.limits?.promptCacheTtl ?? null);
   const output =
     input.settingsMaxTokens !== undefined
       ? maxOutputTokens !== null && maxOutputTokens < input.settingsMaxTokens
@@ -133,6 +142,7 @@ export function effectiveModelLimits(input: {
     contextWindowSource: contextWindow !== null ? "preset" : "model",
     maxOutputTokens: output.value,
     maxOutputTokensSource: output.source,
+    ...(promptCacheTtl !== null ? { promptCacheTtl } : {}),
     presetLimitsId: input.limits?.id ?? null,
   };
 }

@@ -7,6 +7,7 @@ import type {
   ModelCatalogEntry,
   ModelGenerationSettings,
 } from "@oao/contracts";
+import { supportedPromptCacheTtls } from "../prompt-cache-ttl.js";
 import {
   booleanValue,
   catalogMatches,
@@ -129,6 +130,12 @@ export async function listAnthropicModelCatalog(input: {
           adaptiveThinking,
           thinkingCanBeDisabled: model.thinkingLevelMap?.off !== null,
           effortLevels,
+          promptCacheTtls: [
+            ...supportedPromptCacheTtls(
+              "anthropic",
+              `${ANTHROPIC_PREFIX}${catalogId}`,
+            ),
+          ],
         },
       ];
     })
@@ -160,6 +167,10 @@ export function listAnthropicStaticCatalog(): readonly ModelCatalogEntry[] {
         adaptiveThinking,
         thinkingCanBeDisabled: model.thinkingLevelMap?.off !== null,
         effortLevels,
+        promptCacheTtls: supportedPromptCacheTtls(
+          "anthropic",
+          `${ANTHROPIC_PREFIX}${model.id}`,
+        ),
       });
     });
 }

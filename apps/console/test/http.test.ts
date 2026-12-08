@@ -1018,6 +1018,7 @@ describe("HTTP console adapter", () => {
       contextWindow: 250_000,
       maxOutputTokens: 128_000,
       maxPromptCachePrefixChars: 800_000,
+      promptCacheTtl: "1h" as const,
       createdByPrincipalId: CONTEXT.principal.id,
       createdAt: "2026-11-13T00:00:00.000Z",
     };
@@ -1050,6 +1051,7 @@ describe("HTTP console adapter", () => {
       contextWindow: 250_000,
       maxOutputTokens: null,
       maxPromptCachePrefixChars: 800_000,
+      promptCacheTtl: "1h" as const,
     };
     await api.setModelPresetLimits("preset/1", input);
     const init = fetchMock.mock.calls.at(-1)?.[1] as RequestInit;

@@ -147,11 +147,7 @@ test("an MCP tool reaches OpenRouter as a non-strict tool, with optional propert
   assert.notEqual(orderFields?.additionalProperties, false);
   assert.deepEqual(orderFields?.required ?? [], []);
 
-  for (const catalogId of [
-    "@preset/azure-sol-61",
-    "openai/gpt-6.1-sol",
-    "anthropic/claude-haiku-5.5",
-  ]) {
+  for (const catalogId of ["@preset/azure-sol-61", "openai/gpt-6.1-sol"]) {
     const tool = (await sentTools(catalogId, parameters)).find(
       (entry) => entry.name === "submit_extraction",
     );
@@ -161,6 +157,16 @@ test("an MCP tool reaches OpenRouter as a non-strict tool, with optional propert
     assert.equal(tool.strict, false, catalogId);
     assert.deepEqual(tool.parameters, parameters, catalogId);
   }
+
+  // Claude models on OpenRouter use Anthropic's Messages API, where tool
+  // schemas are sent as `input_schema` and keep optional properties and open
+  // objects without a Responses `strict` flag.
+  const claudeTool = (
+    await sentTools("anthropic/claude-haiku-5.5", parameters)
+  ).find((entry) => entry.name === "submit_extraction");
+  assert.ok(claudeTool, "anthropic/claude-haiku-5.5");
+  assert.equal(claudeTool.strict, undefined);
+  assert.deepEqual(claudeTool.input_schema, parameters);
 
   // Keys the model writes into a free-form object survive validation.
   const parsed = v.parse(compiled, {

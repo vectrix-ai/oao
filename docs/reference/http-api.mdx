@@ -253,24 +253,34 @@ the model's list price. See
 
 A preset's limits are `contextWindow`, an integer from 1,024 to 10,000,000
 tokens; `maxOutputTokens`, an integer from 1 to 1,000,000 tokens that is not
-larger than `contextWindow`; and `maxPromptCachePrefixChars`, an integer from
-1 to 2,000,000 characters (JavaScript string length) capping
-`promptCache.prefixChars` when starting a session. Any field can be `null`,
+larger than `contextWindow`; `maxPromptCachePrefixChars`, an integer from 1 to
+2,000,000 characters (JavaScript string length) capping
+`promptCache.prefixChars` when starting a session; and `promptCacheTtl`, one of
+`"1h"`, `"12h"`, or `"24h"` when supported by the preset's provider and model
+(catalog entries and presets expose the supported values as `promptCacheTtls`;
+saved OpenRouter `@preset/<slug>` entries also expose `suggestedApiFormat` when
+inferred from `/presets`, and accept `"settings": { "apiFormat":
+"anthropic-messages" }` on `POST /model-presets` to route through OpenRouter's
+Anthropic Messages endpoint and enable `"1h"`). Any limit field can be `null`,
 which uses the model's catalog value (or 128,000 and 4,096 tokens for a model
-the catalog does not know, such as an OpenRouter saved preset) and 400,000
-characters for `maxPromptCachePrefixChars`. `POST /model-presets` accepts them
-as `limits`; each preset in the list returns the latest as `limits`
-(`{ id, presetId, contextWindow, maxOutputTokens, maxPromptCachePrefixChars,
-createdByPrincipalId, createdAt }`), or `null` when it never had any.
-`POST /model-presets/{id}/limits` takes `{ contextWindow, maxOutputTokens,
-maxPromptCachePrefixChars }` (include every limit you want to keep; a field
-left out counts as `null`), adds a row to the preset's append-only history, and
-returns it with `201`;
-out-of-range values return `400` and an unknown or archived preset `404`. New
-token limits apply from the preset's next run without a new agent version (a
-run already under way keeps its limits), and new `maxPromptCachePrefixChars`
-values apply immediately to new sessions. Each model call records its token
-limits in `debug.modelInvocations[].safeRequest.modelLimits`. See
+the catalog does not know, such as an OpenRouter saved preset), 400,000
+characters for `maxPromptCachePrefixChars`, or the provider's default cache
+lifetime for `promptCacheTtl`. `POST /model-presets` accepts them as `limits`;
+each preset in the list returns the latest as `limits` (`{ id, presetId,
+contextWindow, maxOutputTokens, maxPromptCachePrefixChars, promptCacheTtl,
+createdByPrincipalId, createdAt }`), or `null` when it never had any, plus
+`promptCacheTtls`. `POST /model-presets/{id}/limits` takes `{ contextWindow,
+maxOutputTokens, maxPromptCachePrefixChars, promptCacheTtl }` (include every
+limit you want to keep; a field left out counts as `null`), adds a row to the
+preset's append-only history, and returns it with `201`; out-of-range values or
+a `promptCacheTtl` unsupported by that model return `400`, and an unknown or
+archived preset returns `404`. New token limits and `promptCacheTtl` apply from
+the preset's next run without a new agent version (a run already under way
+keeps its limits), and new `maxPromptCachePrefixChars` values apply immediately
+to new sessions. Each model call records its effective limits in
+`debug.modelInvocations[].safeRequest.modelLimits` and its extended cache
+lifetime (when set) as `cacheWriteTtl` in
+`debug.modelInvocations[].pricingSnapshot`. See
 [Set a model preset's limits](/models/adding-models#set-a-model-presets-limits).
 
 `DELETE /model-presets/{id}` archives a project preset and returns

@@ -308,6 +308,7 @@ test("preset limits reach their API routes", async () => {
       contextWindow: 250_000,
       maxOutputTokens: 128_000,
       maxPromptCachePrefixChars: 800_000,
+      promptCacheTtl: "1h",
     },
   });
   await client.callTool({
@@ -329,12 +330,14 @@ test("preset limits reach their API routes", async () => {
     contextWindow: 250_000,
     maxOutputTokens: 128_000,
     maxPromptCachePrefixChars: 800_000,
+    promptCacheTtl: "1h",
   });
   // A limit left out is sent as none, so the model's own value or default applies.
   assert.deepEqual(partial?.body, {
     contextWindow: 200_000,
     maxOutputTokens: null,
     maxPromptCachePrefixChars: null,
+    promptCacheTtl: null,
   });
   assert.match(
     list?.path ?? "",

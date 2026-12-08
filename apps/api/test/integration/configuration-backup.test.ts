@@ -19,6 +19,7 @@ import type { McpRemotePort } from "@oao/mcp-remote";
 import {
   isApprovedCatalogModel,
   listApprovedModelCatalog,
+  supportedPromptCacheTtls,
 } from "@oao/models-openrouter";
 import { ProviderCredentialCipher } from "@oao/provider-credentials";
 import { createApiApp } from "../../src/app.js";
@@ -143,6 +144,7 @@ function api(pool: PgPool, principal: Principal) {
       deploymentPresets: [],
       listCatalog: (input) => listApprovedModelCatalog(input?.providerType),
       isApprovedModel: isApprovedCatalogModel,
+      promptCacheTtls: supportedPromptCacheTtls,
     },
   });
 }
@@ -243,6 +245,7 @@ async function seedSource(
         contextWindow: 250_000,
         maxOutputTokens: 128_000,
         maxPromptCachePrefixChars: 800_000,
+        promptCacheTtl: "1h",
       },
     },
     201,
@@ -817,7 +820,9 @@ test(
           principal.subject,
         ],
       );
-    const model = listApprovedModelCatalog("openrouter")[0]?.model;
+    const model = listApprovedModelCatalog("openrouter").find((entry) =>
+      entry.promptCacheTtls?.includes("1h"),
+    )?.model;
     assert.ok(model);
     const sourceApp = api(pool, source);
     const targetApp = api(pool, target);
@@ -1224,8 +1229,9 @@ test(
             limits.contextWindow,
             limits.maxOutputTokens,
             limits.maxPromptCachePrefixChars,
+            limits.promptCacheTtl,
           ]),
-          [[250_000, 128_000, 800_000]],
+          [[250_000, 128_000, 800_000, "1h"]],
         );
         const restored = await download(targetApp, target.organizationId);
         assert.deepEqual(

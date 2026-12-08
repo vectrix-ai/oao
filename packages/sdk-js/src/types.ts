@@ -11,7 +11,10 @@ import type {
   ModelPresetLimits,
   ModelPresetPrice,
   ModelPriceRates,
+  OpenRouterApiFormat,
+  OpenRouterModelGenerationSettings,
   ProjectModelProvider,
+  PromptCacheTtl,
   ModelRoutingPolicy,
   Organization,
   Page,
@@ -81,7 +84,10 @@ export type {
   ModelPresetLimits,
   ModelPresetPrice,
   ModelPriceRates,
+  OpenRouterApiFormat,
+  OpenRouterModelGenerationSettings,
   ProjectModelProvider,
+  PromptCacheTtl,
   ModelRoutingPolicy,
   Organization,
   Page,
@@ -490,9 +496,9 @@ export interface CreateModelPresetInput {
 }
 
 /**
- * A preset's context window and output limit (in tokens) and cached prompt
- * prefix limit (in characters). A null or missing value leaves the model's
- * catalog value, or OAO's default, in place.
+ * A preset's context window and output limit (in tokens), cached prompt prefix
+ * limit (in characters), and extended prompt cache lifetime. A null or missing
+ * value leaves the model's catalog value, or provider default, in place.
  */
 export interface SetModelPresetLimitsInput {
   /** 1,024 to 10,000,000. Flue compacts past it minus an output reserve. */
@@ -505,6 +511,12 @@ export interface SetModelPresetLimitsInput {
    * default.
    */
   readonly maxPromptCachePrefixChars?: number | null;
+  /**
+   * Extended prompt cache lifetime requested from the provider (`"1h"`,
+   * `"12h"`, or `"24h"` depending on the provider and model). Null keeps the
+   * provider's default lifetime.
+   */
+  readonly promptCacheTtl?: PromptCacheTtl | null;
 }
 
 export interface SetModelPresetPriceInput extends ModelPriceRates {

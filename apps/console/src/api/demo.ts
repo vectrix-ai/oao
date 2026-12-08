@@ -2,9 +2,11 @@ import {
   CONFIGURATION_BACKUP_FORMAT,
   CONFIGURATION_BACKUP_FORMAT_VERSION,
   MODEL_PRESET_MAX_PROMPT_CACHE_PREFIX_CHARS_MAX,
+  PROMPT_CACHE_TTLS,
   canonicalMcpOrigin,
   checkConfigurationBackupReferences,
   configurationBackupCounts,
+  isOpenRouterProviderType,
   mcpDestinationContains,
   mcpResourceDestination,
   parseConfigurationBackup,
@@ -13,7 +15,10 @@ import {
   parseRotateEventWebhookCredentialInput,
   parseUpdateEventWebhookInput,
   type ConfigurationBackupProject,
+  type ModelGenerationSettings,
+  type ModelProviderType,
   type ProductEvent,
+  type PromptCacheTtl,
   type SessionResolvedAgentVersion,
   type SessionResolvedDelegate,
   type SessionResolvedSkill,
@@ -998,6 +1003,62 @@ const settingsSeed: SettingsData = {
  * Deterministic stand-in for the provider catalog. It carries only public
  * metadata; the demo adapter never holds a provider credential.
  */
+function demoPromptCacheTtls(
+  providerType: ModelProviderType | null | undefined,
+  model: string,
+  settings?: ModelGenerationSettings | null,
+): readonly PromptCacheTtl[] {
+  if (!providerType) return [];
+  const prefix = `${providerType}/`;
+  const catalogId = model.startsWith(prefix)
+    ? model.slice(prefix.length)
+    : undefined;
+  if (!catalogId) return [];
+  if (providerType === "anthropic") return ["1h"];
+  if (providerType === "bedrock")
+    return catalogId.toLowerCase().includes("claude") ? ["1h"] : [];
+  if (providerType === "openai") {
+    if (/^(?:gpt-5\.6-|gpt-6(?:\.[12])?-(?!.*-healthcare))/u.test(catalogId))
+      return ["12h"];
+    if (
+      [
+        "gpt-4.1",
+        "gpt-5",
+        "gpt-5.1",
+        "gpt-5.2",
+        "gpt-5.4",
+        "gpt-5.5",
+        "gpt-5.5-pro",
+      ].includes(catalogId)
+    )
+      return ["24h"];
+    return [];
+  }
+  if (isOpenRouterProviderType(providerType)) {
+    if (
+      catalogId.startsWith("anthropic/claude-") ||
+      catalogId.startsWith("~anthropic/claude-")
+    )
+      return ["1h"];
+    if (
+      catalogId.startsWith("@preset/") &&
+      settings != null &&
+      "apiFormat" in settings &&
+      settings.apiFormat === "anthropic-messages"
+    )
+      return ["1h"];
+    if (
+      catalogId.startsWith("openai/") &&
+      /^openai\/(?:gpt-5\.6-|gpt-6(?:\.[12])?-(?!.*-healthcare))/u.test(
+        catalogId,
+      )
+    )
+      return ["12h"];
+    return [];
+  }
+  return [];
+}
+
 const modelCatalogSeed: readonly ModelCatalogEntry[] = [
   {
     providerType: "openrouter",
@@ -1007,6 +1068,7 @@ const modelCatalogSeed: readonly ModelCatalogEntry[] = [
     contextWindow: 200_000,
     maxOutputTokens: 64_000,
     reasoning: true,
+    promptCacheTtls: ["1h"],
     listPrice: {
       inputUsdPerMillion: 3,
       cachedInputUsdPerMillion: 0.3,
@@ -1017,12 +1079,24 @@ const modelCatalogSeed: readonly ModelCatalogEntry[] = [
   },
   {
     providerType: "openrouter",
+    model: "openrouter/@preset/anthropic-byok",
+    catalogId: "@preset/anthropic-byok",
+    name: "Preset: Anthropic BYOK",
+    contextWindow: null,
+    maxOutputTokens: null,
+    reasoning: false,
+    promptCacheTtls: [],
+    suggestedApiFormat: "anthropic-messages",
+  },
+  {
+    providerType: "openrouter",
     model: "openrouter/openai/gpt-5.1",
     catalogId: "openai/gpt-5.1",
     name: "GPT-5.1",
     contextWindow: 400_000,
     maxOutputTokens: 128_000,
     reasoning: true,
+    promptCacheTtls: [],
   },
   {
     providerType: "openrouter",
@@ -1032,6 +1106,7 @@ const modelCatalogSeed: readonly ModelCatalogEntry[] = [
     contextWindow: 1_048_576,
     maxOutputTokens: 16_384,
     reasoning: false,
+    promptCacheTtls: [],
   },
   {
     providerType: "openrouter-eu",
@@ -1041,6 +1116,7 @@ const modelCatalogSeed: readonly ModelCatalogEntry[] = [
     contextWindow: 200_000,
     maxOutputTokens: 64_000,
     reasoning: true,
+    promptCacheTtls: ["1h"],
   },
   {
     providerType: "openrouter-eu",
@@ -1050,6 +1126,7 @@ const modelCatalogSeed: readonly ModelCatalogEntry[] = [
     contextWindow: 131_072,
     maxOutputTokens: null,
     reasoning: false,
+    promptCacheTtls: [],
   },
   {
     providerType: "openai",
@@ -1060,6 +1137,7 @@ const modelCatalogSeed: readonly ModelCatalogEntry[] = [
     maxOutputTokens: null,
     reasoning: false,
     runtimeSupported: false,
+    promptCacheTtls: [],
   },
   {
     providerType: "openai",
@@ -1072,6 +1150,7 @@ const modelCatalogSeed: readonly ModelCatalogEntry[] = [
     adaptiveThinking: false,
     thinkingCanBeDisabled: false,
     effortLevels: ["low", "medium", "high", "xhigh", "max"],
+    promptCacheTtls: ["12h"],
   },
   {
     providerType: "openai",
@@ -1081,6 +1160,7 @@ const modelCatalogSeed: readonly ModelCatalogEntry[] = [
     contextWindow: 1_050_000,
     maxOutputTokens: 128_000,
     reasoning: true,
+    promptCacheTtls: ["12h"],
   },
   {
     providerType: "openai",
@@ -1090,6 +1170,7 @@ const modelCatalogSeed: readonly ModelCatalogEntry[] = [
     contextWindow: 400_000,
     maxOutputTokens: 128_000,
     reasoning: true,
+    promptCacheTtls: ["24h"],
   },
   {
     providerType: "anthropic",
@@ -1102,6 +1183,7 @@ const modelCatalogSeed: readonly ModelCatalogEntry[] = [
     adaptiveThinking: true,
     thinkingCanBeDisabled: true,
     effortLevels: ["low", "medium", "high", "xhigh", "max"],
+    promptCacheTtls: ["1h"],
   },
   {
     providerType: "xai",
@@ -1114,6 +1196,7 @@ const modelCatalogSeed: readonly ModelCatalogEntry[] = [
     adaptiveThinking: false,
     thinkingCanBeDisabled: false,
     effortLevels: ["low", "medium", "high", "xhigh"],
+    promptCacheTtls: [],
   },
   {
     providerType: "bedrock",
@@ -1123,6 +1206,7 @@ const modelCatalogSeed: readonly ModelCatalogEntry[] = [
     contextWindow: 1_000_000,
     maxOutputTokens: 64_000,
     reasoning: true,
+    promptCacheTtls: ["1h"],
   },
 ];
 
@@ -3106,6 +3190,13 @@ export class DemoConsoleApi implements ConsoleApi {
         ...preset,
         price: this.#currentPresetPrice(preset.id),
         limits: this.#currentPresetLimits(preset.id),
+        promptCacheTtls: [
+          ...demoPromptCacheTtls(
+            preset.providerType,
+            preset.model,
+            preset.settings,
+          ),
+        ],
       })),
       credentialEncryptionConfigured: true,
     };
@@ -3135,16 +3226,27 @@ export class DemoConsoleApi implements ConsoleApi {
     input: SetModelPresetLimitsInput,
   ): Promise<ModelPresetLimits> {
     this.#guard();
-    if (!this.#modelPresets.some((preset) => preset.id === presetId))
-      throw new Error("Model preset not found.");
-    return structuredClone(this.#addPresetLimits(presetId, input));
+    const preset = this.#modelPresets.find((entry) => entry.id === presetId);
+    if (!preset) throw new Error("Model preset not found.");
+    const supportedTtls = demoPromptCacheTtls(
+      preset.providerType,
+      preset.model,
+      preset.settings,
+    );
+    return structuredClone(
+      this.#addPresetLimits(presetId, input, supportedTtls),
+    );
   }
 
-  #assertPresetLimits(input: SetModelPresetLimitsInput): void {
+  #assertPresetLimits(
+    input: SetModelPresetLimitsInput,
+    supportedTtls: readonly PromptCacheTtl[],
+  ): void {
     const {
       contextWindow,
       maxOutputTokens,
       maxPromptCachePrefixChars = null,
+      promptCacheTtl = null,
     } = input;
     if (
       contextWindow !== null &&
@@ -3182,17 +3284,27 @@ export class DemoConsoleApi implements ConsoleApi {
       throw new Error(
         `The prompt cache prefix limit must be a whole number from 1 to ${MODEL_PRESET_MAX_PROMPT_CACHE_PREFIX_CHARS_MAX.toLocaleString("en-US")} characters.`,
       );
+    if (
+      promptCacheTtl !== null &&
+      (!PROMPT_CACHE_TTLS.includes(promptCacheTtl) ||
+        !supportedTtls.includes(promptCacheTtl))
+    )
+      throw new Error(
+        `Selected model does not support prompt cache lifetime ${promptCacheTtl}`,
+      );
   }
 
   #addPresetLimits(
     presetId: string,
     input: SetModelPresetLimitsInput,
+    supportedTtls: readonly PromptCacheTtl[],
   ): ModelPresetLimits {
-    this.#assertPresetLimits(input);
+    this.#assertPresetLimits(input, supportedTtls);
     const {
       contextWindow,
       maxOutputTokens,
       maxPromptCachePrefixChars = null,
+      promptCacheTtl = null,
     } = input;
     this.#counter += 1;
     const now = new Date(
@@ -3209,6 +3321,7 @@ export class DemoConsoleApi implements ConsoleApi {
       contextWindow,
       maxOutputTokens,
       maxPromptCachePrefixChars,
+      promptCacheTtl,
       createdByPrincipalId: principalId,
       createdAt: now,
     };
@@ -3859,6 +3972,12 @@ export class DemoConsoleApi implements ConsoleApi {
       throw new Error(
         "Selected model requires verified runtime metadata before creating a preset",
       );
+    const providerType =
+      this.#modelProviders.find((entry) => entry.id === input.providerId)
+        ?.providerType ?? null;
+    const supportedTtls = [
+      ...demoPromptCacheTtls(providerType, input.model, input.settings ?? null),
+    ];
     this.#counter += 1;
     const created: ModelPreset = {
       id: `44444444-4444-4444-8444-${String(this.#counter).padStart(12, "0")}`,
@@ -3868,9 +3987,7 @@ export class DemoConsoleApi implements ConsoleApi {
       displayName: input.displayName,
       origin: "project",
       providerId: input.providerId,
-      providerType:
-        this.#modelProviders.find((entry) => entry.id === input.providerId)
-          ?.providerType ?? null,
+      providerType,
       model: input.model,
       routing: input.routing,
       settings: input.settings ?? null,
@@ -3878,8 +3995,9 @@ export class DemoConsoleApi implements ConsoleApi {
       available: true,
       createdByPrincipalId: principalId,
       createdAt: new Date().toISOString(),
+      promptCacheTtls: supportedTtls,
     };
-    if (input.limits) this.#assertPresetLimits(input.limits);
+    if (input.limits) this.#assertPresetLimits(input.limits, supportedTtls);
     this.#modelPresets = [...this.#modelPresets, created];
     const price = input.price
       ? this.#addPresetPrice(created.id ?? "", input.price)
@@ -3888,8 +4006,9 @@ export class DemoConsoleApi implements ConsoleApi {
       input.limits &&
       (input.limits.contextWindow !== null ||
         input.limits.maxOutputTokens !== null ||
-        (input.limits.maxPromptCachePrefixChars ?? null) !== null)
-        ? this.#addPresetLimits(created.id ?? "", input.limits)
+        (input.limits.maxPromptCachePrefixChars ?? null) !== null ||
+        (input.limits.promptCacheTtl ?? null) !== null)
+        ? this.#addPresetLimits(created.id ?? "", input.limits, supportedTtls)
         : null;
     return structuredClone({ ...created, price, limits });
   }
@@ -4072,6 +4191,7 @@ export class DemoConsoleApi implements ConsoleApi {
                     contextWindow: limits.contextWindow,
                     maxOutputTokens: limits.maxOutputTokens,
                     maxPromptCachePrefixChars: limits.maxPromptCachePrefixChars,
+                    promptCacheTtl: limits.promptCacheTtl,
                     createdAt: limits.createdAt,
                   })),
               },

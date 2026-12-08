@@ -1275,3 +1275,23 @@ test("prompt cache prefix limit migration adds the preset column and widens stor
   assert.match(sql, /CHECK \(initial_prefix_chars BETWEEN 0 AND 2000000\)/u);
   assert.doesNotMatch(sql, /DROP TABLE|DELETE FROM|UPDATE oao\./u);
 });
+
+test("prompt cache ttl migration adds the ttl column and allows OpenRouter API format settings", async () => {
+  const sql = await readFile(
+    new URL(
+      "../../migrations/0071_model_preset_prompt_cache_ttl.sql",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  assert.match(sql, /ALTER TABLE oao\.model_preset_limits/u);
+  assert.match(sql, /ADD COLUMN prompt_cache_ttl text/u);
+  assert.match(sql, /CHECK \(prompt_cache_ttl IN \('1h', '12h', '24h'\)\)/u);
+  assert.match(
+    sql,
+    /CREATE OR REPLACE FUNCTION oao\.is_valid_model_generation_settings/u,
+  );
+  assert.match(sql, /ARRAY\['apiFormat'\]::text\[\]/u);
+  assert.match(sql, /IN \('responses', 'anthropic-messages'\)/u);
+  assert.doesNotMatch(sql, /DROP TABLE|DELETE FROM|UPDATE oao\./u);
+});

@@ -2871,6 +2871,11 @@ describe("management console", () => {
     ).toBeInTheDocument();
     await user.clear(prefix);
     await user.type(prefix, "800000");
+    const ttlSelect = dialog.getByRole("combobox", {
+      name: "Prompt cache lifetime",
+    });
+    expect(ttlSelect).toBeEnabled();
+    await user.selectOptions(ttlSelect, "1h");
     await user.clear(dialog.getByRole("textbox", { name: "Preset key" }));
     await user.type(
       dialog.getByRole("textbox", { name: "Preset key" }),
@@ -2884,6 +2889,50 @@ describe("management console", () => {
     expect(created?.limits?.contextWindow).toBe(200_000);
     expect(created?.limits?.maxOutputTokens).toBe(32_000);
     expect(created?.limits?.maxPromptCachePrefixChars).toBe(800_000);
+    expect(created?.limits?.promptCacheTtl).toBe("1h");
+  });
+
+  it("auto-selects Anthropic Messages for an Anthropic OpenRouter saved preset and unlocks 1-hour caching", async () => {
+    const user = userEvent.setup();
+    const api = new DemoConsoleApi({ eventDelayMs: 60_000 });
+    renderConsole("/models", api);
+    await user.click(
+      await screen.findByRole("button", { name: "Add model preset" }),
+    );
+    const dialog = within(
+      screen.getByRole("dialog", { name: "Add model preset" }),
+    );
+    await user.click(dialog.getByRole("combobox", { name: "Model" }));
+    await user.click(
+      await screen.findByRole("option", { name: /Preset: Anthropic BYOK/u }),
+    );
+    const apiFormat = dialog.getByRole("combobox", { name: "API format" });
+    expect(apiFormat).toHaveValue("anthropic-messages");
+    const ttl = dialog.getByRole("combobox", { name: "Prompt cache lifetime" });
+    expect(ttl).toBeEnabled();
+    await user.selectOptions(ttl, "1h");
+
+    // Switching back to Responses disables the dropdown and resets the lifetime.
+    await user.selectOptions(apiFormat, "responses");
+    expect(ttl).toBeDisabled();
+    expect(ttl).toHaveValue("");
+
+    // Switching back to Anthropic Messages lets the user pick 1h and save.
+    await user.selectOptions(apiFormat, "anthropic-messages");
+    expect(ttl).toBeEnabled();
+    await user.selectOptions(ttl, "1h");
+    await user.clear(dialog.getByRole("textbox", { name: "Preset key" }));
+    await user.type(
+      dialog.getByRole("textbox", { name: "Preset key" }),
+      "anthropic-byok-1h-v1",
+    );
+    await user.click(dialog.getByRole("button", { name: "Add model preset" }));
+    await screen.findByText("anthropic-byok-1h-v1");
+    const created = (await api.listModelPresets()).data.find(
+      (preset) => preset.key === "anthropic-byok-1h-v1",
+    );
+    expect(created?.settings).toEqual({ apiFormat: "anthropic-messages" });
+    expect(created?.limits?.promptCacheTtl).toBe("1h");
   });
 
   it("changes a preset's limits from its next run and lists their history", async () => {

@@ -8,7 +8,10 @@ import type {
   ModelPresetPrice,
   ModelPriceRates,
   ModelRoutingPolicy,
+  OpenRouterApiFormat,
+  OpenRouterModelGenerationSettings,
   ProjectModelProvider,
+  PromptCacheTtl,
   ProjectSandboxProvider,
   ProjectStorageProvider,
   SandboxSnapshotEntry,
@@ -56,7 +59,10 @@ export type {
   ModelPresetPrice,
   ModelPriceRates,
   ModelRoutingPolicy,
+  OpenRouterApiFormat,
+  OpenRouterModelGenerationSettings,
   ProjectModelProvider,
+  PromptCacheTtl,
   ProjectSandboxProvider,
   ProjectStorageProvider,
   SandboxSnapshotEntry,
@@ -131,14 +137,15 @@ export interface CreateModelPresetInput {
 }
 
 /**
- * A preset's context window and output limit (in tokens) and cached prompt
- * prefix limit (in characters). A null value uses the model's catalog value or
- * OAO's default.
+ * A preset's context window and output limit (in tokens), cached prompt prefix
+ * limit (in characters), and extended prompt cache lifetime. A null value uses
+ * the model's catalog value or provider default.
  */
 export interface SetModelPresetLimitsInput {
   readonly contextWindow: number | null;
   readonly maxOutputTokens: number | null;
   readonly maxPromptCachePrefixChars?: number | null;
+  readonly promptCacheTtl?: PromptCacheTtl | null;
 }
 
 export interface SetModelPresetPriceInput extends ModelPriceRates {

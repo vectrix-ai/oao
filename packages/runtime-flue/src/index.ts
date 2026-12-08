@@ -70,6 +70,7 @@ import {
   type ModelProviderType,
   type ModelGenerationSettings,
   type ModelRoutingPolicy,
+  type PromptCacheTtl,
 } from "@oao/contracts";
 import type {
   PgClient,
@@ -1981,7 +1982,7 @@ export function ManagedAgent(): string {
   // newer limits between this run's admission and its render.
   rememberRunModelLimits(delivery.runId, preset.limits);
   useModel(preset.model, {
-    ...(preset.settings
+    ...(preset.settings && "effort" in preset.settings
       ? {
           thinkingLevel:
             preset.settings.effort === "none"
@@ -2578,14 +2579,18 @@ export async function modelCallPricing(
       readonly cacheRead: number;
       readonly cacheWrite: number;
       readonly total: number;
+      readonly totalFromProvider?: boolean;
     };
   },
   startedAt: Date,
   model: string,
+  promptCacheTtl?: PromptCacheTtl | null,
 ): Promise<{
   readonly costMicrounits: number;
   readonly snapshot: Record<string, PublicValue>;
 }> {
+  const ttl = promptCacheTtl ?? null;
+  const ttlSnapshot = ttl ? { cacheWriteTtl: ttl } : {};
   const price = await findRunModelPresetPrice(transaction, {
     organizationId: dispatch.organization_id,
     projectId: dispatch.project_id,
@@ -2593,9 +2598,17 @@ export async function modelCallPricing(
     at: startedAt,
   });
   if (price) {
+    const adjustedUsage: ModelUsageCounts =
+      ttl === "1h" && usage.cacheWrite > 0 && (usage.cacheWrite1h ?? 0) === 0
+        ? { ...usage, cacheWrite1h: usage.cacheWrite }
+        : ttl === "12h" &&
+            usage.cacheWrite > 0 &&
+            (usage.cacheWrite12h ?? 0) === 0
+          ? { ...usage, cacheWrite12h: usage.cacheWrite }
+          : usage;
     const { costMicrounits, costByKind, tier, longContext } = priceModelCall(
       price.rates,
-      usage,
+      adjustedUsage,
     );
     return {
       costMicrounits,
@@ -2609,12 +2622,30 @@ export async function modelCallPricing(
         cacheWriteUsdPerMillion: tier.cacheWriteUsdPerMillion,
         outputUsdPerMillion: tier.outputUsdPerMillion,
         longContext,
+        ...ttlSnapshot,
       },
     };
   }
-  const costMicrounits = Math.round(usage.cost.total * 1_000_000);
+  const cacheWriteMultiplier =
+    ttl === "12h" && usage.cacheWrite > 0 && usage.cost.cacheWrite > 0
+      ? 2
+      : ttl === "1h" &&
+          usage.cacheWrite > 0 &&
+          (usage.cacheWrite1h ?? 0) === 0 &&
+          usage.cost.cacheWrite > 0
+        ? 1.6
+        : 1;
+  const adjustedCacheWriteCost = usage.cost.cacheWrite * cacheWriteMultiplier;
+  const adjustedTotalCost =
+    usage.cost.totalFromProvider === true
+      ? usage.cost.total
+      : usage.cost.total + (adjustedCacheWriteCost - usage.cost.cacheWrite);
+  const costMicrounits = Math.round(adjustedTotalCost * 1_000_000);
   if (costMicrounits === 0)
-    return { costMicrounits, snapshot: { model, source: "none" } };
+    return {
+      costMicrounits,
+      snapshot: { model, source: "none", ...ttlSnapshot },
+    };
   return {
     costMicrounits,
     snapshot: {
@@ -2624,9 +2655,10 @@ export async function modelCallPricing(
       costByKind: {
         inputMicrounits: Math.round(usage.cost.input * 1_000_000),
         cacheReadMicrounits: Math.round(usage.cost.cacheRead * 1_000_000),
-        cacheWriteMicrounits: Math.round(usage.cost.cacheWrite * 1_000_000),
+        cacheWriteMicrounits: Math.round(adjustedCacheWriteCost * 1_000_000),
         outputMicrounits: Math.round(usage.cost.output * 1_000_000),
       },
+      ...ttlSnapshot,
     },
   };
 }
@@ -5656,6 +5688,8 @@ export class RuntimeProjection {
         const attempt = Number(
           (attemptResult.rows[0] as { attempt: string }).attempt,
         );
+        const promptCacheTtl =
+          runModelLimits.get(runtimeDispatch.run_id)?.promptCacheTtl ?? null;
         const pricing = usage
           ? await modelCallPricing(
               transaction,
@@ -5663,6 +5697,7 @@ export class RuntimeProjection {
               usage,
               timing.startedAt,
               event.request.requestedModel,
+              promptCacheTtl,
             )
           : {
               costMicrounits: 0,
@@ -6897,6 +6932,7 @@ interface ProjectModelPresetRow {
   limits_id: string | null;
   context_window: number | null;
   max_output_tokens: number | null;
+  prompt_cache_ttl: PromptCacheTtl | null;
   limits_created_at: Date | null;
 }
 
@@ -6941,14 +6977,14 @@ export function createProjectModelPresetActivator(input: {
                     c.encryption_tag,c.encryption_key_version,
                     (c.archived_at IS NOT NULL) AS provider_removed,
                     l.id AS limits_id,l.context_window,l.max_output_tokens,
-                    l.created_at AS limits_created_at
+                    l.prompt_cache_ttl,l.created_at AS limits_created_at
              FROM oao.project_model_presets p
              JOIN oao.project_model_providers c
                ON c.organization_id=p.organization_id
               AND c.id=p.provider_id
              LEFT JOIN LATERAL (
                SELECT latest.id,latest.context_window,latest.max_output_tokens,
-                      latest.created_at
+                      latest.prompt_cache_ttl,latest.created_at
                  FROM oao.model_preset_limits latest
                 WHERE latest.organization_id=p.organization_id
                   AND latest.project_id=p.project_id
@@ -7008,6 +7044,7 @@ export function createProjectModelPresetActivator(input: {
                 id: row.limits_id,
                 contextWindow: row.context_window,
                 maxOutputTokens: row.max_output_tokens,
+                promptCacheTtl: row.prompt_cache_ttl ?? null,
                 createdAt:
                   row.limits_created_at instanceof Date
                     ? row.limits_created_at.toISOString()

@@ -1401,22 +1401,25 @@ test("a model preset price is complete, non-negative, and may have long-context 
   );
 });
 
-test("preset limits are optional token and cached-prefix counts, with the output not above the window", () => {
+test("preset limits are optional token, cached-prefix, and cache-lifetime settings, with output not above window", () => {
   assert.deepEqual(parseSetModelPresetLimitsInput({}), {
     contextWindow: null,
     maxOutputTokens: null,
     maxPromptCachePrefixChars: null,
+    promptCacheTtl: null,
   });
   assert.deepEqual(
     parseSetModelPresetLimitsInput({
       contextWindow: 250_000,
       maxOutputTokens: 128_000,
       maxPromptCachePrefixChars: 800_000,
+      promptCacheTtl: "1h",
     }),
     {
       contextWindow: 250_000,
       maxOutputTokens: 128_000,
       maxPromptCachePrefixChars: 800_000,
+      promptCacheTtl: "1h",
     },
   );
   assert.deepEqual(
@@ -1425,6 +1428,7 @@ test("preset limits are optional token and cached-prefix counts, with the output
       contextWindow: null,
       maxOutputTokens: 64_000,
       maxPromptCachePrefixChars: null,
+      promptCacheTtl: null,
     },
   );
   assert.deepEqual(
@@ -1433,8 +1437,17 @@ test("preset limits are optional token and cached-prefix counts, with the output
       contextWindow: null,
       maxOutputTokens: null,
       maxPromptCachePrefixChars: 2_000_000,
+      promptCacheTtl: null,
     },
   );
+  for (const ttl of ["1h", "12h", "24h"] as const) {
+    assert.deepEqual(parseSetModelPresetLimitsInput({ promptCacheTtl: ttl }), {
+      contextWindow: null,
+      maxOutputTokens: null,
+      maxPromptCachePrefixChars: null,
+      promptCacheTtl: ttl,
+    });
+  }
   for (const input of [
     { contextWindow: 1_023 },
     { contextWindow: 10_000_001 },
@@ -1446,6 +1459,10 @@ test("preset limits are optional token and cached-prefix counts, with the output
     { maxPromptCachePrefixChars: 2_000_001 },
     { maxPromptCachePrefixChars: 800_000.5 },
     { maxPromptCachePrefixChars: "800000" },
+    { promptCacheTtl: "5m" },
+    { promptCacheTtl: "30m" },
+    { promptCacheTtl: "long" },
+    { promptCacheTtl: 3600 },
     { contextWindow: 100_000, maxOutputTokens: 100_001 },
     { contextWindow: "250000" },
     { contextWindow: 250_000, other: true },
@@ -1454,6 +1471,19 @@ test("preset limits are optional token and cached-prefix counts, with the output
       () => parseSetModelPresetLimitsInput(input),
       JSON.stringify(input),
     );
+  // OpenRouter saved preset API format settings parse cleanly.
+  const openrouterPreset = parseCreateModelPresetInput({
+    key: "anthropic-byok-v1",
+    displayName: "Anthropic BYOK",
+    providerId: "11111111-1111-4111-8111-111111111111",
+    model: "openrouter/@preset/anthropic-byok",
+    settings: { apiFormat: "anthropic-messages" },
+    limits: { promptCacheTtl: "1h" },
+  });
+  assert.deepEqual(openrouterPreset.settings, {
+    apiFormat: "anthropic-messages",
+  });
+  assert.equal(openrouterPreset.limits?.promptCacheTtl, "1h");
   // A preset created without limits reads as none.
   const created = parseCreateModelPresetInput({
     key: "sol-v1",

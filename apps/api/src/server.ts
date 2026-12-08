@@ -13,6 +13,7 @@ import {
   listOpenAIModelCatalog,
   listOpenRouterModelCatalog,
   listXAIModelCatalog,
+  supportedPromptCacheTtls,
 } from "@oao/models-openrouter";
 import { McpRemoteClient, allowPrivateMcpNetwork } from "@oao/mcp-remote";
 import { allowPrivateWebhookNetwork } from "@oao/event-webhooks";
@@ -146,6 +147,7 @@ const app = createApiApp({
       }
       return isApprovedCatalogModel(model, providerType);
     },
+    promptCacheTtls: supportedPromptCacheTtls,
   },
   sandboxSnapshotCatalog: {
     listSnapshots: listDaytonaSnapshots,

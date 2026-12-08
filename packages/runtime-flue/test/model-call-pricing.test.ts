@@ -126,3 +126,87 @@ test("says so when nothing can price the call", async () => {
   assert.equal(pricing.costMicrounits, 0);
   assert.equal(pricing.snapshot.source, "none");
 });
+
+test("prices extended 1h and 12h cache writes and records cacheWriteTtl in the snapshot", async () => {
+  // 1h without a provider split attributes all cache writes to 2x input rate.
+  const oneHour = await modelCallPricing(
+    database([presetPrice]),
+    dispatch,
+    usage,
+    new Date(),
+    "anthropic/claude-sonnet-4.6",
+    "1h",
+  );
+  // 14*2 + 1052*10 + 85753*0.1 + 26232*(2*2)
+  assert.equal(oneHour.costMicrounits, 124_051);
+  assert.equal(oneHour.snapshot.cacheWriteTtl, "1h");
+
+  // When the provider already reports cacheWrite1h, respect that split.
+  const splitOneHour = await modelCallPricing(
+    database([presetPrice]),
+    dispatch,
+    { ...usage, cacheWrite1h: 10_000 },
+    new Date(),
+    "anthropic/claude-sonnet-4.6",
+    "1h",
+  );
+  // 14*2 + 1052*10 + 85753*0.1 + 16232*2.5 + 10000*4
+  assert.equal(splitOneHour.costMicrounits, 99_703);
+  assert.equal(splitOneHour.snapshot.cacheWriteTtl, "1h");
+
+  // 12h prices cache writes at 2.5x input rate.
+  const twelveHour = await modelCallPricing(
+    database([presetPrice]),
+    dispatch,
+    usage,
+    new Date(),
+    "openai/gpt-6.1-sol",
+    "12h",
+  );
+  // 14*2 + 1052*10 + 85753*0.1 + 26232*(2*2.5)
+  assert.equal(twelveHour.costMicrounits, 150_283);
+  assert.equal(twelveHour.snapshot.cacheWriteTtl, "12h");
+
+  // Catalog-priced 12h scales cacheWrite cost by 2x (2.5x / 1.25x).
+  const catalogTwelveHour = await modelCallPricing(
+    database([]),
+    dispatch,
+    usage,
+    new Date(),
+    "openai/gpt-6.1-sol",
+    "12h",
+  );
+  assert.equal(catalogTwelveHour.costMicrounits, 650_000);
+  assert.equal(catalogTwelveHour.snapshot.cacheWriteTtl, "12h");
+  assert.equal(
+    (catalogTwelveHour.snapshot.costByKind as Record<string, number>)
+      .cacheWriteMicrounits,
+    300_000,
+  );
+
+  // Catalog-priced 1h scales cacheWrite cost by 1.6x (2x / 1.25x) when pi saw no split,
+  // but keeps OpenRouter provider-reported totals unchanged.
+  const catalogOneHour = await modelCallPricing(
+    database([]),
+    dispatch,
+    usage,
+    new Date(),
+    "anthropic/claude-sonnet-4.6",
+    "1h",
+  );
+  assert.equal(catalogOneHour.costMicrounits, 590_000);
+  assert.equal(catalogOneHour.snapshot.cacheWriteTtl, "1h");
+
+  const providerTotal = await modelCallPricing(
+    database([]),
+    dispatch,
+    {
+      ...usage,
+      cost: { ...usage.cost, total: 0.77, totalFromProvider: true },
+    },
+    new Date(),
+    "openai/gpt-6.1-sol",
+    "12h",
+  );
+  assert.equal(providerTotal.costMicrounits, 770_000);
+});

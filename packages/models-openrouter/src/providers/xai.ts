@@ -101,6 +101,7 @@ export async function listXAIModelCatalog(input: {
           adaptiveThinking: false,
           thinkingCanBeDisabled: false,
           effortLevels: [...effortLevels],
+          promptCacheTtls: [],
         },
       ];
     })
@@ -121,6 +122,7 @@ export function listXAIStaticCatalog(): readonly ModelCatalogEntry[] {
         model,
         thinkingCanBeDisabled: false,
         effortLevels: xaiReasoningEffortLevels(model.id, model),
+        promptCacheTtls: [],
       }),
     );
 }
@@ -254,7 +256,11 @@ export function createXAIProjectProvider(
     },
   });
   if (!input.settings) return provider;
-  if ("thinking" in input.settings || "mode" in input.settings)
+  if (
+    "thinking" in input.settings ||
+    "mode" in input.settings ||
+    "apiFormat" in input.settings
+  )
     throw new TypeError("xAI model presets require xAI settings");
   if (!model.reasoning)
     throw new TypeError(

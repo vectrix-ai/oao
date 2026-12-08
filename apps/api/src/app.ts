@@ -52,9 +52,11 @@ import {
   type CreateProjectModelProviderInput,
   type ManagedAgentPublicationConfig,
   type ModelCatalogEntry,
+  type ModelGenerationSettings,
   type McpCredential,
   type McpCredentialTestResult,
   type ModelProviderType,
+  type PromptCacheTtl,
   type SandboxSnapshotEntry,
   type SessionDetailSection,
   type SessionPromptCache,
@@ -157,6 +159,12 @@ export interface ModelCatalogPort {
     providerType?: ModelProviderType,
     input?: { readonly apiKey?: string },
   ): Promise<boolean> | boolean;
+  /** Extended prompt cache lifetimes supported for a provider/model/settings combination. */
+  promptCacheTtls?(
+    providerType: ModelProviderType,
+    model: string,
+    settings?: ModelGenerationSettings | null,
+  ): readonly PromptCacheTtl[];
 }
 
 /** Provider adapter for credential-scoped sandbox snapshot discovery. */
@@ -5645,11 +5653,26 @@ function registerModelPresetRoutes(
       const prices = await currentModelPresetPrices(tx, actor, presetIds);
       const limits = await currentModelPresetLimits(tx, actor, presetIds);
       const project = (rows(result) as Readonly<Record<string, unknown>>[]).map(
-        (preset) => ({
-          ...preset,
-          price: prices.get(String(preset.id)) ?? null,
-          limits: limits.get(String(preset.id)) ?? null,
-        }),
+        (preset) => {
+          const providerType = preset.providerType as ModelProviderType | null;
+          const model = String(preset.model);
+          const settings =
+            (preset.settings as ModelGenerationSettings | null) ?? null;
+          return {
+            ...preset,
+            price: prices.get(String(preset.id)) ?? null,
+            limits: limits.get(String(preset.id)) ?? null,
+            promptCacheTtls: providerType
+              ? [
+                  ...(catalog.promptCacheTtls?.(
+                    providerType,
+                    model,
+                    settings,
+                  ) ?? []),
+                ]
+              : [],
+          };
+        },
       );
       const page = pagination(project, limit, "createdAt");
       const projectKeys = new Set(await listProjectModelPresetKeys(tx, actor));
@@ -5758,11 +5781,18 @@ function registerModelPresetRoutes(
             if (
               isOpenRouterProviderType(providerType) &&
               input.settings !== null
-            )
-              throw new HttpApiError(
-                "bad_request",
-                "OpenRouter model presets do not support direct generation settings",
-              );
+            ) {
+              if (!("apiFormat" in input.settings))
+                throw new HttpApiError(
+                  "bad_request",
+                  "OpenRouter model presets do not support direct generation settings",
+                );
+              if (!input.model.startsWith(`${providerType}/@preset/`))
+                throw new HttpApiError(
+                  "bad_request",
+                  "OpenRouter API format settings are only supported on saved @preset models",
+                );
+            }
             const settings =
               providerType === "openai"
                 ? (input.settings ?? DEFAULT_OPENAI_MODEL_GENERATION_SETTINGS)
@@ -5806,7 +5836,11 @@ function registerModelPresetRoutes(
                 "Bedrock model presets do not support direct generation settings",
               );
             if (providerType === "xai" && settings !== null) {
-              if ("thinking" in settings || "mode" in settings)
+              if (
+                "thinking" in settings ||
+                "mode" in settings ||
+                "apiFormat" in settings
+              )
                 throw new HttpApiError(
                   "bad_request",
                   "xAI model presets require xAI generation settings",
@@ -5872,6 +5906,21 @@ function registerModelPresetRoutes(
                   "Claude Opus 5 cannot disable thinking at xhigh or max effort",
                 );
             }
+            const supportedTtls = [
+              ...(catalog.promptCacheTtls?.(
+                providerType,
+                input.model,
+                settings,
+              ) ?? []),
+            ];
+            if (
+              input.limits?.promptCacheTtl != null &&
+              !supportedTtls.includes(input.limits.promptCacheTtl)
+            )
+              throw new HttpApiError(
+                "bad_request",
+                `Selected model does not support prompt cache lifetime ${input.limits.promptCacheTtl}`,
+              );
             assertPublicPayload({
               key: input.key,
               displayName: input.displayName,
@@ -5928,7 +5977,8 @@ function registerModelPresetRoutes(
               input.limits &&
               (input.limits.contextWindow !== null ||
                 input.limits.maxOutputTokens !== null ||
-                input.limits.maxPromptCachePrefixChars !== null)
+                input.limits.maxPromptCachePrefixChars !== null ||
+                input.limits.promptCacheTtl !== null)
                 ? await insertModelPresetLimits(tx, {
                     tenant: actor,
                     presetId,
@@ -5942,7 +5992,12 @@ function registerModelPresetRoutes(
               resourceId: presetId,
               detail: { key: input.key, model: input.model },
             });
-            return { ...preset, price, limits };
+            return {
+              ...preset,
+              price,
+              limits,
+              promptCacheTtls: supportedTtls,
+            };
           },
         });
         c.header("idempotency-replayed", String(response.replayed));
@@ -6119,7 +6174,7 @@ function registerModelPresetRoutes(
       } catch {
         throw new HttpApiError(
           "bad_request",
-          "contextWindow must be null or an integer from 1024 to 10000000, maxOutputTokens null or an integer from 1 to 1000000, maxPromptCachePrefixChars null or an integer from 1 to 2000000, and maxOutputTokens not larger than contextWindow",
+          "contextWindow must be null or an integer from 1024 to 10000000, maxOutputTokens null or an integer from 1 to 1000000, maxPromptCachePrefixChars null or an integer from 1 to 2000000, promptCacheTtl null or one of 1h, 12h, 24h, and maxOutputTokens not larger than contextWindow",
         );
       }
       return dependencies.store.transaction(
@@ -6132,15 +6187,38 @@ function registerModelPresetRoutes(
             hash: requestHash(body),
             status: 201,
             execute: async () => {
-              const preset = await tx.query<{ preset_key: string }>(
-                `SELECT preset_key FROM oao.project_model_presets
-                  WHERE organization_id=$1 AND project_id=$2 AND id=$3
-                    AND archived_at IS NULL`,
+              const preset = await tx.query<{
+                preset_key: string;
+                model: string;
+                settings: ModelGenerationSettings | null;
+                provider_type: ModelProviderType | null;
+              }>(
+                `SELECT p.preset_key,p.model,p.settings,c.provider_type
+                   FROM oao.project_model_presets p
+                   LEFT JOIN oao.project_model_providers c
+                     ON c.organization_id=p.organization_id
+                    AND c.id=p.provider_id
+                  WHERE p.organization_id=$1 AND p.project_id=$2 AND p.id=$3
+                    AND p.archived_at IS NULL`,
                 [actor.organizationId, actor.projectId, presetId],
               );
-              const key = preset.rows[0]?.preset_key;
-              if (key === undefined)
+              const presetRow = preset.rows[0];
+              if (!presetRow)
                 throw new HttpApiError("not_found", "Model preset not found");
+              if (input.promptCacheTtl !== null) {
+                const supportedTtls = presetRow.provider_type
+                  ? (catalog.promptCacheTtls?.(
+                      presetRow.provider_type,
+                      presetRow.model,
+                      presetRow.settings,
+                    ) ?? [])
+                  : [];
+                if (!supportedTtls.includes(input.promptCacheTtl))
+                  throw new HttpApiError(
+                    "bad_request",
+                    `Selected model does not support prompt cache lifetime ${input.promptCacheTtl}`,
+                  );
+              }
               const limits = await insertModelPresetLimits(tx, {
                 tenant: actor,
                 presetId,
@@ -6152,10 +6230,11 @@ function registerModelPresetRoutes(
                 resourceType: "model_preset",
                 resourceId: presetId,
                 detail: {
-                  key,
+                  key: presetRow.preset_key,
                   contextWindow: limits.contextWindow,
                   maxOutputTokens: limits.maxOutputTokens,
                   maxPromptCachePrefixChars: limits.maxPromptCachePrefixChars,
+                  promptCacheTtl: limits.promptCacheTtl,
                 },
               });
               return limits;

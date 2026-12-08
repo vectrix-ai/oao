@@ -1786,7 +1786,7 @@ export const OAO_MCP_TOOL_CATALOG: readonly OaoMcpToolDescriptor[] = [
     name: "list_model_preset_limits",
     title: "List model preset limits",
     description:
-      "Lists a model preset's context window, output limit, and prompt cache prefix limit history, newest first. The newest applies.",
+      "Lists a model preset's context window, output limit, prompt cache prefix limit, and prompt cache lifetime history, newest first. The newest applies.",
     scopes: ["agent:read"],
     readOnly: true,
   },
@@ -1794,7 +1794,7 @@ export const OAO_MCP_TOOL_CATALOG: readonly OaoMcpToolDescriptor[] = [
     name: "set_model_preset_limits",
     title: "Set model preset limits",
     description:
-      "Sets a model preset's context window and output limit in tokens (from its next run on) and prompt cache prefix limit in characters (for new sessions), without a new agent version. A null limit uses the model's catalog value or OAO's default.",
+      "Sets a model preset's context window and output limit in tokens, prompt cache lifetime (from its next run on), and prompt cache prefix limit in characters (for new sessions), without a new agent version. A null limit uses the model's catalog value or provider default.",
     scopes: ["project:admin"],
     readOnly: false,
   },
@@ -2569,10 +2569,25 @@ export const XAIModelGenerationSettingsSchema = v.strictObject({
   effort: v.picklist(["low", "medium", "high", "xhigh"]),
 });
 
+/**
+ * Request format for OpenRouter saved presets (`@preset/<slug>`), where the
+ * slug alone does not identify the upstream provider.
+ */
+export const OPENROUTER_API_FORMATS = [
+  "responses",
+  "anthropic-messages",
+] as const;
+export const OpenRouterApiFormatSchema = v.picklist(OPENROUTER_API_FORMATS);
+
+export const OpenRouterModelGenerationSettingsSchema = v.strictObject({
+  apiFormat: OpenRouterApiFormatSchema,
+});
+
 export const ModelGenerationSettingsSchema = v.union([
   OpenAIModelGenerationSettingsSchema,
   AnthropicModelGenerationSettingsSchema,
   XAIModelGenerationSettingsSchema,
+  OpenRouterModelGenerationSettingsSchema,
 ]);
 
 export const DEFAULT_OPENAI_MODEL_GENERATION_SETTINGS = Object.freeze({
@@ -3547,6 +3562,10 @@ const ModelMaxPromptCachePrefixCharsSchema = v.pipe(
   v.maxValue(MODEL_PRESET_MAX_PROMPT_CACHE_PREFIX_CHARS_MAX),
 );
 
+/** Extended prompt cache lifetimes a model preset can request from its provider. */
+export const PROMPT_CACHE_TTLS = ["1h", "12h", "24h"] as const;
+export const PromptCacheTtlSchema = v.picklist(PROMPT_CACHE_TTLS);
+
 const ModelPresetLimitEntries = {
   /**
    * The tokens a model call may hold, input and output together. Flue
@@ -3561,6 +3580,11 @@ const ModelPresetLimitEntries = {
    * default ({@link PROMPT_CACHE_PREFIX_MAX_LENGTH}).
    */
   maxPromptCachePrefixChars: v.nullable(ModelMaxPromptCachePrefixCharsSchema),
+  /**
+   * Extended prompt cache lifetime requested from the provider. Null keeps the
+   * provider's default lifetime.
+   */
+  promptCacheTtl: v.nullable(PromptCacheTtlSchema),
 };
 
 function outputFitsContextWindow(limits: {
@@ -3575,8 +3599,9 @@ function outputFitsContextWindow(limits: {
 }
 
 /**
- * A preset's own context window, output limit, and prompt cache prefix limit.
- * A null one leaves the model's catalog value or OAO's default in place.
+ * A preset's own context window, output limit, prompt cache prefix limit, and
+ * prompt cache lifetime. A null one leaves the model's catalog value or
+ * provider default in place.
  */
 export const ModelPresetLimitValueEntries = {
   contextWindow: v.optional(ModelPresetLimitEntries.contextWindow, null),
@@ -3585,6 +3610,7 @@ export const ModelPresetLimitValueEntries = {
     ModelPresetLimitEntries.maxPromptCachePrefixChars,
     null,
   ),
+  promptCacheTtl: v.optional(ModelPresetLimitEntries.promptCacheTtl, null),
 };
 
 export const ModelPresetLimitValuesSchema = v.pipe(
@@ -3719,6 +3745,8 @@ export const ModelPresetSchema = v.object({
   price: v.optional(v.nullable(ModelPresetPriceSchema)),
   /** The limits in effect now; null when none were ever set. */
   limits: v.optional(v.nullable(ModelPresetLimitsSchema)),
+  /** Extended prompt cache lifetimes this preset's provider/model supports. */
+  promptCacheTtls: v.optional(v.array(PromptCacheTtlSchema)),
 });
 
 export const CreateModelPresetInputSchema = v.strictObject({
@@ -3768,6 +3796,10 @@ export const ModelCatalogEntrySchema = v.object({
   ),
   /** The provider's list price where OAO knows it, to prefill a new preset. */
   listPrice: v.optional(ModelPriceRatesSchema),
+  /** Extended prompt cache lifetimes supported by this provider and model. */
+  promptCacheTtls: v.optional(v.array(PromptCacheTtlSchema)),
+  /** Suggested OpenRouter API format for a saved `@preset/<slug>`, when known. */
+  suggestedApiFormat: v.optional(OpenRouterApiFormatSchema),
 });
 
 export function parseCreateProjectInput(input: unknown): CreateProjectInput {
@@ -4033,6 +4065,13 @@ export type RotateProjectStorageProviderCredentialInput = v.InferOutput<
   typeof RotateProjectStorageProviderCredentialInputSchema
 >;
 export type ModelPreset = v.InferOutput<typeof ModelPresetSchema>;
+export type PromptCacheTtl = v.InferOutput<typeof PromptCacheTtlSchema>;
+export type OpenRouterApiFormat = v.InferOutput<
+  typeof OpenRouterApiFormatSchema
+>;
+export type OpenRouterModelGenerationSettings = v.InferOutput<
+  typeof OpenRouterModelGenerationSettingsSchema
+>;
 export type ModelGenerationSettings = v.InferOutput<
   typeof ModelGenerationSettingsSchema
 >;
@@ -4233,6 +4272,11 @@ const BackupModelPresetSchema = v.strictObject({
           /** Absent in backups made before cached prefix limits existed. */
           maxPromptCachePrefixChars: v.optional(
             ModelPresetLimitEntries.maxPromptCachePrefixChars,
+            null,
+          ),
+          /** Absent in backups made before prompt cache lifetime existed. */
+          promptCacheTtl: v.optional(
+            ModelPresetLimitEntries.promptCacheTtl,
             null,
           ),
           createdAt: TimestampSchema,
