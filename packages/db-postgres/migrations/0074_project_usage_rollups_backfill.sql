@@ -1,7 +1,7 @@
 -- Non-blocking historical backfill for oao.model_usage_hourly and
 -- oao.model_usage_daily.
 --
--- Runs in its own transaction after 0072_project_usage_rollups.sql has already
+-- Runs in its own transaction after 0073_project_usage_rollups.sql has already
 -- committed the trigger, so this migration takes only ACCESS SHARE locks on
 -- oao.model_invocations, oao.runs, and oao.agent_versions. Historical rows are
 -- written exclusively to reserved shard 4 while the live trigger writes shards

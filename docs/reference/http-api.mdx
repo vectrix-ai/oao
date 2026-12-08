@@ -968,9 +968,10 @@ orchestration](/concepts/multi-agent-orchestration#safety-checks).
 | `GET`  | `/projects/{projectId}/usage/dashboard`                   | Get pre-aggregated project cost and prompt cache dashboard metrics. |
 | `GET`  | `/projects/{projectId}/sessions/{sessionId}/files`        | List files in the latest persisted workspace backup.                |
 | `GET`  | `/projects/{projectId}/sessions/{sessionId}/files/{path}` | Download one persisted workspace file.                              |
-| `POST` | `/projects/{projectId}/sessions/{sessionId}/runs`         | Submit a later message after the latest run settles.                |
+| `POST` | `/projects/{projectId}/sessions/{sessionId}/runs`         | Submit a run, or steer, queue, or interrupt an active session run.  |
 | `GET`  | `/projects/{projectId}/runs/{runId}`                      | Read one run.                                                       |
 | `POST` | `/projects/{projectId}/runs/{runId}/cancel`               | Record cancellation intent and drain safely.                        |
+| `POST` | `/projects/{projectId}/runs/{runId}/messages`             | Send a mid-run steering or interrupt message to a specific run.     |
 | `GET`  | `/projects/{projectId}/runs/{runId}/messages`             | Page through public messages for a run.                             |
 | `GET`  | `/projects/{projectId}/runs/{runId}/timeline`             | Page through the safe timing waterfall.                             |
 
@@ -1040,6 +1041,67 @@ stream](/reference/events) (using `?from=now` when starting a live UI without a
 saved cursor), or receive [event
 webhooks](/integrations/event-webhooks), and read the session detail once
 afterwards.
+
+When `include` is omitted or names `transcript` or `pendingWork`,
+`GET /sessions/{sessionId}` also returns `steeringMessages` (each mid-run
+steering record on the session, including its `state` and `waitingOn`). Each
+user entry in `transcript` and `GET /runs/{runId}/messages` carries
+`deliveryKind` (`"initial"` or `"steer"`) and `steeringMessageId` when it was
+injected mid-run, with only that message's own `files`.
+
+### Mid-run steering, queued runs, and interruption
+
+By default, `POST /projects/{projectId}/sessions/{sessionId}/runs` rejects a
+new message with `409 conflict` while the session has an unsettled run
+(`mode: "reject"`). Pass `mode` to control delivery while a run is active:
+
+| `mode`        | Behavior when the session has an active or queued run                                                                                                                                                                                                        | Extra scopes required                                     |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------- |
+| `"reject"`    | Default. Returns `409 conflict`.                                                                                                                                                                                                                             | None (`run:create`)                                       |
+| `"steer"`     | Injects the message into the active run at its next turn boundary. If the session is idle or the run finishes without being cancelled, creates a new run; if the target run is cancelled, queued steering messages are cancelled (`run.steering_cancelled`). | `approval:resolve` only if `cancelPendingApprovals: true` |
+| `"queue"`     | Appends a follow-up `queued` run on the same thread without cancelling active work. Queued runs execute in FIFO order.                                                                                                                                       | None (`run:create`)                                       |
+| `"interrupt"` | Requests cancellation of the active run and queues a priority replacement run (`queue_priority = 1`) ahead of regular queued runs.                                                                                                                           | `run:cancel`                                              |
+
+When `mode: "steer"` attaches to an active run, the response (`202 Accepted`)
+returns the active run object with `steeringMessage` attached. When
+`mode: "interrupt"` requests cancellation of an active run, the response
+returns the new queued run with `interruptedRunId`; sending another
+`mode: "interrupt"` while the active run is still draining preserves already
+queued runs and appends another priority-1 replacement in FIFO order.
+
+To target one specific run directly, use
+`POST /projects/{projectId}/runs/{runId}/messages` (`Idempotency-Key`
+required, returns `202 Accepted`):
+
+```json
+{
+  "message": "Switch the quote to CHF instead of EUR.",
+  "mode": "steer",
+  "onSettled": "reject",
+  "cancelPendingApprovals": false
+}
+```
+
+- `mode`: `"steer"` (default) joins the target run at its next turn boundary;
+  `"interrupt"` (requires `run:cancel`) cancels the target run and creates a
+  high-priority replacement run (`state: "promoted"` with `run` attached).
+- `onSettled`: `"reject"` (default) returns `409 conflict` if the target run is
+  already settled (or cancels the steering record if the run finishes before
+  joining); `"create_run"` promotes the message to a new queued run on the same
+  session if the target run has settled or finishes before the steer joins
+  (if the target run is cancelled, queued steering records are cancelled with
+  `run.steering_cancelled` instead of promoted).
+- `cancelPendingApprovals`: defaults to `false`. Plain steering never
+  auto-denies approvals; if the run is blocked on a pending approval, the
+  steering record is queued with `waitingOn: "approval"` (or `"tool_call"` /
+  `"delegation"` for other waits) and applies as soon as that wait resolves.
+  Setting `cancelPendingApprovals: true` (requires `approval:resolve`) denies
+  pending non-expired approvals on the target run **after** the steering message
+  is durably queued in Flue so the run resumes immediately with the steering
+  instruction.
+
+In `@oao/sdk-js`, pass `mode` and `cancelPendingApprovals` to `submitRun`, or
+call `client.sendRunMessage(projectId, runId, input, { idempotencyKey })`.
 
 ### Read usage and cost
 

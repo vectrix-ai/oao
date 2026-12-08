@@ -784,11 +784,16 @@ function workspaceFiles(
   for (const message of transcript) {
     const runId = text(message.runId);
     if (!runId) continue;
+    const steeringMessageId = text(message.steeringMessageId);
     const attachments = Array.isArray(message.files) ? message.files : [];
     for (const item of attachments) {
       const attachment = record(item);
       const name = text(attachment.fileName ?? attachment.name);
-      const file = workspacePath(`.oao/attachments/${runId}/${name}`);
+      const file = workspacePath(
+        steeringMessageId
+          ? `.oao/attachments/${runId}/steering/${steeringMessageId}/${name}`
+          : `.oao/attachments/${runId}/${name}`,
+      );
       if (!file) continue;
       const existing = files.get(file.path);
       const storageProviderId = text(attachment.storageProviderId);
@@ -884,6 +889,36 @@ function resolvedVersions(value: unknown): SessionVersionResolution | null {
   }
 }
 
+const TERMINAL_RUN_STATES = new Set([
+  "completed",
+  "failed",
+  "cancelled",
+  "timed_out",
+]);
+const IN_FLIGHT_RUN_STATES = new Set([
+  "running",
+  "waiting_for_tool",
+  "waiting_for_approval",
+]);
+
+function selectActiveRun(
+  runs: readonly Readonly<Record<string, unknown>>[],
+  latestRunId: string,
+): Readonly<Record<string, unknown>> {
+  const inFlight = runs.find((run) =>
+    IN_FLIGHT_RUN_STATES.has(text(run.state)),
+  );
+  if (inFlight) return inFlight;
+  const unsettled =
+    runs.find(
+      (run) =>
+        !TERMINAL_RUN_STATES.has(text(run.state)) &&
+        !run.cancellationRequestedAt,
+    ) ?? runs.find((run) => !TERMINAL_RUN_STATES.has(text(run.state)));
+  if (unsettled) return unsettled;
+  return runs.find((run) => text(run.id) === latestRunId) ?? runs.at(-1) ?? {};
+}
+
 function sessionDetail(
   value: Readonly<Record<string, unknown>>,
 ): SessionDetail {
@@ -894,6 +929,8 @@ function sessionDetail(
     : [];
   const debug = record(value.debug);
   const latestRunId = text(value.latestRunId ?? value.runId ?? runs.at(-1)?.id);
+  const activeRun = selectActiveRun(runs, latestRunId);
+  const activeRunId = text(activeRun.id, latestRunId);
   const latestRun =
     runs.find((run) => text(run.id) === latestRunId) ?? runs.at(-1) ?? {};
   const transcript: TimelineEvent[] = transcriptRecords.map(
@@ -911,12 +948,19 @@ function sessionDetail(
           };
         },
       );
+      const deliveryKind = text(message.deliveryKind);
       return {
         id: text(message.id, `message-${index}`),
         kind: timelineKind(role),
         source: "message",
         title:
-          role === "user" ? "User" : role === "tool" ? "Tool" : "Assistant",
+          role === "user"
+            ? deliveryKind === "steer"
+              ? "User (steer)"
+              : "User"
+            : role === "tool"
+              ? "Tool"
+              : "Assistant",
         summary: text(message.redactedContent, "Redacted message"),
         createdAt: text(message.createdAt, summary.createdAt),
         durationMs: null,
@@ -1374,20 +1418,29 @@ function sessionDetail(
       });
     });
   }
-  const settled = ["completed", "failed", "cancelled", "timed_out"].includes(
-    summary.status,
-  );
+  const activeRunState = text(activeRun.state);
+  const hasUnsettledRun =
+    runs.length > 0
+      ? runs.some((run) => !TERMINAL_RUN_STATES.has(text(run.state)))
+      : !TERMINAL_RUN_STATES.has(summary.status);
+  const effectiveStatus =
+    activeRunState && !TERMINAL_RUN_STATES.has(activeRunState)
+      ? (activeRunState as SessionDetail["status"])
+      : summary.status;
   return {
     ...summary,
-    runId: latestRunId,
+    status: effectiveStatus,
+    runId: activeRunId,
     ...(value.model ? { model: text(value.model) } : {}),
     agentVersion: numeric(value.agentVersion),
     startedAt: text(value.startedAt ?? latestRun.createdAt, summary.createdAt),
-    completedAt: value.completedAt
-      ? text(value.completedAt)
-      : latestRun.settledAt
-        ? text(latestRun.settledAt)
-        : null,
+    completedAt: hasUnsettledRun
+      ? null
+      : value.completedAt
+        ? text(value.completedAt)
+        : latestRun.settledAt
+          ? text(latestRun.settledAt)
+          : null,
     attempt: Math.max(
       1,
       ...(
@@ -1403,7 +1456,7 @@ function sessionDetail(
     ]),
     workspaceFiles: workspaceFiles(debug, transcriptRecords),
     capabilities: {
-      canCancel: !settled,
+      canCancel: hasUnsettledRun,
       canResume: false,
       canBranchReplay: false,
     },
@@ -1458,6 +1511,52 @@ function sessionDetail(
     suggestion: sessionSuggestion(value.suggestion),
     runs,
     transcript: transcriptRecords,
+    steeringMessages: (Array.isArray(value.steeringMessages)
+      ? value.steeringMessages
+      : []
+    ).map((entry) => {
+      const steer = record(entry);
+      const rawState = text(steer.state, "queued");
+      const state =
+        rawState === "queued" ||
+        rawState === "dispatched" ||
+        rawState === "applied" ||
+        rawState === "promoted" ||
+        rawState === "cancelled"
+          ? rawState
+          : "queued";
+      const rawWaitingOn = steer.waitingOn;
+      const waitingOn =
+        rawWaitingOn === "approval" ||
+        rawWaitingOn === "tool_call" ||
+        rawWaitingOn === "delegation"
+          ? rawWaitingOn
+          : null;
+      return {
+        id: text(steer.id),
+        organizationId: text(steer.organizationId),
+        projectId: text(steer.projectId),
+        runId: text(steer.runId),
+        threadId: text(steer.threadId),
+        sessionId: text(steer.sessionId, summary.id),
+        messageId: text(steer.messageId),
+        createdByPrincipalId: text(steer.createdByPrincipalId),
+        mode: text(steer.mode) === "interrupt" ? "interrupt" : "steer",
+        onSettled:
+          text(steer.onSettled) === "create_run" ? "create_run" : "reject",
+        cancelPendingApprovals: steer.cancelPendingApprovals === true,
+        state,
+        waitingOn,
+        promotedRunId:
+          typeof steer.promotedRunId === "string" ? steer.promotedRunId : null,
+        redactedContent: text(steer.redactedContent),
+        createdAt: text(steer.createdAt, summary.createdAt),
+        dispatchedAt:
+          typeof steer.dispatchedAt === "string" ? steer.dispatchedAt : null,
+        appliedAt: typeof steer.appliedAt === "string" ? steer.appliedAt : null,
+        updatedAt: text(steer.updatedAt, summary.createdAt),
+      };
+    }),
     pendingWork: Array.isArray(value.pendingWork)
       ? value.pendingWork.map(record)
       : [],
@@ -2167,6 +2266,10 @@ export class HttpConsoleApi implements ConsoleApi {
         body: JSON.stringify({
           message: input.message,
           ...(input.files?.length ? { files: input.files } : {}),
+          ...(input.mode ? { mode: input.mode } : {}),
+          ...(input.cancelPendingApprovals
+            ? { cancelPendingApprovals: true }
+            : {}),
         }),
       },
     );
@@ -2188,7 +2291,7 @@ export class HttpConsoleApi implements ConsoleApi {
       throw new Error(
         `${action.replaceAll("-", " ")} is deferred in the local MVP.`,
       );
-    // Cancelling needs only the latest run, not the transcript or debug.
+    // Cancelling selects the active run from the session's runs list.
     const session = await this.getSession(id, { include: ["runs"] });
     await this.#projectRequest(
       `/runs/${encodeURIComponent(session.runId)}/cancel`,

@@ -2699,11 +2699,39 @@ describe("management console", () => {
       await screen.findByText("Now summarize only the renewal exceptions."),
     ).toBeInTheDocument();
     expect(await screen.findByText("renewal.json")).toBeInTheDocument();
-    // The composer's own attachment list is cleared once the message sends.
+    // The composer's own attachment list is cleared once the message sends,
+    // and the composer stays unlocked in live delivery mode for steering, queuing, or interrupting.
     expect(
       screen.queryByRole("button", { name: "Remove renewal.json" }),
     ).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Message")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Message")).toBeInTheDocument();
+    expect(screen.getByLabelText("Delivery mode")).toHaveValue("steer");
+  });
+
+  it("steers an active run and allows opt-in approval denial when waiting for approval", async () => {
+    const user = userEvent.setup();
+    renderConsole("/sessions/session_01J5QTXE7W9M2R6C4A8K3N1P0V");
+    const modeSelect = await screen.findByLabelText("Delivery mode");
+    expect(modeSelect).toHaveValue("steer");
+    const checkbox = screen.getByRole("checkbox", {
+      name: /Deny pending approvals/i,
+    });
+    expect(checkbox).not.toBeChecked();
+    await user.click(checkbox);
+    expect(checkbox).toBeChecked();
+
+    const message = screen.getByLabelText("Message");
+    await user.type(message, "Skip the refund and send a credit note instead.");
+    await user.click(screen.getByRole("button", { name: "Steer" }));
+
+    expect(
+      await screen.findByText(
+        "Skip the refund and send a credit note instead.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByLabelText("Pending steering messages"),
+    ).toBeInTheDocument();
   });
 
   it("minimizes the composer on narrow viewports and reopens it on demand", async () => {

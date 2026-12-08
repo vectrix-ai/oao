@@ -8,12 +8,17 @@ import {
   ModelCatalogEntrySchema,
   PLATFORM_MAX_TURNS,
   EventStreamFromSchema,
+  ManagedRunDeliverySchema,
+  MessageSchema,
+  ProductEventKindSchema,
   ProductEventSchema,
   ProjectMemberSchema,
   CreateProjectMemberInputSchema,
   UpdateProjectMemberInputSchema,
   PublicPrincipalSchema,
   RunSchema,
+  RunSteeringMessageSchema,
+  RunSubmissionModeSchema,
   SessionWorkspaceFileListSchema,
   SessionSchema,
   ToolCallSchema,
@@ -1601,4 +1606,67 @@ test("OpenRouter EU is its own provider type served by OpenRouter", () => {
   assert.equal(isOpenRouterProviderType("openai"), false);
   assert.equal(isOpenRouterProviderType(undefined), false);
   assert.equal(isOpenRouterProviderType(null), false);
+});
+
+test("run steering contracts validate modes, steering records, delivery envelopes, and event kinds", () => {
+  for (const mode of ["reject", "queue", "steer", "interrupt"]) {
+    assert.equal(v.parse(RunSubmissionModeSchema, mode), mode);
+  }
+  assert.equal(v.safeParse(RunSubmissionModeSchema, "force").success, false);
+
+  const steering = v.parse(RunSteeringMessageSchema, {
+    id,
+    organizationId: id,
+    projectId: id,
+    runId: id,
+    threadId: id,
+    sessionId: id,
+    messageId: id,
+    createdByPrincipalId: id,
+    mode: "steer",
+    onSettled: "create_run",
+    cancelPendingApprovals: false,
+    state: "queued",
+    waitingOn: "approval",
+    promotedRunId: null,
+    redactedContent: "Switch to CHF instead of EUR.",
+    createdAt: timestamp,
+    dispatchedAt: null,
+    appliedAt: null,
+    updatedAt: timestamp,
+  });
+  assert.equal(steering.waitingOn, "approval");
+
+  const message = v.parse(MessageSchema, {
+    id,
+    organizationId: id,
+    projectId: id,
+    threadId: id,
+    runId: id,
+    role: "user",
+    redactedContent: "Switch to CHF instead of EUR.",
+    deliveryKind: "steer",
+    steeringMessageId: id,
+    createdAt: timestamp,
+  });
+  assert.equal(message.deliveryKind, "steer");
+  assert.equal(message.steeringMessageId, id);
+
+  const delivery = v.parse(ManagedRunDeliverySchema, {
+    version: "1",
+    runId: id,
+    sessionId: id,
+    snapshotHash: "a".repeat(64),
+    steeringMessageId: id,
+  });
+  assert.equal(delivery.steeringMessageId, id);
+
+  for (const kind of [
+    "run.steering_queued",
+    "run.steering_applied",
+    "run.steering_promoted",
+    "run.steering_cancelled",
+  ]) {
+    assert.equal(v.parse(ProductEventKindSchema, kind), kind);
+  }
 });

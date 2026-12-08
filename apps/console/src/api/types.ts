@@ -25,6 +25,8 @@ import type {
   EventStreamFrom,
   ProductEvent,
   RunState,
+  RunSteeringMessage,
+  RunSubmissionMode,
   SessionUsage,
   ToolOwner,
   ToolStage,
@@ -103,6 +105,8 @@ export type {
   ConfigurationRestoreCredentialsInput,
   ConfigurationRestorePlan,
   ConfigurationRestoreResult,
+  RunSteeringMessage,
+  RunSubmissionMode,
   SessionVersionResolution,
 };
 
@@ -643,6 +647,7 @@ export interface SessionDetail extends SessionSummary {
   readonly suggestion: { readonly runId: string; readonly text: string } | null;
   readonly runs?: readonly Readonly<Record<string, unknown>>[];
   readonly transcript?: readonly Readonly<Record<string, unknown>>[];
+  readonly steeringMessages?: readonly RunSteeringMessage[];
   readonly pendingWork?: readonly Readonly<Record<string, unknown>>[];
   readonly debug?: Readonly<Record<string, unknown>>;
 }
@@ -912,6 +917,8 @@ export interface ConsoleApi {
     input: {
       readonly message: string;
       readonly files?: readonly RunFileUpload[];
+      readonly mode?: RunSubmissionMode;
+      readonly cancelPendingApprovals?: boolean;
     },
   ): Promise<SessionSummary>;
   runSessionAction(

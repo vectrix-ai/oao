@@ -41,6 +41,13 @@ import type {
   EventWebhook,
   EventWebhookStatus,
   RunFile,
+  RunMessageMode,
+  RunMessageOnSettled,
+  RunSteeringMessage,
+  RunSteeringState,
+  RunSteeringWaitingOn,
+  RunSubmissionMode,
+  MessageDeliveryKind,
   SessionWorkspaceFile,
   SessionWorkspaceFileList,
   SandboxSnapshotEntry,
@@ -121,6 +128,13 @@ export type {
   EventWebhook,
   EventWebhookStatus,
   RunFile,
+  RunMessageMode,
+  RunMessageOnSettled,
+  RunSteeringMessage,
+  RunSteeringState,
+  RunSteeringWaitingOn,
+  RunSubmissionMode,
+  MessageDeliveryKind,
   SessionWorkspaceFile,
   SessionWorkspaceFileList,
   SandboxSnapshotEntry,
@@ -797,7 +811,7 @@ export type CreateSessionInput = (
     readonly promptCache?: SessionPromptCacheInput;
   };
 
-export type RunInput =
+export type RunContentInput =
   | {
       readonly message: string;
       readonly redactedInput?: never;
@@ -813,6 +827,53 @@ export type RunInput =
       readonly redactedInput?: never;
       readonly files: NonEmptyRunFiles;
     };
+
+export type RunInput = RunContentInput & {
+  /**
+   * Delivery policy when the session already has an active or queued run.
+   * Defaults to `"reject"` (`409 conflict`). `"steer"` delivers into the active
+   * run at its next turn boundary, `"queue"` appends a follow-up run, and
+   * `"interrupt"` requests cancellation of the active run and queues a
+   * high-priority replacement run.
+   */
+  readonly mode?: RunSubmissionMode;
+  /**
+   * When `mode` is `"steer"` and the active run is waiting on a tool approval,
+   * setting this to `true` denies pending approvals after the steering message
+   * is queued so the run resumes immediately with the new instruction.
+   * Requires `approval:resolve`.
+   */
+  readonly cancelPendingApprovals?: boolean;
+};
+
+export type SubmitRunResult = Run & {
+  /** Present when `mode: "steer"` attached the submission to an active run. */
+  readonly steeringMessage?: RunSteeringMessage;
+  /** Present when `mode: "interrupt"` requested cancellation of an active run. */
+  readonly interruptedRunId?: string;
+};
+
+export type RunMessageInput = RunContentInput & {
+  /** Delivery mode against the target run. Defaults to `"steer"`. */
+  readonly mode?: RunMessageMode;
+  /**
+   * What to do if the target run is already settled or settles before the
+   * steering message joins. Defaults to `"reject"`; `"create_run"` promotes
+   * the message to a new queued run on the same session.
+   */
+  readonly onSettled?: RunMessageOnSettled;
+  /**
+   * When `mode` is `"steer"` and the target run is waiting on a tool approval,
+   * setting this to `true` denies pending approvals after the steering message
+   * is queued so the run resumes immediately. Requires `approval:resolve`.
+   */
+  readonly cancelPendingApprovals?: boolean;
+};
+
+export type SendRunMessageResult = RunSteeringMessage & {
+  /** Present when the message was promoted to a new run (`interrupt` or `onSettled: "create_run"`). */
+  readonly run?: Run;
+};
 
 /** Response from creating a session and its first queued run atomically. */
 export interface CreatedSession {
@@ -842,6 +903,7 @@ export interface CreatedSession {
 export type SessionDetail = Session & {
   readonly runs?: readonly Run[];
   readonly transcript?: readonly Readonly<Record<string, unknown>>[];
+  readonly steeringMessages?: readonly RunSteeringMessage[];
   readonly timeline?: readonly Readonly<Record<string, unknown>>[];
   readonly pendingWork?: readonly Readonly<Record<string, unknown>>[];
   readonly delegations?: readonly Readonly<Record<string, unknown>>[];

@@ -12,8 +12,8 @@ const adminUrl = process.env.DATABASE_URL;
 // the database but is neither a superuser nor BYPASSRLS.
 const runtimeUrl = process.env.OAO_TEST_RUNTIME_DATABASE_URL;
 const migrations = fileURLToPath(new URL("../../migrations", import.meta.url));
-const ROLLUPS_MIGRATION = "0072_project_usage_rollups.sql";
-const BACKFILL_MIGRATION = "0073_project_usage_rollups_backfill.sql";
+const ROLLUPS_MIGRATION = "0073_project_usage_rollups.sql";
+const BACKFILL_MIGRATION = "0074_project_usage_rollups_backfill.sql";
 
 function withDatabase(url: string, database: string): string {
   const parsed = new URL(url);
@@ -37,7 +37,7 @@ test(
     await admin.query(`DROP DATABASE IF EXISTS ${database}`);
     await admin.query(`CREATE DATABASE ${database} OWNER oao_runtime`);
     const before = await mkdtemp(join(tmpdir(), "oao-rollups-before-"));
-    const withTriggerOnly = await mkdtemp(join(tmpdir(), "oao-rollups-0072-"));
+    const withTriggerOnly = await mkdtemp(join(tmpdir(), "oao-rollups-0073-"));
     const seed = createPool(withDatabase(adminUrl, database));
     const runtime = createPool(withDatabase(runtimeUrl, database));
     t.after(async () => {
@@ -206,12 +206,12 @@ test(
       ],
     );
 
-    // Step 1: Run 0072 alone under the non-superuser, non-BYPASSRLS migration role.
+    // Step 1: Run 0073 alone under the non-superuser, non-BYPASSRLS migration role.
     const triggerInstall = await migrate(runtime, withTriggerOnly);
     assert.deepEqual(triggerInstall.applied, [ROLLUPS_MIGRATION]);
 
-    // Step 2: Simulate a live invocation arriving between 0072 (trigger) and 0073 (backfill).
-    // It must succeed immediately and be counted exactly once after 0073 finishes.
+    // Step 2: Simulate a live invocation arriving between 0073 (trigger) and 0074 (backfill).
+    // It must succeed immediately and be counted exactly once after 0074 finishes.
     await seed.query(
       `INSERT INTO oao.model_invocations (
          organization_id, project_id, id, run_id, attempt, provider_key, model_key, status,
@@ -227,7 +227,7 @@ test(
       [tenantA.orgId, tenantA.projectId, randomUUID(), tenantA.runId, snapshot],
     );
 
-    // Step 3: Execute 0073 inside an open transaction on one connection and
+    // Step 3: Execute 0074 inside an open transaction on one connection and
     // verify a live invocation for the SAME project, agent, model, and hour/day
     // commits immediately on a second connection without blocking or deadlocking.
     const backfillSql = await readFile(
@@ -308,7 +308,7 @@ test(
     );
     assert.equal(hourlyA.rowCount, 1);
     assert.deepEqual(hourlyA.rows[0], {
-      // 3 historical (shard 4) + 1 live between 0072 and 0073 + 1 live during open 0073 = 5 exact
+      // 3 historical (shard 4) + 1 live between 0073 and 0074 + 1 live during open 0074 = 5 exact
       model_calls: "5",
       runs_started: "1",
       cache_read_tokens: "140000",
@@ -378,7 +378,7 @@ test(
       estimated_cache_savings_microunits: "96000",
     });
 
-    // Step 4: Verify steady-state inserts after 0073 update rollups without growing live_handoff.
+    // Step 4: Verify steady-state inserts after 0074 update rollups without growing live_handoff.
     const handoffBefore = await seed.query<{ count: string }>(
       "SELECT count(*)::text AS count FROM oao.model_usage_rollup_live_handoff",
     );

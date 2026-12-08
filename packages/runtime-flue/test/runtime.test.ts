@@ -1693,7 +1693,9 @@ test("permanent Skill activation errors settle admission; transient errors retry
             ],
           };
         if (
-          text.includes("SELECT state,cancellation_requested_at FROM oao.runs")
+          text.includes(
+            "SELECT state,cancellation_requested_at,requested_by_run_id FROM oao.runs",
+          )
         )
           return {
             rowCount: 1,
@@ -1703,6 +1705,7 @@ test("permanent Skill activation errors settle admission; transient errors retry
                 cancellation_requested_at: cancellationRequested
                   ? new Date()
                   : null,
+                requested_by_run_id: null,
               },
             ],
           };
@@ -2004,4 +2007,62 @@ test("a session from before version resolutions runs its pinned links", () => {
       delegates: publication.delegates,
     },
   );
+});
+
+test("steering delivery envelopes preserve steeringMessageId and isolate steering file paths", async () => {
+  const delivery = {
+    version: "1" as const,
+    runId: "00000000-0000-4000-8000-000000000010",
+    sessionId: "00000000-0000-4000-8000-000000000011",
+    snapshotHash: "b".repeat(64),
+    steeringMessageId: "00000000-0000-4000-8000-000000000012",
+  };
+  const file = {
+    id: "00000000-0000-4000-8000-000000000013",
+    name: "amendment.txt",
+    contentType: "text/plain",
+    sizeBytes: 12,
+    sha256: "c".repeat(64),
+    storageProviderId: runFileStorageProviderId,
+    objectKey: `run-files/runs/${delivery.runId}/steering/${delivery.steeringMessageId}/file/amendment.txt`,
+  };
+  const message = createManagedRunDeliveredMessage({
+    delivery,
+    message: "Actually switch to the Swiss tariff.",
+    files: [file],
+  });
+  assert.equal(message.kind, "signal");
+  assert.deepEqual(runtimeTesting.deliveryContext(message), delivery);
+  assert.equal(
+    managedRunFileSandboxPath(
+      delivery.runId,
+      file.name,
+      delivery.steeringMessageId,
+    ),
+    `.oao/attachments/${delivery.runId}/steering/${delivery.steeringMessageId}/${file.name}`,
+  );
+  if (message.kind === "signal") {
+    assert.match(
+      message.body,
+      new RegExp(
+        `\\.oao/attachments/${delivery.runId}/steering/${delivery.steeringMessageId}/${file.name}`,
+        "u",
+      ),
+    );
+  }
+  const images = await prepareManagedRunImages([diagram]);
+  const imageMessage = createManagedRunDeliveredMessage({
+    delivery,
+    message: "Use this revised diagram.",
+    files: [diagram],
+    images,
+  });
+  assert.equal(imageMessage.kind, "user");
+  if (imageMessage.kind === "user") {
+    assert.deepEqual(runtimeTesting.deliveryContext(imageMessage), delivery);
+    assert.match(
+      imageMessage.body,
+      new RegExp(`steeringMessageId="${delivery.steeringMessageId}"`, "u"),
+    );
+  }
 });

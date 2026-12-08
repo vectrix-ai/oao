@@ -1203,6 +1203,51 @@ export const SessionWorkspaceFileListSchema = v.object({
   backedUpAt: v.nullable(TimestampSchema),
   lastRunId: v.nullable(IdSchema),
 });
+export const RunSubmissionModeSchema = v.picklist([
+  "reject",
+  "queue",
+  "steer",
+  "interrupt",
+]);
+export const RunMessageModeSchema = v.picklist(["steer", "interrupt"]);
+export const RunMessageOnSettledSchema = v.picklist(["reject", "create_run"]);
+export const RunSteeringStateSchema = v.picklist([
+  "queued",
+  "dispatched",
+  "applied",
+  "promoted",
+  "cancelled",
+]);
+export const RunSteeringWaitingOnSchema = v.picklist([
+  "approval",
+  "tool_call",
+  "delegation",
+]);
+export const MessageDeliveryKindSchema = v.picklist(["initial", "steer"]);
+
+export const RunSteeringMessageSchema = v.object({
+  id: IdSchema,
+  organizationId: IdSchema,
+  projectId: IdSchema,
+  runId: IdSchema,
+  threadId: IdSchema,
+  sessionId: IdSchema,
+  messageId: IdSchema,
+  createdByPrincipalId: IdSchema,
+  mode: RunMessageModeSchema,
+  onSettled: RunMessageOnSettledSchema,
+  cancelPendingApprovals: v.boolean(),
+  state: RunSteeringStateSchema,
+  waitingOn: v.nullable(RunSteeringWaitingOnSchema),
+  promotedRunId: v.nullable(IdSchema),
+  redactedContent: v.string(),
+  files: v.optional(v.array(RunFileSchema)),
+  createdAt: TimestampSchema,
+  dispatchedAt: v.nullable(TimestampSchema),
+  appliedAt: v.nullable(TimestampSchema),
+  updatedAt: TimestampSchema,
+});
+
 export const MessageSchema = v.object({
   id: IdSchema,
   organizationId: IdSchema,
@@ -1211,6 +1256,8 @@ export const MessageSchema = v.object({
   runId: IdSchema,
   role: MessageRoleSchema,
   redactedContent: v.string(),
+  deliveryKind: v.optional(MessageDeliveryKindSchema),
+  steeringMessageId: v.optional(v.nullable(IdSchema)),
   files: v.optional(v.array(RunFileSchema)),
   createdAt: TimestampSchema,
 });
@@ -1300,6 +1347,10 @@ export const ProductEventKindSchema = v.picklist([
   "run.state_changed",
   "run.cancellation_requested",
   "run.suggestion_created",
+  "run.steering_queued",
+  "run.steering_applied",
+  "run.steering_promoted",
+  "run.steering_cancelled",
   "message.created",
   "tool_call.requested",
   "tool_call.claimed",
@@ -2283,6 +2334,7 @@ export const ManagedRunDeliverySchema = v.object({
   runId: IdSchema,
   sessionId: IdSchema,
   snapshotHash: v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/u)),
+  steeringMessageId: v.optional(IdSchema),
 });
 
 export const ManagedRunInputV1Schema = v.object({
@@ -2452,6 +2504,19 @@ export type Thread = v.InferOutput<typeof ThreadSchema>;
 export type Session = v.InferOutput<typeof SessionSchema>;
 export type RunState = v.InferOutput<typeof RunStateSchema>;
 export type Run = v.InferOutput<typeof RunSchema>;
+export type RunSubmissionMode = v.InferOutput<typeof RunSubmissionModeSchema>;
+export type RunMessageMode = v.InferOutput<typeof RunMessageModeSchema>;
+export type RunMessageOnSettled = v.InferOutput<
+  typeof RunMessageOnSettledSchema
+>;
+export type RunSteeringState = v.InferOutput<typeof RunSteeringStateSchema>;
+export type RunSteeringWaitingOn = v.InferOutput<
+  typeof RunSteeringWaitingOnSchema
+>;
+export type MessageDeliveryKind = v.InferOutput<
+  typeof MessageDeliveryKindSchema
+>;
+export type RunSteeringMessage = v.InferOutput<typeof RunSteeringMessageSchema>;
 export type Message = v.InferOutput<typeof MessageSchema>;
 export type RunFile = v.InferOutput<typeof RunFileSchema>;
 export type SessionWorkspaceFile = v.InferOutput<

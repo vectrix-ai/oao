@@ -106,10 +106,23 @@ follow-up turns. See [Multi-agent orchestration](/concepts/multi-agent-orchestra
 
 ## One active run per session thread
 
-Only one run is admitted to Flue for a thread at a time. Later submissions stay
-in OAO's PostgreSQL queue until the active run settles. This is an MVP safety
-invariant: current Flue cancellation is conversation-wide, so serial admission
-prevents cancelling one run from aborting a different run in the same session.
+Only one run is admitted to Flue for a thread at a time. Serial admission
+prevents cancelling one run from aborting a different run in the same session,
+because Flue cancellation is conversation-wide.
+
+When a session already has an active or queued run, callers choose the delivery
+policy on `POST /sessions/{sessionId}/runs` (or target a specific run with
+`POST /runs/{runId}/messages`):
+
+- **`reject`** (default): returns `409 conflict` until the active run settles.
+- **`steer`**: injects the message into the running agent at its next turn
+  boundary (without cancelling in-flight work or auto-denying approvals unless
+  `cancelPendingApprovals: true` is opted into).
+- **`queue`**: appends a follow-up run in OAO's PostgreSQL queue; queued runs
+  execute automatically in FIFO order once earlier runs settle.
+- **`interrupt`**: requests cancellation of the active run and queues a
+  priority replacement run ahead of regular queued follow-up runs without
+  dropping them.
 
 ## Caller-owned tools
 

@@ -6,12 +6,12 @@
 -- Rows are sharded across 4 live write buckets (0..3) keyed by run_id so
 -- concurrent completions for the same agent/model/hour spread lock contention
 -- across 4 rows while keeping read cardinality tiny. Shard 4 is reserved
--- exclusively for the one-time historical backfill in 0073 so the backfill
+-- exclusively for the one-time historical backfill in 0074 so the backfill
 -- never touches or locks rows written by the live trigger.
 --
 -- This migration installs the tables and trigger in a short transaction so the
 -- ShareRowExclusiveLock taken by CREATE TRIGGER commits immediately. Historical
--- invocations are backfilled in 0073_project_usage_rollups_backfill.sql without
+-- invocations are backfilled in 0074_project_usage_rollups_backfill.sql without
 -- blocking live inserts, using model_usage_rollup_live_handoff for exact
 -- per-invocation deduplication across the handoff window.
 
@@ -186,9 +186,9 @@ CREATE INDEX model_usage_daily_agent_idx
 CREATE INDEX model_usage_daily_model_idx
   ON oao.model_usage_daily (organization_id, project_id, model_key, bucket_day);
 
--- Records invocation IDs rolled up during the handoff between 0072 (trigger
--- installation) and 0073 (non-blocking historical backfill) so every invocation
--- is counted at most once. 0073 replaces record_model_usage_rollup() so steady-
+-- Records invocation IDs rolled up during the handoff between 0073 (trigger
+-- installation) and 0074 (non-blocking historical backfill) so every invocation
+-- is counted at most once. 0074 replaces record_model_usage_rollup() so steady-
 -- state inserts no longer write to this table.
 CREATE TABLE oao.model_usage_rollup_live_handoff (
   organization_id uuid NOT NULL,
@@ -259,8 +259,8 @@ DECLARE
   v_savings_calls bigint := 0;
   v_duration_ms bigint := 0;
 BEGIN
-  -- Claim this invocation in the handoff table while 0073 backfills historical
-  -- rows concurrently; if 0073 already claimed it, skip to avoid double-counting.
+  -- Claim this invocation in the handoff table while 0074 backfills historical
+  -- rows concurrently; if 0074 already claimed it, skip to avoid double-counting.
   INSERT INTO oao.model_usage_rollup_live_handoff (organization_id, project_id, invocation_id)
   VALUES (NEW.organization_id, NEW.project_id, NEW.id)
   ON CONFLICT (organization_id, project_id, invocation_id) DO NOTHING

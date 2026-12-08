@@ -1279,7 +1279,7 @@ test("prompt cache prefix limit migration adds the preset column and widens stor
 test("prompt cache ttl migration adds the ttl column and allows OpenRouter API format settings", async () => {
   const sql = await readFile(
     new URL(
-      "../../migrations/0071_model_preset_prompt_cache_ttl.sql",
+      "../../migrations/0072_model_preset_prompt_cache_ttl.sql",
       import.meta.url,
     ),
     "utf8",
@@ -1298,12 +1298,12 @@ test("prompt cache ttl migration adds the ttl column and allows OpenRouter API f
 
 test("project usage rollups migrations separate trigger install from non-blocking backfill", async () => {
   const schemaSql = await readFile(
-    new URL("../../migrations/0072_project_usage_rollups.sql", import.meta.url),
+    new URL("../../migrations/0073_project_usage_rollups.sql", import.meta.url),
     "utf8",
   );
   const backfillSql = await readFile(
     new URL(
-      "../../migrations/0073_project_usage_rollups_backfill.sql",
+      "../../migrations/0074_project_usage_rollups_backfill.sql",
       import.meta.url,
     ),
     "utf8",
@@ -1333,12 +1333,12 @@ test("project usage rollups migrations separate trigger install from non-blockin
     schemaSql,
     /CREATE TRIGGER model_invocations_usage_rollup\nAFTER INSERT ON oao\.model_invocations/u,
   );
-  // 0072 must commit the trigger quickly without scanning historical rows.
+  // 0073 must commit the trigger quickly without scanning historical rows.
   assert.doesNotMatch(
     schemaSql,
     /FROM oao\.model_invocations|NO FORCE ROW LEVEL SECURITY|DROP TABLE|DELETE FROM|BYPASSRLS/u,
   );
-  // 0073 runs the batched per-tenant backfill without taking write locks on
+  // 0074 runs the batched per-tenant backfill without taking write locks on
   // model_invocations or lifting FORCE ROW LEVEL SECURITY.
   assert.match(backfillSql, /SET LOCAL ROLE oao_auth/u);
   assert.match(backfillSql, /set_config\('oao\.organization_id'/u);
@@ -1357,4 +1357,42 @@ test("project usage rollups migrations separate trigger install from non-blockin
     backfillSql,
     /CREATE TRIGGER|ALTER TABLE|NO FORCE ROW LEVEL SECURITY|DROP TABLE|DELETE FROM|BYPASSRLS/u,
   );
+});
+
+test("run steering migration enforces RLS, priority indexing, cascade cleanup, and steering event kinds", async () => {
+  const sql = await readFile(
+    new URL("../../migrations/0071_run_steering.sql", import.meta.url),
+    "utf8",
+  );
+  assert.match(sql, /queue_priority smallint NOT NULL DEFAULT 0/u);
+  assert.match(sql, /CREATE INDEX runs_thread_queued_idx/u);
+  assert.match(sql, /queue_priority DESC,\s+created_at ASC,\s+id ASC/u);
+  assert.match(sql, /CREATE TABLE oao\.run_steering_messages/u);
+  assert.match(sql, /ON DELETE CASCADE/u);
+  assert.match(
+    sql,
+    /ALTER TABLE oao\.run_steering_messages ENABLE ROW LEVEL SECURITY/u,
+  );
+  assert.match(
+    sql,
+    /ALTER TABLE oao\.run_steering_messages FORCE ROW LEVEL SECURITY/u,
+  );
+  assert.match(
+    sql,
+    /GRANT SELECT, INSERT, UPDATE, DELETE ON oao\.run_steering_messages TO oao_app/u,
+  );
+  assert.match(
+    sql,
+    /ADD COLUMN delivery_kind text NOT NULL DEFAULT 'initial'/u,
+  );
+  assert.match(sql, /ADD COLUMN steering_message_id uuid/u);
+  assert.match(sql, /'steer'/u);
+  for (const kind of [
+    "run.steering_queued",
+    "run.steering_applied",
+    "run.steering_promoted",
+    "run.steering_cancelled",
+  ]) {
+    assert.match(sql, new RegExp(`'${kind.replace(".", "\\.")}'`, "u"));
+  }
 });

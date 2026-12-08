@@ -1537,3 +1537,66 @@ test("client asks for only the session detail sections it names", async () => {
     ["", "?include=runs%2CpendingWork", "?include=none", "?include=none"],
   );
 });
+
+test("client submits runs with delivery modes and sends mid-run steering messages", async () => {
+  const requests: Request[] = [];
+  const client = new OaoClient({
+    baseUrl: "https://api.example.test",
+    apiKey: "oao_test_key",
+    fetch: async (input, init) => {
+      requests.push(new Request(input, init));
+      return Response.json({
+        id: "steer-1",
+        runId: "run-1",
+        state: "queued",
+      });
+    },
+  });
+
+  await client.submitRun(
+    "project-1",
+    "session-1",
+    {
+      message: "Switch to CHF",
+      mode: "steer",
+      cancelPendingApprovals: true,
+    },
+    { idempotencyKey: "submit-steer-1" },
+  );
+  await client.sendRunMessage(
+    "project-1",
+    "run-1",
+    {
+      message: "Use the revised tariff",
+      mode: "steer",
+      onSettled: "create_run",
+      cancelPendingApprovals: false,
+    },
+    { idempotencyKey: "run-msg-1" },
+  );
+
+  assert.equal(
+    requests[0]?.url,
+    "https://api.example.test/v1/projects/project-1/sessions/session-1/runs",
+  );
+  assert.equal(requests[0]?.method, "POST");
+  assert.equal(requests[0]?.headers.get("idempotency-key"), "submit-steer-1");
+  assert.deepEqual(await requests[0]?.json(), {
+    message: "Switch to CHF",
+    mode: "steer",
+    cancelPendingApprovals: true,
+  });
+
+  assert.equal(
+    requests[1]?.url,
+    "https://api.example.test/v1/projects/project-1/runs/run-1/messages",
+  );
+  assert.equal(requests[1]?.method, "POST");
+  assert.equal(requests[1]?.headers.get("idempotency-key"), "run-msg-1");
+  assert.deepEqual(await requests[1]?.json(), {
+    message: "Use the revised tariff",
+    mode: "steer",
+    onSettled: "create_run",
+    cancelPendingApprovals: false,
+  });
+});

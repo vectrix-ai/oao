@@ -3423,16 +3423,92 @@ export class DemoConsoleApi implements ConsoleApi {
 
   async submitMessage(
     id: string,
-    input: {
-      readonly message: string;
-      readonly files?: readonly RunFileUpload[];
-    },
+    input: Parameters<ConsoleApi["submitMessage"]>[1],
   ) {
     const session = this.#sessions.find((item) => item.id === id);
     if (!session) throw new Error("Session not found");
     this.#counter += 1;
     const now = new Date().toISOString();
     const messageId = `message_demo_${this.#counter}`;
+    const settled =
+      session.status === "completed" ||
+      session.status === "failed" ||
+      session.status === "cancelled" ||
+      session.status === "timed_out";
+    if (!settled && input.mode === "steer") {
+      const steeringId = `steer_demo_${this.#counter}`;
+      const waitingOn =
+        session.status === "waiting_for_approval" &&
+        !input.cancelPendingApprovals
+          ? ("approval" as const)
+          : null;
+      const nextStatus =
+        session.status === "waiting_for_approval" &&
+        input.cancelPendingApprovals
+          ? ("running" as const)
+          : session.status;
+      if (input.cancelPendingApprovals) {
+        this.#pending = this.#pending.filter(
+          (item) => !(item.kind === "approval" && item.runId === session.runId),
+        );
+      }
+      const steering = {
+        id: steeringId,
+        organizationId: ORG_ID,
+        projectId: PROJECT_ID,
+        runId: session.runId,
+        threadId: `thread_${session.id}`,
+        sessionId: session.id,
+        messageId,
+        createdByPrincipalId: principalId,
+        mode: "steer" as const,
+        onSettled: "create_run" as const,
+        cancelPendingApprovals: input.cancelPendingApprovals === true,
+        state: "queued" as const,
+        waitingOn,
+        promotedRunId: null,
+        redactedContent: input.message || "Review the attached file(s).",
+        createdAt: now,
+        dispatchedAt: null,
+        appliedAt: null,
+        updatedAt: now,
+      };
+      const updated: SessionDetail = {
+        ...session,
+        status: nextStatus,
+        lastActivityAt: now,
+        steeringMessages: [...(session.steeringMessages ?? []), steering],
+      };
+      this.#sessions = this.#sessions.map((item) =>
+        item.id === id ? updated : item,
+      );
+      return updated;
+    }
+    if (!settled && input.mode === "queue") {
+      const updated: SessionDetail = {
+        ...session,
+        lastActivityAt: now,
+        events: [
+          ...session.events,
+          {
+            id: messageId,
+            kind: "user",
+            title: "User",
+            summary: input.message || "Review the attached file(s).",
+            createdAt: now,
+            durationMs: null,
+            status: "pending",
+            ...(input.files?.length
+              ? { files: demoRunFiles(input.files, messageId) }
+              : {}),
+          },
+        ],
+      };
+      this.#sessions = this.#sessions.map((item) =>
+        item.id === id ? updated : item,
+      );
+      return updated;
+    }
     const updated: SessionDetail = {
       ...session,
       status: "queued",
@@ -3442,6 +3518,7 @@ export class DemoConsoleApi implements ConsoleApi {
       lastActivityAt: now,
       // A newer run voids the previous run's suggestion.
       suggestion: null,
+      steeringMessages: [],
       events: [
         ...session.events,
         {

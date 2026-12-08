@@ -704,6 +704,7 @@ async function storeRunFiles(
   actor: Principal,
   runId: string,
   files: readonly ParsedRunFile[],
+  steeringMessageId?: string,
 ): Promise<{
   readonly files: readonly StoredRunFileManifest[];
   cleanup(): Promise<void>;
@@ -730,7 +731,9 @@ async function storeRunFiles(
   };
   try {
     for (const file of files) {
-      const objectKey = `run-files/runs/${runId}/${file.id}/${file.name}`;
+      const objectKey = steeringMessageId
+        ? `run-files/runs/${runId}/steering/${steeringMessageId}/${file.id}/${file.name}`
+        : `run-files/runs/${runId}/${file.id}/${file.name}`;
       await resolution.store.put({
         tenant: actor,
         key: objectKey,
@@ -754,6 +757,147 @@ async function storeRunFiles(
   }
   return { files: stored, cleanup };
 }
+
+const TERMINAL_RUN_STATES = new Set([
+  "completed",
+  "failed",
+  "cancelled",
+  "timed_out",
+]);
+
+function parseRunSubmissionMode(
+  value: unknown,
+): "reject" | "queue" | "steer" | "interrupt" {
+  if (value === undefined) return "reject";
+  if (
+    value === "reject" ||
+    value === "queue" ||
+    value === "steer" ||
+    value === "interrupt"
+  )
+    return value;
+  throw new HttpApiError(
+    "bad_request",
+    "mode must be one of reject, queue, steer, or interrupt",
+  );
+}
+
+function parseRunMessageMode(value: unknown): "steer" | "interrupt" {
+  if (value === undefined) return "steer";
+  if (value === "steer" || value === "interrupt") return value;
+  throw new HttpApiError("bad_request", "mode must be steer or interrupt");
+}
+
+function parseRunMessageOnSettled(value: unknown): "reject" | "create_run" {
+  if (value === undefined) return "reject";
+  if (value === "reject" || value === "create_run") return value;
+  throw new HttpApiError(
+    "bad_request",
+    "onSettled must be reject or create_run",
+  );
+}
+
+function parseCancelPendingApprovals(value: unknown): boolean {
+  if (value === undefined) return false;
+  if (typeof value === "boolean") return value;
+  throw new HttpApiError(
+    "bad_request",
+    "cancelPendingApprovals must be a boolean",
+  );
+}
+
+async function detectRunWaitingOn(
+  tx: Queryable,
+  actor: Principal,
+  runId: string,
+  ignoreApprovals: boolean,
+): Promise<"approval" | "tool_call" | "delegation" | null> {
+  if (!ignoreApprovals) {
+    const approval = await tx.query(
+      `SELECT 1 FROM oao.approvals
+        WHERE organization_id=$1 AND project_id=$2 AND run_id=$3
+          AND status='pending'
+          AND (expires_at IS NULL OR expires_at > clock_timestamp())
+        LIMIT 1`,
+      [actor.organizationId, actor.projectId, runId],
+    );
+    if (approval.rowCount) return "approval";
+  }
+  const callerTool = await tx.query(
+    `SELECT 1 FROM oao.tool_calls
+      WHERE organization_id=$1 AND project_id=$2 AND run_id=$3
+        AND owner='caller' AND stage IN ('caller_pending','caller_claimed')
+      LIMIT 1`,
+    [actor.organizationId, actor.projectId, runId],
+  );
+  if (callerTool.rowCount) return "tool_call";
+  const delegation = await tx.query(
+    `SELECT 1 FROM oao.delegation_runs link
+       JOIN oao.runs child
+         ON child.organization_id=link.organization_id
+        AND child.project_id=link.project_id
+        AND child.id=link.child_run_id
+      WHERE link.organization_id=$1 AND link.project_id=$2
+        AND link.requested_by_run_id=$3
+        AND child.state NOT IN ('completed','failed','cancelled','timed_out')
+      LIMIT 1`,
+    [actor.organizationId, actor.projectId, runId],
+  );
+  if (delegation.rowCount) return "delegation";
+  return null;
+}
+
+const STEERING_MESSAGE_SELECT = `
+  sm.id,sm.organization_id,sm.project_id,sm.run_id,sm.thread_id,sm.session_id,
+  sm.message_id,sm.created_by_principal_id,sm.mode,sm.on_settled,
+  sm.cancel_pending_approvals,sm.state,
+  CASE
+    WHEN sm.state NOT IN ('queued','dispatched') THEN NULL
+    WHEN NOT sm.cancel_pending_approvals AND EXISTS (
+      SELECT 1 FROM oao.approvals a
+       WHERE a.organization_id=sm.organization_id
+         AND a.project_id=sm.project_id
+         AND a.run_id=sm.run_id
+         AND a.status='pending'
+         AND (a.expires_at IS NULL OR a.expires_at > clock_timestamp())
+    ) THEN 'approval'
+    WHEN EXISTS (
+      SELECT 1 FROM oao.tool_calls tc
+       WHERE tc.organization_id=sm.organization_id
+         AND tc.project_id=sm.project_id
+         AND tc.run_id=sm.run_id
+         AND tc.owner='caller'
+         AND tc.stage IN ('caller_pending','caller_claimed')
+    ) THEN 'tool_call'
+    WHEN EXISTS (
+      SELECT 1 FROM oao.delegation_runs link
+      JOIN oao.runs child
+        ON child.organization_id=link.organization_id
+       AND child.project_id=link.project_id
+       AND child.id=link.child_run_id
+      WHERE link.organization_id=sm.organization_id
+        AND link.project_id=sm.project_id
+        AND link.requested_by_run_id=sm.run_id
+        AND child.state NOT IN ('completed','failed','cancelled','timed_out')
+    ) THEN 'delegation'
+    ELSE NULL
+  END AS waiting_on,
+  sm.promoted_run_id,
+  COALESCE(sm.input_public->>'message','') AS redacted_content,
+  COALESCE((
+    SELECT jsonb_agg(jsonb_build_object(
+      'id',f.value->>'id','organization_id',sm.organization_id,
+      'project_id',sm.project_id,'run_id',sm.run_id,'message_id',sm.message_id,
+      'name',f.value->>'name','content_type',f.value->>'contentType',
+      'size_bytes',(f.value->>'sizeBytes')::int,
+      'sha256',f.value->>'sha256',
+      'storage_provider_id',f.value->>'storageProviderId',
+      'object_key',f.value->>'objectKey','created_at',sm.created_at
+    ) ORDER BY f.ordinality)
+    FROM jsonb_array_elements(COALESCE(sm.input_public->'files','[]'::jsonb))
+      WITH ORDINALITY AS f(value,ordinality)
+  ),'[]'::jsonb) AS files,
+  sm.created_at,sm.dispatched_at,sm.applied_at,sm.updated_at`;
 
 async function publicWorkspaceBackups(
   resolver: ProjectArtifactStoreResolverPort | undefined,
@@ -8475,7 +8619,7 @@ function registerRunRoutes(
           body.transcript = rows(
             await read(
               `SELECT m.id,m.organization_id,m.project_id,m.thread_id,m.run_id,m.role,
-                m.redacted_content,m.created_at,
+                m.redacted_content,m.delivery_kind,m.steering_message_id,m.created_at,
                   CASE WHEN m.role='user' THEN COALESCE((
                     SELECT jsonb_agg(jsonb_build_object(
                       'id',f.value->>'id','organization_id',m.organization_id,
@@ -8486,13 +8630,30 @@ function registerRunRoutes(
                       'storage_provider_id',f.value->>'storageProviderId',
                       'object_key',f.value->>'objectKey','created_at',m.created_at
                     ) ORDER BY f.ordinality)
-                    FROM jsonb_array_elements(COALESCE(r.input_public->'files','[]'::jsonb))
-                      WITH ORDINALITY AS f(value,ordinality)
+                    FROM jsonb_array_elements(
+                      COALESCE(
+                        CASE WHEN m.steering_message_id IS NOT NULL
+                          THEN sm.input_public->'files'
+                          ELSE r.input_public->'files' END,
+                        '[]'::jsonb
+                      )
+                    ) WITH ORDINALITY AS f(value,ordinality)
                   ),'[]'::jsonb) ELSE '[]'::jsonb END AS files
              FROM oao.messages m JOIN oao.runs r
                ON r.organization_id=m.organization_id AND r.project_id=m.project_id AND r.id=m.run_id
+             LEFT JOIN oao.run_steering_messages sm
+               ON sm.organization_id=m.organization_id AND sm.project_id=m.project_id AND sm.id=m.steering_message_id
              WHERE r.organization_id=$1 AND r.project_id=$2 AND r.session_id=$3
              ORDER BY m.created_at,m.id`,
+            ),
+          );
+        if (wants("transcript") || wants("pendingWork"))
+          body.steeringMessages = rows(
+            await read(
+              `SELECT ${STEERING_MESSAGE_SELECT}
+                 FROM oao.run_steering_messages sm
+                WHERE sm.organization_id=$1 AND sm.project_id=$2 AND sm.session_id=$3
+                ORDER BY sm.created_at,sm.id`,
             ),
           );
         if (wants("timeline"))
@@ -9026,6 +9187,31 @@ function registerRunRoutes(
       messageField,
       files,
     );
+    const mode = resumeRunId
+      ? parseRunSubmissionMode(
+          body.mode === undefined || body.mode === "reject"
+            ? "reject"
+            : body.mode,
+        )
+      : parseRunSubmissionMode(body.mode);
+    if (resumeRunId && mode !== "reject")
+      throw new HttpApiError(
+        "bad_request",
+        "mode is not supported on run resume",
+      );
+    const cancelPendingApprovals = parseCancelPendingApprovals(
+      body.cancelPendingApprovals,
+    );
+    if (cancelPendingApprovals && mode !== "steer")
+      throw new HttpApiError(
+        "bad_request",
+        "cancelPendingApprovals is only supported when mode is steer",
+      );
+    const requiredActions: (
+      "run:create" | "run:cancel" | "approval:resolve"
+    )[] = ["run:create"];
+    if (mode === "interrupt") requiredActions.push("run:cancel");
+    if (cancelPendingApprovals) requiredActions.push("approval:resolve");
     const submittedSessionId = resumeRunId
       ? undefined
       : requiredString(c.req.param("sessionId"), "sessionId", 50);
@@ -9033,7 +9219,7 @@ function registerRunRoutes(
     try {
       return await dependencies.store.transaction(
         actor,
-        "run:create",
+        requiredActions,
         async (tx) => {
           const response = await dependencies.store.idempotent(tx, actor, {
             scope: resumeRunId
@@ -9048,10 +9234,37 @@ function registerRunRoutes(
                 | {
                     readonly thread_id: string;
                     readonly agent_version_id: string;
-                    readonly latest_run_state?: string | null;
+                    readonly has_unsettled_run?: boolean;
+                  }
+                | undefined;
+              let activeRun:
+                | {
+                    readonly id: string;
+                    readonly thread_id: string;
+                    readonly session_id: string;
+                    readonly agent_version_id: string;
+                    readonly state: string;
+                    readonly cancellation_requested_at: Date | null;
                   }
                 | undefined;
               if (resumeRunId) {
+                const previousLookup = await tx.query<{
+                  session_id: string;
+                }>(
+                  `SELECT session_id FROM oao.runs
+                    WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
+                  [actor.organizationId, actor.projectId, resumeRunId],
+                );
+                const priorSessionId = previousLookup.rows[0]?.session_id;
+                if (!priorSessionId)
+                  throw new HttpApiError("not_found", "Run not found");
+                // Always lock oao.sessions before oao.runs to prevent deadlocks
+                // with concurrent session/run-message requests.
+                await tx.query(
+                  `SELECT 1 FROM oao.sessions
+                    WHERE organization_id=$1 AND project_id=$2 AND id=$3 FOR UPDATE`,
+                  [actor.organizationId, actor.projectId, priorSessionId],
+                );
                 const previous = await tx.query<{
                   state: string;
                   session_id: string;
@@ -9065,11 +9278,7 @@ function registerRunRoutes(
                 const prior = previous.rows[0];
                 if (!prior)
                   throw new HttpApiError("not_found", "Run not found");
-                if (
-                  !["completed", "failed", "cancelled", "timed_out"].includes(
-                    prior.state,
-                  )
-                )
+                if (!TERMINAL_RUN_STATES.has(prior.state))
                   throw new HttpApiError(
                     "conflict",
                     "Only a settled run can be resumed",
@@ -9080,26 +9289,89 @@ function registerRunRoutes(
                 const session = await tx.query<{
                   thread_id: string;
                   agent_version_id: string;
-                  latest_run_state: string | null;
+                  has_unsettled_run: boolean;
                 }>(
                   `SELECT s.thread_id,s.agent_version_id,
-                      (SELECT r.state::text FROM oao.runs r
-                       WHERE r.organization_id=s.organization_id AND r.project_id=s.project_id
-                         AND r.session_id=s.id ORDER BY r.created_at DESC,r.id DESC LIMIT 1) AS latest_run_state
+                      EXISTS (
+                        SELECT 1 FROM oao.runs r
+                         WHERE r.organization_id=s.organization_id
+                           AND r.project_id=s.project_id
+                           AND r.session_id=s.id
+                           AND r.state NOT IN ('completed','failed','cancelled','timed_out')
+                      ) AS has_unsettled_run
                FROM oao.sessions s WHERE s.organization_id=$1 AND s.project_id=$2 AND s.id=$3 FOR UPDATE`,
                   [actor.organizationId, actor.projectId, sessionId],
                 );
                 parent = session.rows[0];
-                if (
-                  parent?.latest_run_state &&
-                  !["completed", "failed", "cancelled", "timed_out"].includes(
-                    parent.latest_run_state,
-                  )
-                )
+                if (!parent || !sessionId)
+                  throw new HttpApiError("not_found", "Session not found");
+                if (mode === "reject" && parent.has_unsettled_run)
                   throw new HttpApiError(
                     "conflict",
-                    "The session's latest run must settle before another message",
+                    "The session's active run must settle before another message",
                   );
+                if (mode === "steer" || mode === "interrupt") {
+                  // Inspect the thread's admission head (or any in-flight run)
+                  // first — even if cancellation was already requested — so a
+                  // second interrupt while the active run drains never falls
+                  // through and cancels an unrelated queued follow-up.
+                  const headResult = await tx.query<{
+                    id: string;
+                    thread_id: string;
+                    session_id: string;
+                    agent_version_id: string;
+                    state: string;
+                    cancellation_requested_at: Date | null;
+                  }>(
+                    `SELECT r.id,r.thread_id,r.session_id,r.agent_version_id,
+                            r.state::text AS state,r.cancellation_requested_at
+                       FROM oao.runs r
+                       LEFT JOIN oao.thread_admission_heads h
+                         ON h.organization_id=r.organization_id
+                        AND h.project_id=r.project_id
+                        AND h.run_id=r.id
+                      WHERE r.organization_id=$1 AND r.project_id=$2
+                        AND r.session_id=$3
+                        AND r.state NOT IN ('completed','failed','cancelled','timed_out')
+                        AND (
+                          h.run_id IS NOT NULL
+                          OR r.state IN ('running','waiting_for_tool','waiting_for_approval')
+                        )
+                      ORDER BY
+                        CASE WHEN h.run_id IS NOT NULL THEN 0 ELSE 1 END,
+                        r.created_at ASC,r.id ASC
+                      LIMIT 1 FOR UPDATE OF r`,
+                    [actor.organizationId, actor.projectId, sessionId],
+                  );
+                  const headRun = headResult.rows[0];
+                  if (headRun) {
+                    if (
+                      mode === "interrupt" ||
+                      headRun.cancellation_requested_at === null
+                    )
+                      activeRun = headRun;
+                  } else {
+                    const activeResult = await tx.query<{
+                      id: string;
+                      thread_id: string;
+                      session_id: string;
+                      agent_version_id: string;
+                      state: string;
+                      cancellation_requested_at: Date | null;
+                    }>(
+                      `SELECT id,thread_id,session_id,agent_version_id,state::text AS state,
+                              cancellation_requested_at
+                         FROM oao.runs
+                        WHERE organization_id=$1 AND project_id=$2 AND session_id=$3
+                          AND state NOT IN ('completed','failed','cancelled','timed_out')
+                          AND cancellation_requested_at IS NULL
+                        ORDER BY queue_priority DESC,created_at ASC,id ASC
+                        LIMIT 1 FOR UPDATE`,
+                      [actor.organizationId, actor.projectId, sessionId],
+                    );
+                    activeRun = activeResult.rows[0];
+                  }
+                }
               }
               if (!parent || !sessionId)
                 throw new HttpApiError("not_found", "Session not found");
@@ -9109,8 +9381,171 @@ function registerRunRoutes(
                 parent.agent_version_id,
                 files,
               );
+              if (mode === "steer" && activeRun) {
+                const steeringId = randomUUID();
+                const messageId = randomUUID();
+                const uploaded = await storeRunFiles(
+                  dependencies.runFileStorage,
+                  actor,
+                  activeRun.id,
+                  files,
+                  steeringId,
+                );
+                cleanupUploadedFiles = uploaded.cleanup;
+                const waitingOn = await detectRunWaitingOn(
+                  tx,
+                  actor,
+                  activeRun.id,
+                  cancelPendingApprovals,
+                );
+                const inputPublic = {
+                  message: redactedInput,
+                  ...(uploaded.files.length
+                    ? { files: publicRunFiles(uploaded.files) }
+                    : {}),
+                };
+                const insertedSteering = await tx.query(
+                  `WITH inserted AS (
+                     INSERT INTO oao.run_steering_messages (
+                       organization_id,project_id,id,run_id,thread_id,session_id,
+                       message_id,created_by_principal_id,idempotency_key,request_hash,
+                       mode,on_settled,cancel_pending_approvals,state,input_public,waiting_on
+                     ) VALUES (
+                       $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'steer','create_run',$11,'queued',$12,$13
+                     ) RETURNING *
+                   )
+                   SELECT ${STEERING_MESSAGE_SELECT} FROM inserted sm`,
+                  [
+                    actor.organizationId,
+                    actor.projectId,
+                    steeringId,
+                    activeRun.id,
+                    activeRun.thread_id,
+                    activeRun.session_id,
+                    messageId,
+                    actor.id,
+                    `session-run:${idem}`,
+                    requestHash(body),
+                    cancelPendingApprovals,
+                    inputPublic,
+                    waitingOn,
+                  ],
+                );
+                await dependencies.store.appendEvent(tx, actor, {
+                  aggregateType: "run",
+                  aggregateId: activeRun.id,
+                  kind: "run.steering_queued",
+                  payload: {
+                    sessionId: activeRun.session_id,
+                    steeringMessageId: steeringId,
+                    messageId,
+                    mode: "steer",
+                    cancelPendingApprovals,
+                    waitingOn,
+                    fileCount: files.length,
+                  },
+                });
+                await dependencies.store.appendAudit(tx, actor, {
+                  action: "run.steering_queued",
+                  resourceType: "run",
+                  resourceId: activeRun.id,
+                  detail: {
+                    steeringMessageId: steeringId,
+                    mode: "steer",
+                    cancelPendingApprovals,
+                    fileCount: files.length,
+                  },
+                });
+                await dependencies.runtimeCommands.enqueue(tx, {
+                  organizationId: actor.organizationId,
+                  projectId: actor.projectId,
+                  runId: activeRun.id,
+                  kind: "steer",
+                  dispatchKey: `steer:${activeRun.id}:${steeringId}`,
+                  payload: {
+                    steeringMessageId: steeringId,
+                    reason: "api_session_steer",
+                  },
+                });
+                const currentRun = await tx.query(
+                  `SELECT id,organization_id,project_id,thread_id,session_id,agent_version_id,
+                          created_by_principal_id,state,cancellation_requested_at,admitted_at,
+                          settled_at,oao.current_run_suggestion(runs) AS suggestion,
+                          created_at,updated_at
+                     FROM oao.runs
+                    WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
+                  [actor.organizationId, actor.projectId, activeRun.id],
+                );
+                return {
+                  ...(publicValue(currentRun.rows[0]) as Readonly<
+                    Record<string, unknown>
+                  >),
+                  steeringMessage: publicValue(insertedSteering.rows[0]),
+                };
+              }
+
+              let interruptedRunId: string | undefined;
+              if (mode === "interrupt" && activeRun) {
+                if (activeRun.cancellation_requested_at !== null) {
+                  interruptedRunId = activeRun.id;
+                } else {
+                  const cancelResult = await tx.query<{ outcome: string }>(
+                    "SELECT oao.request_run_cancellation($1,$2,$3) AS outcome",
+                    [actor.organizationId, actor.projectId, activeRun.id],
+                  );
+                  const outcome =
+                    cancelResult.rows[0]?.outcome ?? "already_settled";
+                  if (outcome !== "already_settled") {
+                    interruptedRunId = activeRun.id;
+                    if (outcome === "cancelled_pre_admission") {
+                      const cancelledSteers = await tx.query<{ id: string }>(
+                        `UPDATE oao.run_steering_messages
+                            SET state='cancelled',updated_at=clock_timestamp()
+                          WHERE organization_id=$1 AND project_id=$2 AND run_id=$3
+                            AND state IN ('queued','dispatched')
+                          RETURNING id`,
+                        [actor.organizationId, actor.projectId, activeRun.id],
+                      );
+                      for (const steer of cancelledSteers.rows)
+                        await dependencies.store.appendEvent(tx, actor, {
+                          aggregateType: "run",
+                          aggregateId: activeRun.id,
+                          kind: "run.steering_cancelled",
+                          payload: {
+                            sessionId,
+                            steeringMessageId: steer.id,
+                            reason: "run_cancelled",
+                          },
+                        });
+                    }
+                    await dependencies.store.appendEvent(tx, actor, {
+                      aggregateType: "run",
+                      aggregateId: activeRun.id,
+                      kind: "run.cancellation_requested",
+                      payload: { outcome, reason: "api_interrupt" },
+                    });
+                    await dependencies.store.appendAudit(tx, actor, {
+                      action: "run.cancellation_requested",
+                      resourceType: "run",
+                      resourceId: activeRun.id,
+                      detail: { outcome, reason: "api_interrupt" },
+                    });
+                    await dependencies.runtimeCommands.enqueue(tx, {
+                      organizationId: actor.organizationId,
+                      projectId: actor.projectId,
+                      runId: activeRun.id,
+                      kind: "cancel",
+                      dispatchKey: `cancel-interrupt:${activeRun.id}`,
+                      payload: { reason: "api_interrupt" },
+                    });
+                  }
+                }
+              }
+
               const runId = randomUUID();
               const messageId = randomUUID();
+              const queuePriority =
+                mode === "interrupt" && interruptedRunId ? 1 : 0;
               const uploaded = await storeRunFiles(
                 dependencies.runFileStorage,
                 actor,
@@ -9121,8 +9556,8 @@ function registerRunRoutes(
               const result = await tx.query(
                 `WITH run AS (
                INSERT INTO oao.runs
-                 (organization_id,project_id,id,thread_id,session_id,agent_version_id,created_by_principal_id,idempotency_key,input_public,requested_by_run_id)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$12) RETURNING *
+                 (organization_id,project_id,id,thread_id,session_id,agent_version_id,created_by_principal_id,idempotency_key,input_public,requested_by_run_id,queue_priority)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$12,$13) RETURNING *
              ), message AS (
                INSERT INTO oao.messages
                  (organization_id,project_id,id,thread_id,run_id,role,redacted_content)
@@ -9149,13 +9584,19 @@ function registerRunRoutes(
                   messageId,
                   redactedInput,
                   actor.actingRunId ?? null,
+                  queuePriority,
                 ],
               );
               await dependencies.store.appendEvent(tx, actor, {
                 aggregateType: "run",
                 aggregateId: runId,
                 kind: "run.created",
-                payload: { state: "queued", sessionId },
+                payload: {
+                  state: "queued",
+                  sessionId,
+                  ...(mode !== "reject" ? { mode } : {}),
+                  ...(interruptedRunId ? { interruptedRunId } : {}),
+                },
               });
               await dependencies.store.appendEvent(tx, actor, {
                 aggregateType: "thread",
@@ -9174,18 +9615,33 @@ function registerRunRoutes(
                 resourceId: runId,
                 detail: resumeRunId
                   ? { previousRunId: resumeRunId, fileCount: files.length }
-                  : { fileCount: files.length },
+                  : {
+                      fileCount: files.length,
+                      ...(mode !== "reject" ? { mode } : {}),
+                      ...(interruptedRunId ? { interruptedRunId } : {}),
+                    },
               });
               await dependencies.runtimeCommands.enqueue(tx, {
                 organizationId: actor.organizationId,
                 projectId: actor.projectId,
                 runId,
                 kind: "admit",
-                payload: { reason: resumeRunId ? "api_resume" : "api_submit" },
+                payload: {
+                  reason: resumeRunId
+                    ? "api_resume"
+                    : mode === "interrupt"
+                      ? "api_interrupt"
+                      : mode === "queue"
+                        ? "api_queue"
+                        : "api_submit",
+                },
               });
-              return publicValue(result.rows[0]?.run) as Readonly<
+              const createdRun = publicValue(result.rows[0]?.run) as Readonly<
                 Record<string, unknown>
               >;
+              return interruptedRunId
+                ? { ...createdRun, interruptedRunId }
+                : createdRun;
             },
           });
           c.header("idempotency-replayed", String(response.replayed));
@@ -9251,36 +9707,96 @@ function registerRunRoutes(
         hash: requestHash({ runId: c.req.param("runId") }),
         status: 202,
         execute: async () => {
+          const targetRunId = c.req.param("runId");
           const result = await tx.query<{ outcome: string }>(
             "SELECT oao.request_run_cancellation($1,$2,$3) AS outcome",
-            [actor.organizationId, actor.projectId, c.req.param("runId")],
+            [actor.organizationId, actor.projectId, targetRunId],
           );
           const outcome = result.rows[0]?.outcome ?? "already_settled";
+          if (outcome === "cancelled_pre_admission") {
+            const cancelledSteers = await tx.query<{
+              id: string;
+              session_id: string;
+            }>(
+              `UPDATE oao.run_steering_messages
+                  SET state='cancelled',updated_at=clock_timestamp()
+                WHERE organization_id=$1 AND project_id=$2 AND run_id=$3
+                  AND state IN ('queued','dispatched')
+                RETURNING id,session_id`,
+              [actor.organizationId, actor.projectId, targetRunId],
+            );
+            for (const steer of cancelledSteers.rows)
+              await dependencies.store.appendEvent(tx, actor, {
+                aggregateType: "run",
+                aggregateId: targetRunId,
+                kind: "run.steering_cancelled",
+                payload: {
+                  sessionId: steer.session_id,
+                  steeringMessageId: steer.id,
+                  reason: "run_cancelled",
+                },
+              });
+          }
           await dependencies.store.appendEvent(tx, actor, {
             aggregateType: "run",
-            aggregateId: c.req.param("runId"),
+            aggregateId: targetRunId,
             kind: "run.cancellation_requested",
             payload: { outcome },
           });
           await dependencies.store.appendAudit(tx, actor, {
             action: "run.cancellation_requested",
             resourceType: "run",
-            resourceId: c.req.param("runId"),
+            resourceId: targetRunId,
             detail: { outcome },
           });
           await dependencies.runtimeCommands.enqueue(tx, {
             organizationId: actor.organizationId,
             projectId: actor.projectId,
-            runId: c.req.param("runId"),
+            runId: targetRunId,
             kind: "cancel",
             payload: { reason: "api_cancel" },
           });
-          const current = await tx.query(
+          const current = await tx.query<{
+            thread_id: string;
+            [key: string]: unknown;
+          }>(
             `SELECT id,organization_id,project_id,thread_id,session_id,agent_version_id,created_by_principal_id,state,cancellation_requested_at,
                     admitted_at,created_at,updated_at
              FROM oao.runs WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
-            [actor.organizationId, actor.projectId, c.req.param("runId")],
+            [actor.organizationId, actor.projectId, targetRunId],
           );
+          if (
+            outcome === "cancelled_pre_admission" &&
+            current.rows[0]?.thread_id
+          ) {
+            const threadId = current.rows[0].thread_id;
+            const hasHead = await tx.query(
+              `SELECT 1 FROM oao.thread_admission_heads
+                WHERE organization_id=$1 AND project_id=$2 AND thread_id=$3`,
+              [actor.organizationId, actor.projectId, threadId],
+            );
+            if (!hasHead.rowCount) {
+              const successor = await tx.query<{ id: string }>(
+                `SELECT id FROM oao.runs
+                  WHERE organization_id=$1 AND project_id=$2 AND thread_id=$3
+                    AND state IN ('queued','retry_scheduled')
+                    AND cancellation_requested_at IS NULL
+                  ORDER BY queue_priority DESC,created_at ASC,id ASC
+                  LIMIT 1 FOR UPDATE SKIP LOCKED`,
+                [actor.organizationId, actor.projectId, threadId],
+              );
+              const next = successor.rows[0];
+              if (next)
+                await dependencies.runtimeCommands.enqueue(tx, {
+                  organizationId: actor.organizationId,
+                  projectId: actor.projectId,
+                  runId: next.id,
+                  kind: "admit",
+                  dispatchKey: `successor-admit:${targetRunId}:${next.id}`,
+                  payload: { reason: "predecessor_cancelled_pre_admission" },
+                });
+            }
+          }
           return publicValue(current.rows[0]) as Readonly<
             Record<string, unknown>
           >;
@@ -9291,6 +9807,512 @@ function registerRunRoutes(
     });
   });
 
+  app.post("/v1/projects/:projectId/runs/:runId/messages", async (c) => {
+    const actor = assertProject(c);
+    const targetRunId = requiredString(c.req.param("runId"), "runId", 50);
+    const body = await readJsonObject(c.req.raw);
+    const idem = idempotencyKey(c.req.raw);
+    const files = parseRunFiles(body.files);
+    const messageField =
+      body.message === undefined ? "redactedInput" : "message";
+    const redactedInput = parseRunMessage(
+      body.message ?? body.redactedInput,
+      messageField,
+      files,
+    );
+    const mode = parseRunMessageMode(body.mode);
+    const onSettled = parseRunMessageOnSettled(body.onSettled);
+    const cancelPendingApprovals = parseCancelPendingApprovals(
+      body.cancelPendingApprovals,
+    );
+    if (cancelPendingApprovals && mode !== "steer")
+      throw new HttpApiError(
+        "bad_request",
+        "cancelPendingApprovals is only supported when mode is steer",
+      );
+    const requiredActions: (
+      "run:create" | "run:cancel" | "approval:resolve"
+    )[] = ["run:create"];
+    if (mode === "interrupt") requiredActions.push("run:cancel");
+    if (cancelPendingApprovals) requiredActions.push("approval:resolve");
+
+    let cleanupUploadedFiles: (() => Promise<void>) | undefined;
+    try {
+      return await dependencies.store.transaction(
+        actor,
+        requiredActions,
+        async (tx) => {
+          const response = await dependencies.store.idempotent(tx, actor, {
+            scope: `POST:/runs/${targetRunId}/messages`,
+            key: idem,
+            hash: requestHash(body),
+            status: 202,
+            execute: async () => {
+              // Look up session_id without locking, then lock oao.sessions
+              // before oao.runs to match POST /sessions/:sessionId/runs and
+              // prevent deadlocks under concurrent requests.
+              const sessionLookup = await tx.query<{ session_id: string }>(
+                `SELECT session_id FROM oao.runs
+                  WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
+                [actor.organizationId, actor.projectId, targetRunId],
+              );
+              const targetSessionId = sessionLookup.rows[0]?.session_id;
+              if (!targetSessionId)
+                throw new HttpApiError("not_found", "Run not found");
+              await tx.query(
+                `SELECT 1 FROM oao.sessions
+                  WHERE organization_id=$1 AND project_id=$2 AND id=$3
+                  FOR UPDATE`,
+                [actor.organizationId, actor.projectId, targetSessionId],
+              );
+              const targetResult = await tx.query<{
+                id: string;
+                thread_id: string;
+                session_id: string;
+                agent_version_id: string;
+                state: string;
+                cancellation_requested_at: Date | null;
+              }>(
+                `SELECT id,thread_id,session_id,agent_version_id,state::text AS state,
+                        cancellation_requested_at
+                   FROM oao.runs
+                  WHERE organization_id=$1 AND project_id=$2 AND id=$3
+                  FOR UPDATE`,
+                [actor.organizationId, actor.projectId, targetRunId],
+              );
+              const target = targetResult.rows[0];
+              if (!target) throw new HttpApiError("not_found", "Run not found");
+              await assertAgentCanInspectRunFiles(
+                tx,
+                actor,
+                target.agent_version_id,
+                files,
+              );
+
+              const steeringId = randomUUID();
+              const messageId = randomUUID();
+              const isTerminal = TERMINAL_RUN_STATES.has(target.state);
+              const isCancelling = target.cancellation_requested_at !== null;
+
+              if (mode === "steer" && (isTerminal || isCancelling)) {
+                if (onSettled !== "create_run")
+                  throw new HttpApiError(
+                    "conflict",
+                    isTerminal
+                      ? "Run has already settled"
+                      : "Run cancellation has already been requested",
+                  );
+                const promotedRunId = randomUUID();
+                const uploaded = await storeRunFiles(
+                  dependencies.runFileStorage,
+                  actor,
+                  promotedRunId,
+                  files,
+                );
+                cleanupUploadedFiles = uploaded.cleanup;
+                const inputPublic = {
+                  message: redactedInput,
+                  ...(uploaded.files.length
+                    ? { files: publicRunFiles(uploaded.files) }
+                    : {}),
+                };
+                const createdRunResult = await tx.query(
+                  `WITH run AS (
+                     INSERT INTO oao.runs (
+                       organization_id,project_id,id,thread_id,session_id,agent_version_id,
+                       created_by_principal_id,idempotency_key,input_public,requested_by_run_id
+                     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$12) RETURNING *
+                   ), message AS (
+                     INSERT INTO oao.messages (
+                       organization_id,project_id,id,thread_id,run_id,role,redacted_content
+                     ) VALUES ($1,$2,$10,$4,$3,'user',$11)
+                   )
+                   UPDATE oao.sessions SET last_activity_at=clock_timestamp()
+                   WHERE organization_id=$1 AND project_id=$2 AND id=$5
+                   RETURNING (SELECT row_to_json(run) FROM run) AS run`,
+                  [
+                    actor.organizationId,
+                    actor.projectId,
+                    promotedRunId,
+                    target.thread_id,
+                    target.session_id,
+                    target.agent_version_id,
+                    actor.id,
+                    `steer-promoted:${steeringId}`,
+                    inputPublic,
+                    messageId,
+                    redactedInput,
+                    actor.actingRunId ?? null,
+                  ],
+                );
+                const insertedSteering = await tx.query(
+                  `WITH inserted AS (
+                     INSERT INTO oao.run_steering_messages (
+                       organization_id,project_id,id,run_id,thread_id,session_id,
+                       message_id,created_by_principal_id,idempotency_key,request_hash,
+                       mode,on_settled,cancel_pending_approvals,state,input_public,promoted_run_id
+                     ) VALUES (
+                       $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'steer',$11,$12,'promoted',$13,$14
+                     ) RETURNING *
+                   )
+                   SELECT ${STEERING_MESSAGE_SELECT} FROM inserted sm`,
+                  [
+                    actor.organizationId,
+                    actor.projectId,
+                    steeringId,
+                    target.id,
+                    target.thread_id,
+                    target.session_id,
+                    messageId,
+                    actor.id,
+                    `run-message:${idem}`,
+                    requestHash(body),
+                    onSettled,
+                    cancelPendingApprovals,
+                    inputPublic,
+                    promotedRunId,
+                  ],
+                );
+                await dependencies.store.appendEvent(tx, actor, {
+                  aggregateType: "run",
+                  aggregateId: promotedRunId,
+                  kind: "run.created",
+                  payload: {
+                    state: "queued",
+                    sessionId: target.session_id,
+                    promotedFromRunId: target.id,
+                    steeringMessageId: steeringId,
+                  },
+                });
+                await dependencies.store.appendEvent(tx, actor, {
+                  aggregateType: "thread",
+                  aggregateId: target.thread_id,
+                  kind: "message.created",
+                  payload: {
+                    messageId,
+                    runId: promotedRunId,
+                    role: "user",
+                    fileCount: files.length,
+                  },
+                });
+                await dependencies.store.appendEvent(tx, actor, {
+                  aggregateType: "run",
+                  aggregateId: target.id,
+                  kind: "run.steering_promoted",
+                  payload: {
+                    sessionId: target.session_id,
+                    steeringMessageId: steeringId,
+                    promotedRunId,
+                  },
+                });
+                await dependencies.store.appendAudit(tx, actor, {
+                  action: "run.steering_promoted",
+                  resourceType: "run",
+                  resourceId: target.id,
+                  detail: {
+                    steeringMessageId: steeringId,
+                    promotedRunId,
+                    fileCount: files.length,
+                  },
+                });
+                await dependencies.runtimeCommands.enqueue(tx, {
+                  organizationId: actor.organizationId,
+                  projectId: actor.projectId,
+                  runId: promotedRunId,
+                  kind: "admit",
+                  payload: { reason: "api_steer_promoted" },
+                });
+                return {
+                  ...(publicValue(insertedSteering.rows[0]) as Readonly<
+                    Record<string, unknown>
+                  >),
+                  run: publicValue(createdRunResult.rows[0]?.run),
+                };
+              }
+
+              if (mode === "interrupt") {
+                if (isTerminal && onSettled !== "create_run")
+                  throw new HttpApiError("conflict", "Run has already settled");
+                if (!isTerminal && !isCancelling) {
+                  const cancelResult = await tx.query<{ outcome: string }>(
+                    "SELECT oao.request_run_cancellation($1,$2,$3) AS outcome",
+                    [actor.organizationId, actor.projectId, target.id],
+                  );
+                  const outcome =
+                    cancelResult.rows[0]?.outcome ?? "already_settled";
+                  if (outcome !== "already_settled") {
+                    if (outcome === "cancelled_pre_admission") {
+                      const cancelledSteers = await tx.query<{ id: string }>(
+                        `UPDATE oao.run_steering_messages
+                            SET state='cancelled',updated_at=clock_timestamp()
+                          WHERE organization_id=$1 AND project_id=$2 AND run_id=$3
+                            AND state IN ('queued','dispatched')
+                          RETURNING id`,
+                        [actor.organizationId, actor.projectId, target.id],
+                      );
+                      for (const steer of cancelledSteers.rows)
+                        await dependencies.store.appendEvent(tx, actor, {
+                          aggregateType: "run",
+                          aggregateId: target.id,
+                          kind: "run.steering_cancelled",
+                          payload: {
+                            sessionId: target.session_id,
+                            steeringMessageId: steer.id,
+                            reason: "run_cancelled",
+                          },
+                        });
+                    }
+                    await dependencies.store.appendEvent(tx, actor, {
+                      aggregateType: "run",
+                      aggregateId: target.id,
+                      kind: "run.cancellation_requested",
+                      payload: { outcome, reason: "api_interrupt" },
+                    });
+                    await dependencies.store.appendAudit(tx, actor, {
+                      action: "run.cancellation_requested",
+                      resourceType: "run",
+                      resourceId: target.id,
+                      detail: { outcome, reason: "api_interrupt" },
+                    });
+                    await dependencies.runtimeCommands.enqueue(tx, {
+                      organizationId: actor.organizationId,
+                      projectId: actor.projectId,
+                      runId: target.id,
+                      kind: "cancel",
+                      dispatchKey: `cancel-interrupt:${target.id}`,
+                      payload: { reason: "api_interrupt" },
+                    });
+                  }
+                }
+                const promotedRunId = randomUUID();
+                const uploaded = await storeRunFiles(
+                  dependencies.runFileStorage,
+                  actor,
+                  promotedRunId,
+                  files,
+                );
+                cleanupUploadedFiles = uploaded.cleanup;
+                const inputPublic = {
+                  message: redactedInput,
+                  ...(uploaded.files.length
+                    ? { files: publicRunFiles(uploaded.files) }
+                    : {}),
+                };
+                const createdRunResult = await tx.query(
+                  `WITH run AS (
+                     INSERT INTO oao.runs (
+                       organization_id,project_id,id,thread_id,session_id,agent_version_id,
+                       created_by_principal_id,idempotency_key,input_public,requested_by_run_id,queue_priority
+                     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$12,$13) RETURNING *
+                   ), message AS (
+                     INSERT INTO oao.messages (
+                       organization_id,project_id,id,thread_id,run_id,role,redacted_content
+                     ) VALUES ($1,$2,$10,$4,$3,'user',$11)
+                   )
+                   UPDATE oao.sessions SET last_activity_at=clock_timestamp()
+                   WHERE organization_id=$1 AND project_id=$2 AND id=$5
+                   RETURNING (SELECT row_to_json(run) FROM run) AS run`,
+                  [
+                    actor.organizationId,
+                    actor.projectId,
+                    promotedRunId,
+                    target.thread_id,
+                    target.session_id,
+                    target.agent_version_id,
+                    actor.id,
+                    `interrupt-promoted:${steeringId}`,
+                    inputPublic,
+                    messageId,
+                    redactedInput,
+                    actor.actingRunId ?? null,
+                    isTerminal ? 0 : 1,
+                  ],
+                );
+                const insertedSteering = await tx.query(
+                  `WITH inserted AS (
+                     INSERT INTO oao.run_steering_messages (
+                       organization_id,project_id,id,run_id,thread_id,session_id,
+                       message_id,created_by_principal_id,idempotency_key,request_hash,
+                       mode,on_settled,cancel_pending_approvals,state,input_public,promoted_run_id
+                     ) VALUES (
+                       $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'interrupt',$11,false,'promoted',$12,$13
+                     ) RETURNING *
+                   )
+                   SELECT ${STEERING_MESSAGE_SELECT} FROM inserted sm`,
+                  [
+                    actor.organizationId,
+                    actor.projectId,
+                    steeringId,
+                    target.id,
+                    target.thread_id,
+                    target.session_id,
+                    messageId,
+                    actor.id,
+                    `run-message:${idem}`,
+                    requestHash(body),
+                    onSettled,
+                    inputPublic,
+                    promotedRunId,
+                  ],
+                );
+                await dependencies.store.appendEvent(tx, actor, {
+                  aggregateType: "run",
+                  aggregateId: promotedRunId,
+                  kind: "run.created",
+                  payload: {
+                    state: "queued",
+                    sessionId: target.session_id,
+                    mode: "interrupt",
+                    interruptedRunId: target.id,
+                  },
+                });
+                await dependencies.store.appendEvent(tx, actor, {
+                  aggregateType: "thread",
+                  aggregateId: target.thread_id,
+                  kind: "message.created",
+                  payload: {
+                    messageId,
+                    runId: promotedRunId,
+                    role: "user",
+                    fileCount: files.length,
+                  },
+                });
+                await dependencies.store.appendEvent(tx, actor, {
+                  aggregateType: "run",
+                  aggregateId: target.id,
+                  kind: "run.steering_promoted",
+                  payload: {
+                    sessionId: target.session_id,
+                    steeringMessageId: steeringId,
+                    promotedRunId,
+                    mode: "interrupt",
+                  },
+                });
+                await dependencies.store.appendAudit(tx, actor, {
+                  action: "run.steering_promoted",
+                  resourceType: "run",
+                  resourceId: target.id,
+                  detail: {
+                    steeringMessageId: steeringId,
+                    promotedRunId,
+                    mode: "interrupt",
+                    fileCount: files.length,
+                  },
+                });
+                await dependencies.runtimeCommands.enqueue(tx, {
+                  organizationId: actor.organizationId,
+                  projectId: actor.projectId,
+                  runId: promotedRunId,
+                  kind: "admit",
+                  payload: { reason: "api_interrupt" },
+                });
+                return {
+                  ...(publicValue(insertedSteering.rows[0]) as Readonly<
+                    Record<string, unknown>
+                  >),
+                  run: publicValue(createdRunResult.rows[0]?.run),
+                };
+              }
+
+              const uploaded = await storeRunFiles(
+                dependencies.runFileStorage,
+                actor,
+                target.id,
+                files,
+                steeringId,
+              );
+              cleanupUploadedFiles = uploaded.cleanup;
+              const waitingOn = await detectRunWaitingOn(
+                tx,
+                actor,
+                target.id,
+                cancelPendingApprovals,
+              );
+              const inputPublic = {
+                message: redactedInput,
+                ...(uploaded.files.length
+                  ? { files: publicRunFiles(uploaded.files) }
+                  : {}),
+              };
+              const insertedSteering = await tx.query(
+                `WITH inserted AS (
+                   INSERT INTO oao.run_steering_messages (
+                     organization_id,project_id,id,run_id,thread_id,session_id,
+                     message_id,created_by_principal_id,idempotency_key,request_hash,
+                     mode,on_settled,cancel_pending_approvals,state,input_public,waiting_on
+                   ) VALUES (
+                     $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'steer',$11,$12,'queued',$13,$14
+                   ) RETURNING *
+                 )
+                 SELECT ${STEERING_MESSAGE_SELECT} FROM inserted sm`,
+                [
+                  actor.organizationId,
+                  actor.projectId,
+                  steeringId,
+                  target.id,
+                  target.thread_id,
+                  target.session_id,
+                  messageId,
+                  actor.id,
+                  `run-message:${idem}`,
+                  requestHash(body),
+                  onSettled,
+                  cancelPendingApprovals,
+                  inputPublic,
+                  waitingOn,
+                ],
+              );
+              await dependencies.store.appendEvent(tx, actor, {
+                aggregateType: "run",
+                aggregateId: target.id,
+                kind: "run.steering_queued",
+                payload: {
+                  sessionId: target.session_id,
+                  steeringMessageId: steeringId,
+                  messageId,
+                  mode: "steer",
+                  cancelPendingApprovals,
+                  waitingOn,
+                  fileCount: files.length,
+                },
+              });
+              await dependencies.store.appendAudit(tx, actor, {
+                action: "run.steering_queued",
+                resourceType: "run",
+                resourceId: target.id,
+                detail: {
+                  steeringMessageId: steeringId,
+                  mode: "steer",
+                  cancelPendingApprovals,
+                  fileCount: files.length,
+                },
+              });
+              await dependencies.runtimeCommands.enqueue(tx, {
+                organizationId: actor.organizationId,
+                projectId: actor.projectId,
+                runId: target.id,
+                kind: "steer",
+                dispatchKey: `steer:${target.id}:${steeringId}`,
+                payload: {
+                  steeringMessageId: steeringId,
+                  reason: "api_steer",
+                },
+              });
+              return publicValue(insertedSteering.rows[0]) as Readonly<
+                Record<string, unknown>
+              >;
+            },
+          });
+          c.header("idempotency-replayed", String(response.replayed));
+          return c.json(response.body, 202);
+        },
+      );
+    } catch (error) {
+      await cleanupUploadedFiles?.();
+      throw error;
+    }
+  });
+
   app.get("/v1/projects/:projectId/runs/:runId/messages", async (c) => {
     const actor = assertProject(c);
     const limit = parseLimit(c.req.query("limit"));
@@ -9298,12 +10320,13 @@ function registerRunRoutes(
     return dependencies.store.transaction(actor, "run:read", async (tx) => {
       const condition = dependencies.store.cursorCondition(
         cursor,
-        "created_at",
+        "m.created_at",
         4,
+        "m.id",
       );
       const result = await tx.query(
         `SELECT m.id,m.organization_id,m.project_id,m.thread_id,m.run_id,m.role,
-                m.redacted_content,m.created_at,
+                m.redacted_content,m.delivery_kind,m.steering_message_id,m.created_at,
                 CASE WHEN m.role='user' THEN COALESCE((
                   SELECT jsonb_agg(jsonb_build_object(
                     'id',f.value->>'id','organization_id',m.organization_id,
@@ -9312,14 +10335,23 @@ function registerRunRoutes(
                     'size_bytes',(f.value->>'sizeBytes')::int,
                     'sha256',f.value->>'sha256','created_at',m.created_at
                   ) ORDER BY f.ordinality)
-                  FROM jsonb_array_elements(COALESCE(r.input_public->'files','[]'::jsonb))
-                    WITH ORDINALITY AS f(value,ordinality)
+                  FROM jsonb_array_elements(
+                    COALESCE(
+                      CASE WHEN m.steering_message_id IS NOT NULL
+                        THEN sm.input_public->'files'
+                        ELSE r.input_public->'files' END,
+                      '[]'::jsonb
+                    )
+                  ) WITH ORDINALITY AS f(value,ordinality)
                 ),'[]'::jsonb) ELSE '[]'::jsonb END AS files
          FROM oao.messages m
          JOIN oao.runs r ON r.organization_id=m.organization_id
           AND r.project_id=m.project_id AND r.id=m.run_id
+         LEFT JOIN oao.run_steering_messages sm
+           ON sm.organization_id=m.organization_id
+          AND sm.project_id=m.project_id AND sm.id=m.steering_message_id
          WHERE m.organization_id=$1 AND m.project_id=$2 AND m.run_id=$3${condition.sql}
-         ORDER BY created_at DESC,id DESC LIMIT $${4 + condition.values.length}`,
+         ORDER BY m.created_at DESC,m.id DESC LIMIT $${4 + condition.values.length}`,
         [
           actor.organizationId,
           actor.projectId,

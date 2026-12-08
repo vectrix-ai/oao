@@ -49,6 +49,8 @@ import { useApi } from "../api/context";
 import { listAllPages } from "../api/paginate";
 import type {
   RunFileUpload,
+  RunSteeringMessage,
+  RunSubmissionMode,
   SessionDetail,
   SessionUsage,
   SessionSummary,
@@ -725,6 +727,8 @@ export function SessionDetailPage() {
     mutationFn: (input: {
       message: string;
       files?: readonly RunFileUpload[];
+      mode?: RunSubmissionMode;
+      cancelPendingApprovals?: boolean;
     }) => api.submitMessage(sessionId, input),
     onSuccess: async (session) => {
       queryClient.setQueryData(["session", sessionId], session);
@@ -784,6 +788,8 @@ function SessionDetailView({
   readonly onSubmitMessage: (input: {
     readonly message: string;
     readonly files?: readonly RunFileUpload[];
+    readonly mode?: RunSubmissionMode;
+    readonly cancelPendingApprovals?: boolean;
   }) => void;
 }) {
   const [params, setParams] = useSearchParams();
@@ -827,7 +833,17 @@ function SessionDetailView({
     // inside click handlers, and the flash ring already marks the landing.
     document.getElementById(`event-${id}`)?.scrollIntoView({ block: "center" });
   };
-  const settled = settledStates.includes(session.status);
+  const hasActiveRun = (session.runs ?? []).some(
+    (run) =>
+      typeof run.state === "string" && !settledStates.includes(run.state),
+  );
+  const settled = settledStates.includes(session.status) && !hasActiveRun;
+  const hasPendingApproval =
+    session.status === "waiting_for_approval" ||
+    (session.runs ?? []).some((run) => run.state === "waiting_for_approval") ||
+    (session.pendingWork ?? []).some(
+      (item) => item.kind === "approval" && item.status === "pending",
+    );
 
   return (
     <Page wide fill>
@@ -958,8 +974,12 @@ function SessionDetailView({
                 <Composer
                   settled={settled}
                   status={session.status}
+                  hasPendingApproval={hasPendingApproval}
                   pending={messagePending}
                   error={messageError}
+                  {...(session.steeringMessages?.length
+                    ? { steeringMessages: session.steeringMessages }
+                    : {})}
                   {...(session.suggestion
                     ? { suggestion: session.suggestion.text }
                     : {})}
@@ -3179,41 +3199,67 @@ function EventDetail({ event }: { readonly event: TimelineEvent }) {
 function Composer({
   settled,
   status,
+  hasPendingApproval,
   pending,
   error,
+  steeringMessages,
   suggestion,
   onSubmit,
 }: {
   readonly settled: boolean;
   readonly status: string;
+  readonly hasPendingApproval: boolean;
   readonly pending: boolean;
   readonly error: Error | null;
+  readonly steeringMessages?: readonly RunSteeringMessage[];
   /** The predicted next message, offered while the message box is empty. */
   readonly suggestion?: string;
   readonly onSubmit: (input: {
     readonly message: string;
     readonly files?: readonly RunFileUpload[];
+    readonly mode?: RunSubmissionMode;
+    readonly cancelPendingApprovals?: boolean;
   }) => void;
 }) {
   const [encoding, setEncoding] = useState(false);
   const [fileError, setFileError] = useState("");
   const [attached, setAttached] = useState<readonly File[]>([]);
+  const [deliveryMode, setDeliveryMode] = useState<
+    "steer" | "queue" | "interrupt"
+  >("steer");
+  const [cancelPendingApprovals, setCancelPendingApprovals] = useState(false);
   // Narrow viewports scroll the document, so a pinned full composer would sit
   // on top of the transcript; start it minimized there and let people open it.
   const compact = useCompactViewport();
   const [collapsed, setCollapsed] = useState(compact);
   useEffect(() => setCollapsed(compact), [compact]);
+  useEffect(() => {
+    if (!hasPendingApproval) setCancelPendingApprovals(false);
+  }, [hasPendingApproval]);
   const bodyId = useId();
-  if (!settled)
-    return (
-      <div className="composer composer--waiting">
-        <Clock3 size={14} aria-hidden="true" />
-        <p>
-          This session is {humanize(status)}. You can send the next message once
-          the current run settles.
-        </p>
-      </div>
-    );
+  const pendingSteers = (steeringMessages ?? []).filter(
+    (entry) => entry.state === "queued" || entry.state === "dispatched",
+  );
+  const activeHint =
+    deliveryMode === "steer"
+      ? "Steer injects this message into the running agent at its next turn boundary."
+      : deliveryMode === "queue"
+        ? "Queue appends a follow-up run that starts automatically once earlier runs settle."
+        : "Interrupt cancels the active run and queues a high-priority replacement run.";
+  const submitLabel = settled
+    ? "Send"
+    : deliveryMode === "steer"
+      ? "Steer"
+      : deliveryMode === "queue"
+        ? "Queue"
+        : "Interrupt";
+  const placeholderText = settled
+    ? (suggestion ?? "Send a message to the agent")
+    : deliveryMode === "steer"
+      ? "Steer the active run at its next turn boundary…"
+      : deliveryMode === "queue"
+        ? "Queue a follow-up message for after this run…"
+        : "Interrupt the active run with a new instruction…";
   return (
     <form
       className={`composer${collapsed ? " composer--collapsed" : ""}`}
@@ -3227,9 +3273,23 @@ function Composer({
           .then((files) => {
             if (!message && files.length === 0)
               throw new Error("Enter a message or attach at least one file.");
-            onSubmit({ message, ...(files.length ? { files } : {}) });
+            onSubmit({
+              message,
+              ...(files.length ? { files } : {}),
+              ...(!settled
+                ? {
+                    mode: deliveryMode,
+                    ...(deliveryMode === "steer" &&
+                    hasPendingApproval &&
+                    cancelPendingApprovals
+                      ? { cancelPendingApprovals: true }
+                      : {}),
+                  }
+                : {}),
+            });
             form.reset();
             setAttached([]);
+            setCancelPendingApprovals(false);
           })
           .catch((caught: unknown) =>
             setFileError(
@@ -3250,7 +3310,11 @@ function Composer({
           onClick={() => setCollapsed(false)}
         >
           <MessagesSquare size={14} aria-hidden="true" />
-          <span>Send a message to the agent</span>
+          <span>
+            {settled
+              ? "Send a message to the agent"
+              : `Run is ${humanize(status)} — steer, queue, or interrupt`}
+          </span>
           {attached.length > 0 ? (
             <span className="composer-expand-count">
               <Paperclip size={12} aria-hidden="true" />
@@ -3261,15 +3325,78 @@ function Composer({
         </button>
       ) : null}
       <div id={bodyId} className="composer-body" hidden={collapsed}>
+        {!settled ? (
+          <div className="composer-live">
+            <span className="composer-live-status">
+              <Clock3 size={14} aria-hidden="true" />
+              <span>Run is {humanize(status)}.</span>
+            </span>
+            <label className="composer-mode">
+              <span>Delivery</span>
+              <Select
+                aria-label="Delivery mode"
+                value={deliveryMode}
+                onChange={(event) =>
+                  setDeliveryMode(
+                    event.target.value as "steer" | "queue" | "interrupt",
+                  )
+                }
+              >
+                <option value="steer">Steer active run</option>
+                <option value="queue">Queue follow-up run</option>
+                <option value="interrupt">Interrupt &amp; replace</option>
+              </Select>
+            </label>
+          </div>
+        ) : null}
+        {!settled && deliveryMode === "steer" && hasPendingApproval ? (
+          <label className="composer-approval-toggle">
+            <input
+              type="checkbox"
+              checked={cancelPendingApprovals}
+              onChange={(event) =>
+                setCancelPendingApprovals(event.currentTarget.checked)
+              }
+            />
+            <span>
+              Deny pending approvals so this steering message runs immediately
+            </span>
+          </label>
+        ) : null}
+        {pendingSteers.length > 0 ? (
+          <div
+            className="composer-pending-steers"
+            aria-label="Pending steering messages"
+          >
+            {pendingSteers.map((entry) => {
+              const preview =
+                entry.redactedContent.trim().length > 0
+                  ? entry.redactedContent
+                  : "Attached file(s)";
+              return (
+                <div key={entry.id} className="composer-pending-steer">
+                  <Chip>{entry.state}</Chip>
+                  <span className="composer-pending-steer-text">{preview}</span>
+                  {entry.waitingOn ? (
+                    <span className="composer-pending-steer-wait">
+                      waiting on {humanize(entry.waitingOn)}
+                    </span>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
         <Field label="Message" labelHidden>
           <Textarea
             name="message"
             rows={3}
-            placeholder={suggestion ?? "Send a message to the agent"}
+            placeholder={placeholderText}
             onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
               // Tab takes the suggestion into the empty box, where it can
               // still be edited; it is never sent on its own.
               if (
+                settled &&
                 event.key === "Tab" &&
                 !event.shiftKey &&
                 suggestion &&
@@ -3307,8 +3434,14 @@ function Composer({
         {error ? <FormError>{error.message}</FormError> : null}
         <div className="composer-actions">
           <span className="composer-hint">
-            <InfoHint text="A new message starts another durable run on this same thread." />
-            {suggestion
+            <InfoHint
+              text={
+                settled
+                  ? "A new message starts another durable run on this same thread."
+                  : activeHint
+              }
+            />
+            {settled && suggestion
               ? "Press Tab to use the suggestion, ⌘+Enter to send."
               : "Press ⌘+Enter to send."}
           </span>
@@ -3328,7 +3461,7 @@ function Composer({
               loading={pending || encoding}
               icon={encoding ? <Paperclip size={14} /> : <Send size={14} />}
             >
-              {pending || encoding ? "Sending…" : "Send"}
+              {pending || encoding ? "Sending…" : submitLabel}
             </Button>
           </span>
         </div>
