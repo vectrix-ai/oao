@@ -392,6 +392,48 @@ test(
     assert.equal(cancelApprovalSteer.waitingOn, null);
     assert.equal(cancelApprovalSteer.cancelPendingApprovals, true);
 
+    // Dynamic waitingOn refresh: after approval resolves and a caller tool call
+    // becomes pending, GET /sessions/:sessionId reflects the live wait state.
+    await pool.query(
+      `UPDATE oao.approvals SET status = 'approved', resolved_at = clock_timestamp() WHERE id = $1`,
+      [approvalId],
+    );
+    const callerToolId = randomUUID();
+    await pool.query(
+      `INSERT INTO oao.tool_calls (
+         organization_id,project_id,id,run_id,tool_name,owner,stage,safe_arguments
+       ) VALUES ($1,$2,$3,$4,'caller.lookup','caller','caller_pending','{}'::jsonb)`,
+      [
+        principal.organizationId,
+        principal.projectId,
+        callerToolId,
+        s2.latestRunId,
+      ],
+    );
+    const refreshedS2 = (await (
+      await app.request(`${projectPath}/sessions/${s2.id}`)
+    ).json()) as {
+      steeringMessages?: readonly { id: string; waitingOn: string | null }[];
+    };
+    const refreshedWaiting = refreshedS2.steeringMessages?.find(
+      (entry) => entry.id === waitingSteer.id,
+    );
+    assert.equal(refreshedWaiting?.waitingOn, "tool_call");
+
+    await pool.query(
+      `UPDATE oao.tool_calls SET stage = 'result_committed' WHERE id = $1`,
+      [callerToolId],
+    );
+    const clearedS2 = (await (
+      await app.request(`${projectPath}/sessions/${s2.id}`)
+    ).json()) as {
+      steeringMessages?: readonly { id: string; waitingOn: string | null }[];
+    };
+    const clearedWaiting = clearedS2.steeringMessages?.find(
+      (entry) => entry.id === waitingSteer.id,
+    );
+    assert.equal(clearedWaiting?.waitingOn, null);
+
     // 7. POST /runs/:runId/messages on a settled run: reject by default, create_run when requested.
     const s3 = await createSession("Settled steer session", "Quick work");
     await pool.query(

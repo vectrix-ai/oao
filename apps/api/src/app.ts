@@ -835,7 +835,39 @@ async function detectRunWaitingOn(
 const STEERING_MESSAGE_SELECT = `
   sm.id,sm.organization_id,sm.project_id,sm.run_id,sm.thread_id,sm.session_id,
   sm.message_id,sm.created_by_principal_id,sm.mode,sm.on_settled,
-  sm.cancel_pending_approvals,sm.state,sm.waiting_on,sm.promoted_run_id,
+  sm.cancel_pending_approvals,sm.state,
+  CASE
+    WHEN sm.state NOT IN ('queued','dispatched') THEN NULL
+    WHEN NOT sm.cancel_pending_approvals AND EXISTS (
+      SELECT 1 FROM oao.approvals a
+       WHERE a.organization_id=sm.organization_id
+         AND a.project_id=sm.project_id
+         AND a.run_id=sm.run_id
+         AND a.status='pending'
+         AND (a.expires_at IS NULL OR a.expires_at > clock_timestamp())
+    ) THEN 'approval'
+    WHEN EXISTS (
+      SELECT 1 FROM oao.tool_calls tc
+       WHERE tc.organization_id=sm.organization_id
+         AND tc.project_id=sm.project_id
+         AND tc.run_id=sm.run_id
+         AND tc.owner='caller'
+         AND tc.stage IN ('caller_pending','caller_claimed')
+    ) THEN 'tool_call'
+    WHEN EXISTS (
+      SELECT 1 FROM oao.delegation_runs link
+      JOIN oao.runs child
+        ON child.organization_id=link.organization_id
+       AND child.project_id=link.project_id
+       AND child.id=link.child_run_id
+      WHERE link.organization_id=sm.organization_id
+        AND link.project_id=sm.project_id
+        AND link.requested_by_run_id=sm.run_id
+        AND child.state NOT IN ('completed','failed','cancelled','timed_out')
+    ) THEN 'delegation'
+    ELSE NULL
+  END AS waiting_on,
+  sm.promoted_run_id,
   COALESCE(sm.input_public->>'message','') AS redacted_content,
   COALESCE((
     SELECT jsonb_agg(jsonb_build_object(

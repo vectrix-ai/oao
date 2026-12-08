@@ -725,6 +725,7 @@ class PendingAssistantText {
       submission.lastFlushEnd = Math.max(submission.lastFlushEnd, end);
       return;
     }
+    let commitFailure: unknown;
     const publishing = {
       end,
       done: commit([{ toolCallId: segmentKey, text }]).then(
@@ -734,12 +735,18 @@ class PendingAssistantText {
             submission.lastFlushEnd = Math.max(submission.lastFlushEnd, end);
           }
         },
-        () => undefined,
+        (error: unknown) => {
+          commitFailure = error;
+        },
       ),
     };
     submission.publishing = publishing;
-    await publishing.done;
-    if (submission.publishing === publishing) delete submission.publishing;
+    try {
+      await publishing.done;
+    } finally {
+      if (submission.publishing === publishing) delete submission.publishing;
+    }
+    if (commitFailure !== undefined) throw commitFailure;
   }
 
   #waitFor(toolCallId: string, signal?: AbortSignal): Promise<void> {

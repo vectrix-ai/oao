@@ -600,3 +600,31 @@ test("publishAllForSubmission flushes pre-steer text and replyAfterCommittedText
     "Switched to order 200 and finished.",
   );
 });
+
+test("publishAllForSubmission surfaces a failed save so pre-steer text is not silently skipped", async () => {
+  const pending = runtimeTesting.createPendingAssistantText();
+  pending.observe(
+    turn("steer-sub-fail", [
+      { type: "text", text: "Pre-steer explanation." },
+      { type: "toolCall", id: "tool-fail", name: "lookup" },
+    ]),
+  );
+
+  await assert.rejects(
+    pending.publishAllForSubmission("steer-sub-fail", "steer-pre:1", () =>
+      Promise.reject(new Error("transient write failure")),
+    ),
+    /transient write failure/u,
+  );
+
+  const retried: string[] = [];
+  await pending.publishAllForSubmission(
+    "steer-sub-fail",
+    "steer-pre:1",
+    async (segments) => {
+      retried.push(...segments.map((segment) => segment.text));
+      return true;
+    },
+  );
+  assert.deepEqual(retried, ["Pre-steer explanation."]);
+});

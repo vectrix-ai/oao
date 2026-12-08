@@ -887,6 +887,36 @@ function resolvedVersions(value: unknown): SessionVersionResolution | null {
   }
 }
 
+const TERMINAL_RUN_STATES = new Set([
+  "completed",
+  "failed",
+  "cancelled",
+  "timed_out",
+]);
+const IN_FLIGHT_RUN_STATES = new Set([
+  "running",
+  "waiting_for_tool",
+  "waiting_for_approval",
+]);
+
+function selectActiveRun(
+  runs: readonly Readonly<Record<string, unknown>>[],
+  latestRunId: string,
+): Readonly<Record<string, unknown>> {
+  const inFlight = runs.find((run) =>
+    IN_FLIGHT_RUN_STATES.has(text(run.state)),
+  );
+  if (inFlight) return inFlight;
+  const unsettled =
+    runs.find(
+      (run) =>
+        !TERMINAL_RUN_STATES.has(text(run.state)) &&
+        !run.cancellationRequestedAt,
+    ) ?? runs.find((run) => !TERMINAL_RUN_STATES.has(text(run.state)));
+  if (unsettled) return unsettled;
+  return runs.find((run) => text(run.id) === latestRunId) ?? runs.at(-1) ?? {};
+}
+
 function sessionDetail(
   value: Readonly<Record<string, unknown>>,
 ): SessionDetail {
@@ -897,6 +927,8 @@ function sessionDetail(
     : [];
   const debug = record(value.debug);
   const latestRunId = text(value.latestRunId ?? value.runId ?? runs.at(-1)?.id);
+  const activeRun = selectActiveRun(runs, latestRunId);
+  const activeRunId = text(activeRun.id, latestRunId);
   const latestRun =
     runs.find((run) => text(run.id) === latestRunId) ?? runs.at(-1) ?? {};
   const transcript: TimelineEvent[] = transcriptRecords.map(
@@ -1384,20 +1416,29 @@ function sessionDetail(
       });
     });
   }
-  const settled = ["completed", "failed", "cancelled", "timed_out"].includes(
-    summary.status,
-  );
+  const activeRunState = text(activeRun.state);
+  const hasUnsettledRun =
+    runs.length > 0
+      ? runs.some((run) => !TERMINAL_RUN_STATES.has(text(run.state)))
+      : !TERMINAL_RUN_STATES.has(summary.status);
+  const effectiveStatus =
+    activeRunState && !TERMINAL_RUN_STATES.has(activeRunState)
+      ? (activeRunState as SessionDetail["status"])
+      : summary.status;
   return {
     ...summary,
-    runId: latestRunId,
+    status: effectiveStatus,
+    runId: activeRunId,
     ...(value.model ? { model: text(value.model) } : {}),
     agentVersion: numeric(value.agentVersion),
     startedAt: text(value.startedAt ?? latestRun.createdAt, summary.createdAt),
-    completedAt: value.completedAt
-      ? text(value.completedAt)
-      : latestRun.settledAt
-        ? text(latestRun.settledAt)
-        : null,
+    completedAt: hasUnsettledRun
+      ? null
+      : value.completedAt
+        ? text(value.completedAt)
+        : latestRun.settledAt
+          ? text(latestRun.settledAt)
+          : null,
     attempt: Math.max(
       1,
       ...(
@@ -1413,7 +1454,7 @@ function sessionDetail(
     ]),
     workspaceFiles: workspaceFiles(debug, transcriptRecords),
     capabilities: {
-      canCancel: !settled,
+      canCancel: hasUnsettledRun,
       canResume: false,
       canBranchReplay: false,
     },
@@ -2196,7 +2237,7 @@ export class HttpConsoleApi implements ConsoleApi {
       throw new Error(
         `${action.replaceAll("-", " ")} is deferred in the local MVP.`,
       );
-    // Cancelling needs only the latest run, not the transcript or debug.
+    // Cancelling selects the active run from the session's runs list.
     const session = await this.getSession(id, { include: ["runs"] });
     await this.#projectRequest(
       `/runs/${encodeURIComponent(session.runId)}/cancel`,

@@ -2666,4 +2666,45 @@ describe("HTTP console adapter", () => {
       `/v1/projects/${PROJECT_ID}/sessions/session%2F1`,
     );
   });
+
+  it("cancels the active run rather than a newer queued follow-up and keeps cancel available when the queued follow-up is cancelled", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(CONTEXT))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          id: "session-queued",
+          latestRunId: "run-b",
+          latestRunState: "queued",
+          runs: [
+            { id: "run-a", state: "running" },
+            { id: "run-b", state: "queued" },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ outcome: "reconcile_and_abort" }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          id: "session-queued",
+          latestRunId: "run-b",
+          latestRunState: "cancelled",
+          runs: [
+            { id: "run-a", state: "running" },
+            { id: "run-b", state: "cancelled" },
+          ],
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const updated = await new HttpConsoleApi().runSessionAction(
+      "session-queued",
+      "cancel",
+    );
+    const paths = fetchMock.mock.calls.map((call) => String(call[0]));
+    expect(paths).toContain(`/v1/projects/${PROJECT_ID}/runs/run-a/cancel`);
+    expect(paths).not.toContain(`/v1/projects/${PROJECT_ID}/runs/run-b/cancel`);
+    expect(updated.runId).toBe("run-a");
+    expect(updated.status).toBe("running");
+    expect(updated.capabilities.canCancel).toBe(true);
+  });
 });
