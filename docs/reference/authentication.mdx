@@ -344,6 +344,27 @@ back to the session's own project, and logout clears the cookie. For WorkOS
 bearer identities provisioned into several projects, the request's URL path
 selects the project; without one, the earliest-created project is used.
 
+### Link to a session in its project
+
+A session belongs to one project, and the console reads it in the active
+project. To link to a session from another application, add the session's
+project ID to the link:
+
+```text
+https://<console-origin>/sessions/<sessionId>?project=<projectId>
+```
+
+The console switches to that project first, then opens the session. If the
+signed-in user is not a member of the project, the console names the project
+and says that a project owner or admin must add them under **Members**; it does
+not fall back to another project. **Session not found** means that the project
+the console looked in has no session with that ID. A link without `project`
+opens the session in whichever project is active.
+
+When switching projects from the top bar or the **Projects** page fails, the
+console names the project and the reason, and the message stays on screen until
+it is dismissed.
+
 The **Members** page lists project principals with their roles, scopes, and safe
 WorkOS display metadata. A project administrator can add an OAO principal,
 change another member's role, or remove another member. The active principal's

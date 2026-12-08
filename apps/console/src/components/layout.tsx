@@ -28,6 +28,7 @@ import { Button, IconButton } from "./button";
 import { BadgeCount, Chip } from "./chip";
 import { useToast } from "./feedback";
 import { initials } from "./format";
+import { projectOpenFailure } from "./project-access";
 
 interface NavItem {
   readonly to: string;
@@ -117,7 +118,8 @@ export function AppLayout() {
           ),
       });
     },
-    onError: () => notify("The project could not be opened.", "danger"),
+    onError: (error, projectId) =>
+      notify(projectOpenFailure(error, context.data, projectId), "danger"),
   });
   const queueCounts = { "pending-work": pendingWork.data?.length ?? 0 };
 

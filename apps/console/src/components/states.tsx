@@ -90,3 +90,36 @@ export function EmptyState({
     </div>
   );
 }
+
+/**
+ * A project the signed-in user may not open. It names the project and what to
+ * ask for, because a silent fallback to another project reads as "missing".
+ */
+export function ProjectAccessState({
+  title,
+  message,
+  detail,
+  retry,
+}: {
+  readonly title: string;
+  readonly message: string;
+  readonly detail?: string;
+  readonly retry: () => void;
+}) {
+  return (
+    <div
+      className="state-panel state-panel--error state-panel--wide"
+      role="alert"
+    >
+      <div className="state-icon" aria-hidden="true">
+        ✕
+      </div>
+      <h2>{title}</h2>
+      <p>{message}</p>
+      {detail ? <p>{detail}</p> : null}
+      <Button size="sm" onClick={retry}>
+        Try again
+      </Button>
+    </div>
+  );
+}

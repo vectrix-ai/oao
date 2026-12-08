@@ -1113,6 +1113,9 @@ details.policy-details .policy-body {
   color: var(--text-2);
   font-size: 13px;
 }
+.state-panel--wide p {
+  max-width: 520px;
+}
 .state-panel > *:last-child {
   margin-top: var(--sp-2);
 }

@@ -83,6 +83,7 @@ import type {
   McpCredentialPolicy,
   McpToolset,
 } from "./types";
+import { ConsoleRequestError } from "./errors";
 
 const ORG_ID = "11111111-1111-4111-8111-111111111111";
 const PROJECT_ID = "22222222-2222-4222-8222-222222222222";
@@ -3301,7 +3302,8 @@ export class DemoConsoleApi implements ConsoleApi {
   ) {
     this.#guard();
     const value = this.#sessions.find((session) => session.id === id);
-    if (!value) throw new Error("Session not found");
+    if (!value)
+      throw new ConsoleRequestError(404, "Session not found", "not_found");
     const detail = structuredClone(value);
     if (!options?.include) return detail;
     // Like the API, sections that were not asked for are left out.
@@ -4555,8 +4557,13 @@ export class DemoConsoleApi implements ConsoleApi {
 
   async openProject(id: string): Promise<void> {
     this.#guard();
+    // Like the API, an unknown project reads as one the user cannot open.
     if (!this.#projects.some((entry) => entry.id === id))
-      throw new Error("Project not found");
+      throw new ConsoleRequestError(
+        403,
+        "The signed-in principal is not provisioned in that project",
+        "forbidden",
+      );
     this.#projects = this.#projects.map((entry) => ({
       ...entry,
       current: entry.id === id,

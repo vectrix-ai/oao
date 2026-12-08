@@ -62,6 +62,7 @@ import type {
   McpCredentialPolicyList,
   McpToolsetList,
 } from "./types";
+import { ConsoleRequestError } from "./errors";
 import { parseProductEvent, parseSseFrames } from "./sse";
 
 interface CursorPage<T> {
@@ -97,17 +98,6 @@ interface ContextResponse {
   readonly isIapDefaultProject?: boolean;
 }
 
-class HttpConsoleError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-    readonly code?: string,
-  ) {
-    super(message);
-    this.name = "HttpConsoleError";
-  }
-}
-
 class AuthenticationRedirectError extends Error {
   constructor(cause: unknown) {
     super("Redirecting to WorkOS sign in.", { cause });
@@ -115,7 +105,7 @@ class AuthenticationRedirectError extends Error {
   }
 }
 
-function hasMismatchedWorkOsOrigin(error: HttpConsoleError): boolean {
+function hasMismatchedWorkOsOrigin(error: ConsoleRequestError): boolean {
   return (
     error.status === 403 &&
     error.code === "forbidden" &&
@@ -1635,7 +1625,7 @@ export class HttpConsoleApi implements ConsoleApi {
       } catch {
         // The status remains actionable when a proxy returns a non-JSON body.
       }
-      const error = new HttpConsoleError(response.status, message, code);
+      const error = new ConsoleRequestError(response.status, message, code);
       if (this.#authProvider === "workos" && path !== "/auth/login") {
         if (error.status === 401 && allowRefresh && path !== "/auth/refresh") {
           if (await this.#refreshSession())
@@ -1658,7 +1648,7 @@ export class HttpConsoleApi implements ConsoleApi {
     )
       .then(() => true)
       .catch((error: unknown) => {
-        if (error instanceof HttpConsoleError && error.status === 401)
+        if (error instanceof ConsoleRequestError && error.status === 401)
           return false;
         throw error;
       })
@@ -1729,7 +1719,7 @@ export class HttpConsoleApi implements ConsoleApi {
     try {
       return await this.#requestContext();
     } catch (error) {
-      if (!(error instanceof HttpConsoleError) || error.status !== 401)
+      if (!(error instanceof ConsoleRequestError) || error.status !== 401)
         throw error;
       if (this.#authProvider === "workos") return this.#startWorkOsLogin(error);
       const provider = await this.#discoverAuthProvider();

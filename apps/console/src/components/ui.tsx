@@ -41,7 +41,13 @@ export {
   SectionHeading,
 } from "./page";
 export type { Crumb, MetaItem } from "./page";
-export { EmptyState, ErrorState, LoadingState, Skeleton } from "./states";
+export {
+  EmptyState,
+  ErrorState,
+  LoadingState,
+  ProjectAccessState,
+  Skeleton,
+} from "./states";
 export { EntityCell, Pagination, TableCard } from "./table";
 export { Tabs } from "./tabs";
 export { ValidationPanel } from "./validation";

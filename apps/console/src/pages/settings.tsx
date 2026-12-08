@@ -15,6 +15,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { useApi } from "../api/context";
+import { projectOpenFailure } from "../components/project-access";
 import { ConfigurationBackupPanel } from "./configuration-backup";
 import { EventWebhookConnections } from "./event-webhooks";
 import type {
@@ -230,7 +231,11 @@ export function SettingsPage() {
       notify(`Switched to ${project.name}.`);
       navigate("/agents");
     },
-    onError: () => notify("The project could not be opened.", "danger"),
+    onError: (error, project) =>
+      notify(
+        projectOpenFailure(error, { projects: [project] }, project.id),
+        "danger",
+      ),
   });
   const heading = copy[route] ?? copy.settings;
   const action = createLabel[route];
