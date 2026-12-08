@@ -1546,9 +1546,39 @@ export class DemoConsoleApi implements ConsoleApi {
     );
   }
 
+  #urlProjectId: string | null = null;
+  /** Listed projects the demo user is not a member of, for access tests. */
+  readonly deniedProjectIds = new Set<string>();
+
+  setProjectId(projectId: string | null): void {
+    this.#urlProjectId = projectId?.toLowerCase() ?? null;
+  }
+
+  async getHomeContext(): Promise<ProjectContext> {
+    return this.#context(null);
+  }
+
   async getContext(): Promise<ProjectContext> {
+    return this.#context(this.#urlProjectId);
+  }
+
+  async #context(projectId: string | null): Promise<ProjectContext> {
+    if (
+      projectId &&
+      (this.deniedProjectIds.has(projectId) ||
+        !this.#projects.some((project) => project.id === projectId))
+    )
+      throw new ConsoleRequestError(
+        403,
+        "The signed-in user is not a member of that project",
+        "forbidden",
+      );
     const current =
-      this.#projects.find((project) => project.current) ?? this.#projects[0];
+      (projectId
+        ? this.#projects.find((project) => project.id === projectId)
+        : undefined) ??
+      this.#projects.find((project) => project.current) ??
+      this.#projects[0];
     return {
       authProvider: "development",
       isIapDefaultProject: false,
@@ -4558,10 +4588,13 @@ export class DemoConsoleApi implements ConsoleApi {
   async openProject(id: string): Promise<void> {
     this.#guard();
     // Like the API, an unknown project reads as one the user cannot open.
-    if (!this.#projects.some((entry) => entry.id === id))
+    if (
+      this.deniedProjectIds.has(id) ||
+      !this.#projects.some((entry) => entry.id === id)
+    )
       throw new ConsoleRequestError(
         403,
-        "The signed-in principal is not provisioned in that project",
+        "The signed-in user is not a member of that project",
         "forbidden",
       );
     this.#projects = this.#projects.map((entry) => ({

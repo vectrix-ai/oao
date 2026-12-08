@@ -1,7 +1,7 @@
 import { Check, ClipboardCheck, Hand, ShieldQuestion, X } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
-import { Link } from "react-router";
+import { Link } from "../components/project-link";
 import { useApi } from "../api/context";
 import type { PendingWork } from "../api/types";
 import {

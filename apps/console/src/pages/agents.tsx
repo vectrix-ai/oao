@@ -15,7 +15,8 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useEffect, useId, useState, type FormEvent } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { useParams } from "react-router";
+import { Link, useNavigate } from "../components/project-link";
 import { useApi } from "../api/context";
 import { listAllPages } from "../api/paginate";
 import type {

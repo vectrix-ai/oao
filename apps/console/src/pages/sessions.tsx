@@ -44,14 +44,10 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router";
+import { useParams, useSearchParams } from "react-router";
+import { Link, useNavigate } from "../components/project-link";
 import { useApi } from "../api/context";
 import { requestStatus } from "../api/errors";
-import {
-  projectAccessTitle,
-  projectLabel,
-  projectOpenFailure,
-} from "../components/project-access";
 import { listAllPages } from "../api/paginate";
 import type {
   RunFileUpload,
@@ -79,7 +75,6 @@ import {
   Input,
   JsonBlock,
   LoadingState,
-  ProjectAccessState,
   MarkdownContent,
   Page,
   PageHeader,
@@ -706,18 +701,8 @@ function CreateSessionDialog({
   );
 }
 
-/**
- * Session detail at `/sessions/:sessionId`. A link from outside the console
- * (Vectrix, an alert) adds `?project=<id>`: the console first opens that
- * project, so the session is read where it lives instead of in whichever
- * project the console last had open. When the user may not open that project
- * the page names it and says so, and "Session not found" is left for a
- * session that is missing from the project it was looked up in.
- */
 export function SessionDetailPage() {
   const { sessionId = "" } = useParams();
-  const [searchParams] = useSearchParams();
-  const linkedProjectId = searchParams.get("project")?.trim() || null;
   const api = useApi();
   const queryClient = useQueryClient();
   const notify = useToast();
@@ -725,40 +710,9 @@ export function SessionDetailPage() {
     queryKey: ["context"],
     queryFn: () => api.getContext(),
   });
-  const currentProjectId = context.data?.project.id;
-  const openLinkedProject = useMutation({
-    mutationFn: (projectId: string) => api.openProject(projectId),
-    // Everything cached so far was read in the previous project.
-    onSuccess: () => queryClient.invalidateQueries(),
-  });
-  const inLinkedProject =
-    linkedProjectId !== null &&
-    currentProjectId !== undefined &&
-    linkedProjectId.toLowerCase() === currentProjectId.toLowerCase();
-  // The link keeps its project, so a copied or reloaded address opens the
-  // same project again. Each link is handled once, whether its project was
-  // already open or had to be opened: a later switch in the top bar is the
-  // user's choice and is not undone; "Try again" retries a refusal.
-  const [handledLink, setHandledLink] = useState<string | null>(null);
-  const linkHandled =
-    linkedProjectId !== null && handledLink === linkedProjectId;
-  useEffect(() => {
-    if (!linkedProjectId || !currentProjectId || linkHandled) return;
-    setHandledLink(linkedProjectId);
-    if (!inLinkedProject) openLinkedProject.mutate(linkedProjectId);
-  }, [linkedProjectId, currentProjectId, inLinkedProject, linkHandled]);
-  const switchingForLink =
-    linkHandled && openLinkedProject.variables === linkedProjectId;
-  const linkRefused = switchingForLink && openLinkedProject.isError;
-  const projectReady =
-    linkedProjectId === null ||
-    inLinkedProject ||
-    (linkHandled && !openLinkedProject.isPending && !linkRefused);
   const query = useQuery({
     queryKey: ["session", sessionId],
     queryFn: () => api.getSession(sessionId),
-    // Until the linked project is open, a read would look in the wrong one.
-    enabled: projectReady,
   });
   const action = useMutation({
     mutationFn: (value: "cancel" | "resume" | "branch-replay") =>
@@ -788,41 +742,10 @@ export function SessionDetailPage() {
       await queryClient.invalidateQueries({ queryKey: ["sessions"] });
     },
   });
-  if (linkedProjectId !== null && context.isError)
+  if (query.isPending)
     return (
       <Page wide>
-        <ErrorState
-          error={context.error}
-          retry={() => void context.refetch()}
-        />
-      </Page>
-    );
-  if (linkedProjectId !== null && linkRefused)
-    return (
-      <Page wide>
-        <ProjectAccessState
-          title={projectAccessTitle(context.data, linkedProjectId)}
-          message={projectOpenFailure(
-            openLinkedProject.error,
-            context.data,
-            linkedProjectId,
-          )}
-          detail={`Session ${sessionId} belongs to that project, so it can’t be shown until you have access.`}
-          retry={() => openLinkedProject.mutate(linkedProjectId)}
-        />
-      </Page>
-    );
-  if (!projectReady || query.isPending)
-    return (
-      <Page wide>
-        <LoadingState
-          label={
-            !projectReady && linkedProjectId !== null && context.data
-              ? `Opening ${projectLabel(context.data, linkedProjectId)}`
-              : "Loading session"
-          }
-          rows={7}
-        />
+        <LoadingState label="Loading session" rows={7} />
       </Page>
     );
   if (query.isError)
@@ -834,7 +757,7 @@ export function SessionDetailPage() {
             title="Session not found"
             description={`No session with ID ${sessionId} exists in the project “${
               context.data?.project.name ?? "this project"
-            }”. A session belongs to one project: if it was started in another one, switch to that project in the top bar and open the session again.`}
+            }”. A session belongs to one project: if it was started in another one, open it from that project.`}
             action={
               <Link className="btn btn--sm" to="/sessions">
                 Back to sessions

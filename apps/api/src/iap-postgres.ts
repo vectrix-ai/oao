@@ -71,6 +71,18 @@ export class PostgresIapTenantResolver implements IapTenantResolver {
         parameters,
       );
     }
+    // Someone who is not a member of the addressed project is still signed
+    // in: resolving the default project lets the API answer 403 for that
+    // project instead of rejecting the sign-in.
+    if (
+      !result.rows[0] &&
+      requestedProjectId &&
+      requestedProjectId !== this.#projectId
+    )
+      result = await this.#pool.query<PrincipalRow>(
+        "SELECT * FROM oao.resolve_iap_principal($1,$2,$3,$4,$5)",
+        [...parameters.slice(0, 4), this.#projectId],
+      );
     const row = result.rows[0];
     if (!row) return undefined;
     return {

@@ -100,11 +100,14 @@ export function ProjectAccessState({
   message,
   detail,
   retry,
+  action,
 }: {
   readonly title: string;
   readonly message: string;
   readonly detail?: string;
   readonly retry: () => void;
+  /** A way out, such as opening a project the user is a member of. */
+  readonly action?: ReactNode;
 }) {
   return (
     <div
@@ -117,9 +120,12 @@ export function ProjectAccessState({
       <h2>{title}</h2>
       <p>{message}</p>
       {detail ? <p>{detail}</p> : null}
-      <Button size="sm" onClick={retry}>
-        Try again
-      </Button>
+      <div className="btn-group">
+        <Button size="sm" onClick={retry}>
+          Try again
+        </Button>
+        {action}
+      </div>
     </div>
   );
 }

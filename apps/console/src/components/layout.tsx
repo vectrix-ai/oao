@@ -20,15 +20,24 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { NavLink, Outlet } from "react-router";
-import { useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import {
+  Link as RouterLink,
+  Outlet,
+  useLocation,
+  useNavigate as useRouterNavigate,
+} from "react-router";
+import { useEffect, useRef, useState } from "react";
+import { requestStatus } from "../api/errors";
 import { useApi, useProjectEvents } from "../api/context";
 import { Button, IconButton } from "./button";
 import { BadgeCount, Chip } from "./chip";
 import { useToast } from "./feedback";
 import { initials } from "./format";
-import { projectOpenFailure } from "./project-access";
+import { Page } from "./page";
+import { projectAccessTitle, projectOpenFailure } from "./project-access";
+import { NavLink, useUrlProjectId } from "./project-link";
+import { ErrorState, LoadingState, ProjectAccessState } from "./states";
 
 interface NavItem {
   readonly to: string;
@@ -86,41 +95,46 @@ const navGroups: readonly {
 export function AppLayout() {
   const api = useApi();
   const notify = useToast();
-  const queryClient = useQueryClient();
+  const navigate = useRouterNavigate();
+  const location = useLocation();
+  const projectId = useUrlProjectId() ?? "";
   const context = useQuery({
     queryKey: ["context"],
     queryFn: () => api.getContext(),
   });
+  const accessRefused = requestStatus(context.error) === 403;
+  // The project list and names for a project the user may not open.
+  const home = useQuery({
+    queryKey: ["home-context"],
+    queryFn: () => api.getHomeContext(),
+    enabled: accessRefused,
+  });
+  const listing = context.data ?? home.data;
   const pendingWork = useQuery({
     queryKey: ["pending-work"],
     queryFn: () => api.listPendingWork(),
+    enabled: context.isSuccess,
   });
   const events = useProjectEvents();
   const [mobileOpen, setMobileOpen] = useState(false);
-  const principal = context.data?.currentPrincipal;
+  const principal = listing?.currentPrincipal;
   const logout = useMutation({
     mutationFn: () => api.logout(),
     onError: () => notify("Logout failed. Please try again.", "danger"),
   });
-  const openProject = useMutation({
-    mutationFn: (projectId: string) => api.openProject(projectId),
-    onSuccess: async (_result, projectId) => {
-      await queryClient.invalidateQueries({
-        predicate: (query) =>
-          !(
-            query.queryKey[0] === "project-usage-dashboard" &&
-            query.queryKey[1] !== projectId
-          ) &&
-          !(
-            query.queryKey[0] === "agents" &&
-            query.queryKey[1] === "usage-filter" &&
-            query.queryKey[2] !== projectId
-          ),
-      });
-    },
-    onError: (error, projectId) =>
-      notify(projectOpenFailure(error, context.data, projectId), "danger"),
-  });
+  // `/` opens the project the user last opened.
+  const openedProject = context.data?.project.id;
+  const rememberedProject = useRef<string | null>(null);
+  useEffect(() => {
+    if (!openedProject || rememberedProject.current === openedProject) return;
+    rememberedProject.current = openedProject;
+    api.openProject(openedProject).catch(() => undefined);
+  }, [api, openedProject]);
+  /** The same section of another project; a detail page has no twin there. */
+  const openProject = (nextProjectId: string) => {
+    const section = location.pathname.split("/").filter(Boolean)[1] ?? "agents";
+    navigate(`/${nextProjectId}/${section}`);
+  };
   const queueCounts = { "pending-work": pendingWork.data?.length ?? 0 };
 
   return (
@@ -144,12 +158,12 @@ export function AppLayout() {
           <select
             className="select context-select"
             aria-label="Organization"
-            value={context.data?.organization.id ?? ""}
+            value={listing?.organization.id ?? ""}
             onChange={() => undefined}
           >
-            {context.data ? (
-              <option value={context.data.organization.id}>
-                {context.data.organization.name}
+            {listing ? (
+              <option value={listing.organization.id}>
+                {listing.organization.name}
               </option>
             ) : (
               <option value="">Loading…</option>
@@ -161,17 +175,17 @@ export function AppLayout() {
           <select
             className="select context-select"
             aria-label="Project"
-            value={context.data?.project.id ?? ""}
-            disabled={openProject.isPending}
+            value={projectId}
             onChange={(event) => {
-              if (
-                event.target.value &&
-                event.target.value !== context.data?.project.id
-              )
-                openProject.mutate(event.target.value);
+              if (event.target.value && event.target.value !== projectId)
+                openProject(event.target.value);
             }}
           >
-            {context.data?.projects.map((project) => (
+            {listing?.projects.some((project) => project.id === projectId) ===
+            false ? (
+              <option value={projectId}>{projectId}</option>
+            ) : null}
+            {listing?.projects.map((project) => (
               <option key={project.id} value={project.id}>
                 {project.name}
               </option>
@@ -195,7 +209,7 @@ export function AppLayout() {
               </span>
             </div>
           ) : null}
-          {principal && context.data?.authProvider === "workos" ? (
+          {principal && listing?.authProvider === "workos" ? (
             <Button
               size="sm"
               variant="ghost"
@@ -261,7 +275,41 @@ export function AppLayout() {
           />
         ) : null}
         <main className="app-main" id="main-content">
-          <Outlet />
+          {accessRefused ? (
+            <Page>
+              <ProjectAccessState
+                title={projectAccessTitle(listing, projectId)}
+                message={projectOpenFailure(context.error, listing, projectId)}
+                retry={() => void context.refetch()}
+                {...(home.data && home.data.project.id !== projectId
+                  ? {
+                      action: (
+                        <RouterLink
+                          className="btn btn--sm"
+                          to={`/${home.data.project.id}/agents`}
+                        >
+                          Open {home.data.project.name}
+                        </RouterLink>
+                      ),
+                    }
+                  : {})}
+              />
+            </Page>
+          ) : context.isSuccess ? (
+            // Pages read the project only once the console may open it.
+            <Outlet />
+          ) : context.isError ? (
+            <Page>
+              <ErrorState
+                error={context.error}
+                retry={() => void context.refetch()}
+              />
+            </Page>
+          ) : (
+            <Page>
+              <LoadingState label="Opening project" />
+            </Page>
+          )}
         </main>
       </div>
     </div>

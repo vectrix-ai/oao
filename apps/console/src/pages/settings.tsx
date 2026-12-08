@@ -13,9 +13,9 @@ import {
 } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
-import { Link, useLocation, useNavigate } from "react-router";
+import { useLocation, useNavigate as useRouterNavigate } from "react-router";
+import { Link, useUrlProjectId } from "../components/project-link";
 import { useApi } from "../api/context";
-import { projectOpenFailure } from "../components/project-access";
 import { ConfigurationBackupPanel } from "./configuration-backup";
 import { EventWebhookConnections } from "./event-webhooks";
 import type {
@@ -137,7 +137,7 @@ export function SettingsPage() {
   const queryClient = useQueryClient();
   const notify = useToast();
   const location = useLocation();
-  const navigate = useNavigate();
+  const routerNavigate = useRouterNavigate();
   const [creatingApiKey, setCreatingApiKey] = useState(false);
   const [createdApiKey, setCreatedApiKey] = useState<CreatedApiKey | null>(
     null,
@@ -151,10 +151,13 @@ export function SettingsPage() {
   const [creatingProject, setCreatingProject] = useState(false);
   const [deletingProject, setDeletingProject] =
     useState<SettingsProject | null>(null);
+  // The path after the `/<projectId>` prefix names the settings section.
+  const projectId = useUrlProjectId();
+  const appPath = projectId
+    ? location.pathname.slice(projectId.length + 1)
+    : location.pathname;
   const route = (
-    location.pathname === "/settings/hosting"
-      ? "hosting"
-      : location.pathname.slice(1) || "settings"
+    appPath === "/settings/hosting" ? "hosting" : appPath.slice(1) || "settings"
   ) as SettingsRoute;
   const query = useQuery({
     queryKey: ["settings"],
@@ -224,19 +227,11 @@ export function SettingsPage() {
       notify("Project deleted.");
     },
   });
-  const openProject = useMutation({
-    mutationFn: (project: SettingsProject) => api.openProject(project.id),
-    onSuccess: async (_result, project) => {
-      await queryClient.invalidateQueries();
-      notify(`Switched to ${project.name}.`);
-      navigate("/agents");
-    },
-    onError: (error, project) =>
-      notify(
-        projectOpenFailure(error, { projects: [project] }, project.id),
-        "danger",
-      ),
-  });
+  // Opening a project is navigating to it; the console remembers it there.
+  const openProject = (project: SettingsProject) => {
+    routerNavigate(`/${project.id}/agents`);
+    notify(`Switched to ${project.name}.`);
+  };
   const heading = copy[route] ?? copy.settings;
   const action = createLabel[route];
   if (query.isPending)
@@ -315,10 +310,7 @@ export function SettingsPage() {
         onRemoveMember={setRemovingMember}
         onRemoveMemberFromProject={setRemovingProjectMember}
         onDeleteProject={setDeletingProject}
-        onOpenProject={(project) => openProject.mutate(project)}
-        {...(openProject.isPending && openProject.variables
-          ? { openingProjectId: openProject.variables.id }
-          : {})}
+        onOpenProject={openProject}
       />
       {addingMember ? (
         <AddMemberDialog

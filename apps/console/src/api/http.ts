@@ -1559,6 +1559,7 @@ export class HttpConsoleApi implements ConsoleApi {
   readonly #getAccessToken: () => Promise<string | null>;
   readonly #navigateTo: (url: string) => void;
   #authProvider: "development" | "iap" | "workos" | undefined;
+  #projectId: string | null = null;
   #contextPromise: Promise<ProjectContext> | undefined;
   #authenticationRedirectPromise: Promise<never> | undefined;
   #refreshPromise: Promise<boolean> | undefined;
@@ -1696,8 +1697,14 @@ export class HttpConsoleApi implements ConsoleApi {
     return provider;
   }
 
-  async #requestContext(): Promise<ProjectContext> {
-    const response = await this.#request<ContextResponse>("/context");
+  async #requestContext(
+    projectId: string | null = this.#projectId,
+  ): Promise<ProjectContext> {
+    const response = await this.#request<ContextResponse>(
+      projectId
+        ? `/projects/${encodeURIComponent(projectId)}/context`
+        : "/context",
+    );
     if (
       response.authProvider === "development" ||
       response.authProvider === "iap" ||
@@ -1736,6 +1743,24 @@ export class HttpConsoleApi implements ConsoleApi {
     }
   }
 
+  setProjectId = (projectId: string | null): void => {
+    const next = projectId?.toLowerCase() ?? null;
+    if (next === this.#projectId) return;
+    this.#projectId = next;
+    this.#contextPromise = undefined;
+  };
+
+  getHomeContext = async (): Promise<ProjectContext> => {
+    if (!this.#projectId) return this.getContext();
+    // Signs in through the project context first when that is needed; a
+    // project the user may not open still leaves them signed in.
+    await this.getContext().catch((error: unknown) => {
+      if (!(error instanceof ConsoleRequestError) || error.status !== 403)
+        throw error;
+    });
+    return this.#requestContext(null);
+  };
+
   getContext = (): Promise<ProjectContext> => {
     if (!this.#contextPromise) {
       this.#contextPromise = this.#loadContext().catch((error: unknown) => {
@@ -1770,7 +1795,8 @@ export class HttpConsoleApi implements ConsoleApi {
   }
 
   async #projectPath(path: string, projectId?: string): Promise<string> {
-    if (projectId) return `/projects/${encodeURIComponent(projectId)}${path}`;
+    const scoped = projectId ?? this.#projectId;
+    if (scoped) return `/projects/${encodeURIComponent(scoped)}${path}`;
     const context = await this.getContext();
     return `/projects/${encodeURIComponent(context.project.id)}${path}`;
   }
@@ -2804,7 +2830,9 @@ export class HttpConsoleApi implements ConsoleApi {
       method: "POST",
       body: JSON.stringify({ projectId: id }),
     });
-    this.#contextPromise = undefined;
+    // A console bound to a URL project keeps its context; only the home
+    // project changed.
+    if (!this.#projectId) this.#contextPromise = undefined;
   };
 
   downloadConfigurationBackup = async (): Promise<ConfigurationBackup> =>

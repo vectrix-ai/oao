@@ -8,7 +8,6 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -21,6 +20,13 @@ const EVENT_INVALIDATION_COALESCE_MS = 250;
 const MAX_COALESCED_SESSION_IDS = 20;
 
 const ApiContext = createContext<ConsoleApi | null>(null);
+
+/**
+ * The project each console last streamed events for. A project switch
+ * remounts the views, so this outlives them: after a switch the stream starts
+ * from now, because the new project's data was just read fresh.
+ */
+const lastStreamedProject = new WeakMap<ConsoleApi, string>();
 
 function configuredAuthProvider():
   "development" | "iap" | "workos" | undefined {
@@ -82,16 +88,15 @@ export function useProjectEvents(): {
     queryFn: () => api.getContext(),
   });
   const projectId = context.data?.project.id;
-  const previousProjectIdRef = useRef<string | undefined>(undefined);
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!projectId) return;
+    const previousProjectId = lastStreamedProject.get(api);
     const switchedProject =
-      previousProjectIdRef.current !== undefined &&
-      previousProjectIdRef.current !== projectId;
-    previousProjectIdRef.current = projectId;
+      previousProjectId !== undefined && previousProjectId !== projectId;
+    lastStreamedProject.set(api, projectId);
 
     const controller = new AbortController();
     let disposed = false;

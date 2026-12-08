@@ -31,14 +31,16 @@ export class PostgresWorkOsTenantResolver implements WorkOsTenantResolver {
           new URL(request.url).pathname,
         )?.[1]
       : undefined;
-    const result = await this.pool.query<PrincipalRow>(
-      "SELECT * FROM oao.resolve_workos_principal($1,$2,$3)",
-      [
-        identity.subject,
-        identity.externalOrganizationId ?? null,
-        requestedProjectId ?? null,
-      ],
-    );
+    const resolve = (projectId: string | null) =>
+      this.pool.query<PrincipalRow>(
+        "SELECT * FROM oao.resolve_workos_principal($1,$2,$3)",
+        [identity.subject, identity.externalOrganizationId ?? null, projectId],
+      );
+    let result = await resolve(requestedProjectId ?? null);
+    // Someone who is not a member of the addressed project is still signed
+    // in: resolving their own project lets the API answer 403 for that
+    // project instead of asking them to sign in again.
+    if (!result.rows[0] && requestedProjectId) result = await resolve(null);
     const row = result.rows[0];
     if (!row) return undefined;
     const displayName = identity.displayName?.trim() || identity.email?.trim();

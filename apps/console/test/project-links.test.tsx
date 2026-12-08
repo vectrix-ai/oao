@@ -1,15 +1,23 @@
 import { QueryClient } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useLocation } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import { ConsoleApp } from "../src/app";
 import { DemoConsoleApi } from "../src/api/context";
-import { ConsoleRequestError } from "../src/api/errors";
 
 const SESSION_ID = "session_01J5QTXE7W9M2R6C4A8K3N1P0V";
-const CURRENT_PROJECT_ID = "22222222-2222-4222-8222-222222222222";
+const HOME_PROJECT_ID = "22222222-2222-4222-8222-222222222222";
 const OTHER_PROJECT_ID = "23232323-2323-4232-8232-232323232323";
+const UNKNOWN_PROJECT_ID = "99999999-9999-4999-8999-999999999999";
+
+const location = { current: "" };
+
+function LocationProbe() {
+  const { pathname, search } = useLocation();
+  location.current = `${pathname}${search}`;
+  return null;
+}
 
 function renderConsole(path: string, api: DemoConsoleApi) {
   const queryClient = new QueryClient({
@@ -18,8 +26,13 @@ function renderConsole(path: string, api: DemoConsoleApi) {
   return render(
     <MemoryRouter initialEntries={[path]}>
       <ConsoleApp api={api} queryClient={queryClient} />
+      <LocationProbe />
     </MemoryRouter>,
   );
+}
+
+function demoApi(): DemoConsoleApi {
+  return new DemoConsoleApi({ eventDelayMs: 60_000 });
 }
 
 /**
@@ -34,127 +47,102 @@ function findSessionTranscript(): Promise<HTMLElement> {
   );
 }
 
-function notProvisioned(): ConsoleRequestError {
-  return new ConsoleRequestError(
-    403,
-    "The signed-in principal is not provisioned in that project",
-    "forbidden",
-  );
-}
+describe("project URLs", () => {
+  it("opens the project the user last opened from /", async () => {
+    renderConsole("/", demoApi());
 
-describe("project links to a session", () => {
-  it("opens the linked project before reading the session", async () => {
-    const api = new DemoConsoleApi({ eventDelayMs: 60_000 });
-    const currentProject = (await api.getContext()).project.id;
-    expect(currentProject).toBe(CURRENT_PROJECT_ID);
+    await waitFor(() =>
+      expect(location.current).toBe(`/${HOME_PROJECT_ID}/agents`),
+    );
+    expect(
+      await screen.findByRole("combobox", { name: "Project" }),
+    ).toHaveValue(HOME_PROJECT_ID);
+  });
+
+  it("moves a link without a project into the home project", async () => {
+    renderConsole(`/sessions/${SESSION_ID}?tab=debug`, demoApi());
+
+    await waitFor(() =>
+      expect(location.current).toBe(
+        `/${HOME_PROJECT_ID}/sessions/${SESSION_ID}?tab=debug`,
+      ),
+    );
+  });
+
+  it("reads a session in the project its URL names", async () => {
+    const api = demoApi();
+    const getContext = vi.spyOn(api, "getContext");
     const openProject = vi.spyOn(api, "openProject");
-    const getSession = vi.spyOn(api, "getSession");
 
-    renderConsole(`/sessions/${SESSION_ID}?project=${OTHER_PROJECT_ID}`, api);
+    renderConsole(`/${OTHER_PROJECT_ID}/sessions/${SESSION_ID}`, api);
 
     expect(await findSessionTranscript()).toBeInTheDocument();
-    expect(openProject).toHaveBeenCalledExactlyOnceWith(OTHER_PROJECT_ID);
-    // The session is only read once the linked project is the open one.
-    expect(openProject.mock.invocationCallOrder[0]).toBeLessThan(
-      getSession.mock.invocationCallOrder[0] ?? 0,
-    );
     expect(screen.getByRole("combobox", { name: "Project" })).toHaveValue(
       OTHER_PROJECT_ID,
     );
-  });
-
-  it("does not undo a project the user picks in the top bar after following a link", async () => {
-    const user = userEvent.setup();
-    const api = new DemoConsoleApi({ eventDelayMs: 60_000 });
-    const openProject = vi.spyOn(api, "openProject");
-
-    renderConsole(`/sessions/${SESSION_ID}?project=${OTHER_PROJECT_ID}`, api);
-    expect(await findSessionTranscript()).toBeInTheDocument();
-    const select = screen.getByRole("combobox", { name: "Project" });
-    await user.selectOptions(select, CURRENT_PROJECT_ID);
-
-    await waitFor(() => expect(select).toHaveValue(CURRENT_PROJECT_ID));
-    expect(openProject.mock.calls).toEqual([
-      [OTHER_PROJECT_ID],
-      [CURRENT_PROJECT_ID],
-    ]);
-  });
-
-  it("does not undo a top-bar switch when the link named the project already open", async () => {
-    const user = userEvent.setup();
-    const api = new DemoConsoleApi({ eventDelayMs: 60_000 });
-    const openProject = vi.spyOn(api, "openProject");
-
-    renderConsole(`/sessions/${SESSION_ID}?project=${CURRENT_PROJECT_ID}`, api);
-    expect(await findSessionTranscript()).toBeInTheDocument();
-    const select = screen.getByRole("combobox", { name: "Project" });
-    await user.selectOptions(select, OTHER_PROJECT_ID);
-
-    await waitFor(() => expect(select).toHaveValue(OTHER_PROJECT_ID));
-    expect(await findSessionTranscript()).toBeInTheDocument();
-    expect(openProject.mock.calls).toEqual([[OTHER_PROJECT_ID]]);
-  });
-
-  it("reads the session straight away when the linked project is already open", async () => {
-    const api = new DemoConsoleApi({ eventDelayMs: 60_000 });
-    const openProject = vi.spyOn(api, "openProject");
-
-    renderConsole(`/sessions/${SESSION_ID}?project=${CURRENT_PROJECT_ID}`, api);
-
-    expect(await findSessionTranscript()).toBeInTheDocument();
-    expect(openProject).not.toHaveBeenCalled();
+    expect((await getContext.mock.results[0]?.value)?.project.id).toBe(
+      OTHER_PROJECT_ID,
+    );
+    // Links inside the page stay in the same project.
+    for (const link of screen.getAllByRole("link", { name: "Sessions" }))
+      expect(link).toHaveAttribute("href", `/${OTHER_PROJECT_ID}/sessions`);
+    // The project becomes the one `/` opens next time.
+    await waitFor(() =>
+      expect(openProject).toHaveBeenCalledWith(OTHER_PROJECT_ID),
+    );
   });
 
   it("names the project and the access it needs when the user is not a member", async () => {
     const user = userEvent.setup();
-    const api = new DemoConsoleApi({ eventDelayMs: 60_000 });
-    const openProject = vi
-      .spyOn(api, "openProject")
-      .mockRejectedValue(notProvisioned());
+    const api = demoApi();
+    api.deniedProjectIds.add(OTHER_PROJECT_ID);
     const getSession = vi.spyOn(api, "getSession");
 
-    renderConsole(`/sessions/${SESSION_ID}?project=${OTHER_PROJECT_ID}`, api);
+    renderConsole(`/${OTHER_PROJECT_ID}/sessions/${SESSION_ID}`, api);
+
+    // The title names the project once the project list is loaded.
+    const heading = await screen.findByRole("heading", {
+      name: "Can’t open “Evaluation lab”",
+    });
+    const panel = screen.getByRole("alert");
+    expect(panel).toContainElement(heading);
+    expect(panel).toHaveTextContent(
+      "You don’t have access to the project “Evaluation lab”. Your account is not a member of it.",
+    );
+    expect(screen.queryByText("Session not found")).not.toBeInTheDocument();
+    expect(getSession).not.toHaveBeenCalled();
+    expect(
+      within(panel).getByRole("link", { name: "Open Managed agents" }),
+    ).toHaveAttribute("href", `/${HOME_PROJECT_ID}/agents`);
+
+    api.deniedProjectIds.delete(OTHER_PROJECT_ID);
+    await user.click(within(panel).getByRole("button", { name: "Try again" }));
+    expect(await findSessionTranscript()).toBeInTheDocument();
+  });
+
+  it("says when a project ID is unknown to the organization", async () => {
+    renderConsole(`/${UNKNOWN_PROJECT_ID}/sessions/${SESSION_ID}`, demoApi());
 
     const panel = await screen.findByRole("alert");
     expect(
       within(panel).getByRole("heading", {
-        name: "Can’t open “Evaluation lab”",
+        name: `Can’t open project ${UNKNOWN_PROJECT_ID}`,
       }),
     ).toBeInTheDocument();
     expect(panel).toHaveTextContent(
-      "You don’t have access to the project “Evaluation lab”. Your account is not a member of it.",
-    );
-    expect(panel).toHaveTextContent(
-      `Session ${SESSION_ID} belongs to that project`,
-    );
-    expect(screen.queryByText("Session not found")).not.toBeInTheDocument();
-    expect(getSession).not.toHaveBeenCalled();
-
-    openProject.mockResolvedValue(undefined);
-    await user.click(within(panel).getByRole("button", { name: "Try again" }));
-    expect(await findSessionTranscript()).toBeInTheDocument();
-    expect(openProject).toHaveBeenCalledTimes(2);
-  });
-
-  it("says when a linked project is unknown to the organization", async () => {
-    const api = new DemoConsoleApi({ eventDelayMs: 60_000 });
-    const unknown = "99999999-9999-4999-8999-999999999999";
-
-    renderConsole(`/sessions/${SESSION_ID}?project=${unknown}`, api);
-
-    const panel = await screen.findByRole("alert");
-    expect(panel).toHaveTextContent(
-      `The project ${unknown} doesn’t exist in this organization, or you don’t have access to it.`,
+      `The project ${UNKNOWN_PROJECT_ID} doesn’t exist in this organization, or you don’t have access to it.`,
     );
   });
 
-  it("keeps “Session not found” for a session missing from the open project", async () => {
-    const api = new DemoConsoleApi({ eventDelayMs: 60_000 });
-
-    renderConsole("/sessions/session_missing", api);
+  it("keeps “Session not found” for a session missing from the project", async () => {
+    renderConsole(`/${HOME_PROJECT_ID}/sessions/session_missing`, demoApi());
 
     expect(
-      await screen.findByRole("heading", { name: "Session not found" }),
+      await screen.findByRole(
+        "heading",
+        { name: "Session not found" },
+        { timeout: 10_000 },
+      ),
     ).toBeInTheDocument();
     expect(
       screen.getByText(
@@ -163,26 +151,24 @@ describe("project links to a session", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: "Back to sessions" }),
-    ).toHaveAttribute("href", "/sessions");
+    ).toHaveAttribute("href", `/${HOME_PROJECT_ID}/sessions`);
   });
 
-  it("explains a refused project switch in the top bar and keeps it on screen", async () => {
+  it("switches projects in the top bar by opening the same section there", async () => {
     const user = userEvent.setup();
-    const api = new DemoConsoleApi({ eventDelayMs: 60_000 });
-    vi.spyOn(api, "openProject").mockRejectedValue(notProvisioned());
+    renderConsole(`/${HOME_PROJECT_ID}/sessions/${SESSION_ID}`, demoApi());
+    expect(await findSessionTranscript()).toBeInTheDocument();
 
-    renderConsole("/agents", api);
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Project" }),
+      OTHER_PROJECT_ID,
+    );
 
-    const select = await screen.findByRole("combobox", { name: "Project" });
-    await waitFor(() => expect(select).toHaveValue(CURRENT_PROJECT_ID));
-    await user.selectOptions(select, OTHER_PROJECT_ID);
-
-    const notifications = screen.getByRole("status", { name: "Notifications" });
+    await waitFor(() =>
+      expect(location.current).toBe(`/${OTHER_PROJECT_ID}/sessions`),
+    );
     expect(
-      await within(notifications).findByText(
-        /You don’t have access to the project “Evaluation lab”/u,
-      ),
-    ).toBeInTheDocument();
-    expect(select).toHaveValue(CURRENT_PROJECT_ID);
+      await screen.findByRole("combobox", { name: "Project" }),
+    ).toHaveValue(OTHER_PROJECT_ID);
   });
 });

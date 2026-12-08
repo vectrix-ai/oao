@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { Link } from "react-router";
+import { Link } from "./project-link";
 import { useId, useState, type ReactNode } from "react";
 
 /** Page container. `wide` is for dense two-pane surfaces such as a session. */

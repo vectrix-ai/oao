@@ -7,7 +7,7 @@ import {
   mcpResourceDestination,
   type ManagedAgentOaoTools,
 } from "@oao/contracts";
-import { Link } from "react-router";
+import { Link } from "../components/project-link";
 import {
   OaoToolGrantFields,
   defaultOaoToolGrant,

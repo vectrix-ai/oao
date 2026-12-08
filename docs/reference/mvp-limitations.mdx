@@ -109,11 +109,13 @@ and should shape integrations:
   `workspace-backups/threads/...` and `run-files/runs/...` objects in the
   S3-compatible store for operators to clean up. The active project and the
   organization's last project cannot be deleted.
-- **Project switching is cookie-scoped.** The console switches projects with
-  `POST /auth/switch-project`, which sets an `oao_active_project` cookie for
-  the browser; other devices and existing bearer sessions keep their own
-  active project. Organization API keys act on any project through the URL
-  path; project API keys act only in their own project.
+- **The home project is cookie-scoped.** Console pages carry their project in
+  the URL, and the API acts in the project a `/v1/projects/{projectId}/…`
+  path names. Only paths without a project, such as `/v1/context` and the
+  console's `/`, use the home project that `POST /auth/switch-project` stores
+  in an `oao_active_project` cookie for the browser; other devices keep their
+  own. Organization API keys act on any project through the URL path; project
+  API keys act only in their own project.
 - **OAO's own MCP server accepts API keys only.** An external agent connects
   with an OAO API key as a bearer token. There is no OAuth sign-in yet, so
   connector UIs that require OAuth, such as claude.ai or ChatGPT connectors,

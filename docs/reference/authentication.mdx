@@ -331,39 +331,47 @@ strict and return the explicit `400` response for invalid state.
 
 ## Manage project members
 
-The console's **Organization** and **Projects** pages read the active tenant
-and project directly from the API. The **Projects** page can create a project
-(**New project**) and delete a non-active project; creation provisions the
-creator's principal, owner membership, identity records, and tenant links in
-the new project within one transaction. The console switches its active
-project through `POST /auth/switch-project`: the endpoint verifies that the
-signed-in subject has a provisioned principal and membership in the target
-project, then sets an `oao_active_project` cookie. Every later request
-re-resolves that principal, so revoked membership or a deleted project falls
+Every project page of the console has the project ID in its URL:
+`/<projectId>/agents`, `/<projectId>/sessions`,
+`/<projectId>/sessions/<sessionId>`, `/<projectId>/members`, and so on. The
+project in the URL decides which project the page reads, so two browser tabs
+can show two projects at once, and a copied link opens the same project for
+whoever opens it. Choosing another project in the top bar opens the same page
+type in that project; a detail page opens that project's list instead.
+
+A signed-in person's request to `/v1/projects/<projectId>/…` acts in that
+project when they are a member of it. When they are not, the API answers
+`403` with "The signed-in user is not a member of that project", and the
+console names the project and says that one of its owners or admins must add
+them under **Members**. It does not fall back to another project, so
+**Session not found** only means that the project in the URL has no session
+with that ID.
+
+A URL without a project, such as `/` or an older `/sessions/<sessionId>`
+link, opens in the signed-in person's home project: the project they last
+opened. The console remembers it with `POST /auth/switch-project`, which
+verifies membership and sets an `oao_active_project` cookie; requests outside
+a project path, such as `GET /v1/context`, use that project. Every request
+re-resolves the principal, so revoked membership or a deleted project falls
 back to the session's own project, and logout clears the cookie. For WorkOS
-bearer identities provisioned into several projects, the request's URL path
-selects the project; without one, the earliest-created project is used.
+bearer identities provisioned into several projects, a request without a
+project path uses the earliest-created project.
 
-### Link to a session in its project
-
-A session belongs to one project, and the console reads it in the active
-project. To link to a session from another application, add the session's
-project ID to the link:
+To link to a session from another application, use the session's project:
 
 ```text
-https://<console-origin>/sessions/<sessionId>?project=<projectId>
+https://<console-origin>/<projectId>/sessions/<sessionId>
 ```
 
-The console switches to that project first, then opens the session. If the
-signed-in user is not a member of the project, the console names the project
-and says that a project owner or admin must add them under **Members**; it does
-not fall back to another project. **Session not found** means that the project
-the console looked in has no session with that ID. A link without `project`
-opens the session in whichever project is active.
+The console's **Organization** and **Projects** pages read the tenant and the
+project in the URL from the API. The **Projects** page can create a project
+(**New project**), open another project, and delete a project other than the
+one in the URL; creation provisions the creator's principal, owner
+membership, identity records, and tenant links in the new project within one
+transaction.
 
-When switching projects from the top bar or the **Projects** page fails, the
-console names the project and the reason, and the message stays on screen until
-it is dismissed.
+When a request fails, the console names what failed, and error messages stay
+on screen until they are dismissed.
 
 The **Members** page lists project principals with their roles, scopes, and safe
 WorkOS display metadata. A project administrator can add an OAO principal,

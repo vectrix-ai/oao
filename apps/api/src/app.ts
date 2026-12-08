@@ -285,6 +285,29 @@ function principal(c: ApiContext): Principal {
   return c.get("principal");
 }
 
+const PROJECT_MEMBERSHIP_REQUIRED =
+  "The signed-in user is not a member of that project";
+
+/**
+ * The project a `/v1/projects/<id>/…` request addresses, lower-cased. DELETE
+ * of a project itself addresses its target, not the project the caller acts
+ * in, so it addresses none.
+ */
+export function addressedProject(
+  method: string,
+  url: string,
+): string | undefined {
+  const pathname = new URL(url).pathname;
+  if (
+    method.toUpperCase() === "DELETE" &&
+    /^\/v1\/projects\/[0-9a-f-]{36}\/?$/iu.test(pathname)
+  )
+    return undefined;
+  return /^\/v1\/projects\/([0-9a-f-]{36})(?:\/|$)/iu
+    .exec(pathname)?.[1]
+    ?.toLowerCase();
+}
+
 function assertProject(c: ApiContext): Principal {
   const value = principal(c);
   if (value.projectId !== c.req.param("projectId"))
@@ -2292,25 +2315,44 @@ export function createApiApp(dependencies: ApiDependencies): Hono<{
       );
     } else if (authorization?.startsWith("Bearer oao_")) {
       // Organization API keys act inside the project addressed by the URL,
-      // falling back to the organization's earliest project. DELETE of a
-      // project itself must not bind the key to its own target.
-      const pathname = new URL(c.req.url).pathname;
-      const deletesProject =
-        c.req.method === "DELETE" &&
-        /^\/v1\/projects\/[0-9a-f-]{36}\/?$/iu.test(pathname);
-      const requestedProjectId = deletesProject
-        ? undefined
-        : /^\/v1\/projects\/([0-9a-f-]{36})(?:\/|$)/iu.exec(pathname)?.[1];
+      // falling back to the organization's earliest project.
       authenticated = await dependencies.store.authenticateApiKey(
         authorization.slice("Bearer ".length),
-        requestedProjectId,
+        addressedProject(c.req.method, c.req.url),
       );
     } else authenticated = await dependencies.auth.authenticate(c.req.raw);
     if (!authenticated)
       throw new HttpApiError("unauthenticated", "Authentication is required");
-    authenticated = await applyActiveProjectCookie(c.req.raw, authenticated);
+    authenticated = await applyAddressedProject(c.req.raw, authenticated);
     c.set("principal", authenticated);
     await next();
+  };
+
+  /**
+   * A signed-in person acts in the project the URL addresses, so each
+   * console tab works in its own project. Outside a project path, the
+   * oao_active_project cookie picks the project they last opened.
+   */
+  const applyAddressedProject = async (
+    request: Request,
+    authenticated: Principal,
+  ): Promise<Principal> => {
+    if (authenticated.kind !== "human" || authenticated.projectRestricted)
+      return authenticated;
+    const addressed = addressedProject(request.method, request.url);
+    if (!addressed) return applyActiveProjectCookie(request, authenticated);
+    if (addressed === authenticated.projectId) return authenticated;
+    const resolved = await dependencies.store.resolveProjectPrincipal(
+      authenticated.organizationId,
+      addressed,
+      authenticated.subject,
+      authConfiguration.provider === "iap" ? authenticated : undefined,
+    );
+    if (!resolved)
+      throw new HttpApiError("forbidden", PROJECT_MEMBERSHIP_REQUIRED);
+    return authenticated.displayName === undefined
+      ? resolved
+      : { ...resolved, displayName: authenticated.displayName };
   };
 
   /**
@@ -2544,10 +2586,7 @@ export function createApiApp(dependencies: ApiDependencies): Hono<{
       authConfiguration.provider === "iap" ? actor : undefined,
     );
     if (!resolved)
-      throw new HttpApiError(
-        "forbidden",
-        "The signed-in principal is not provisioned in that project",
-      );
+      throw new HttpApiError("forbidden", PROJECT_MEMBERSHIP_REQUIRED);
     appendCookie(
       c,
       "oao_active_project",
@@ -2600,7 +2639,7 @@ export function createApiApp(dependencies: ApiDependencies): Hono<{
   app.use("/v1/projects", restrictToProject);
   app.use("/v1/organizations/*", restrictToProject);
 
-  app.get("/v1/context", async (c) => {
+  const context = async (c: ApiContext) => {
     const actor = principal(c);
     return dependencies.store.transaction(actor, undefined, async (tx) => {
       const organizationResult = await tx.query(
@@ -2651,6 +2690,12 @@ export function createApiApp(dependencies: ApiDependencies): Hono<{
             .rows[0]?.value === true,
       });
     });
+  };
+  app.get("/v1/context", context);
+  // The console reads its context in the project its URL names.
+  app.get("/v1/projects/:projectId/context", (c) => {
+    assertProject(c);
+    return context(c);
   });
 
   app.get("/v1/organizations", async (c) => {
