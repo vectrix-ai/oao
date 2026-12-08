@@ -6074,6 +6074,55 @@ describe("management console", () => {
     expect(screen.getByText("12 hours")).toBeInTheDocument();
     expect(screen.getByText("Provider default")).toBeInTheDocument();
 
+    // Each KPI breaks its headline down into label/value rows
+    expect(within(kpis).getByText("Uncached input")).toBeInTheDocument();
+    expect(within(kpis).getByText("Long hits (>5m)")).toBeInTheDocument();
+    expect(within(kpis).getByText("Runs started")).toBeInTheDocument();
+
+    // The three tables scroll inside their panels and right-align figures
+    for (const name of [
+      "Cache lifetime table",
+      "Usage by agent",
+      "Usage by model",
+    ]) {
+      const table = screen.getByRole("region", { name });
+      expect(table.className).toContain("table-scroll");
+      expect(
+        within(table).getByRole("columnheader", { name: "Net savings" })
+          .className,
+      ).toContain("numeric");
+      expect(
+        within(table).getByRole("columnheader", { name: "Long hits (>5m)" })
+          .className,
+      ).toContain("numeric");
+    }
+    const cacheLifetimeTable = screen.getByRole("region", {
+      name: "Cache lifetime table",
+    });
+    expect(
+      within(cacheLifetimeTable).getByRole("columnheader", {
+        name: "5m / 1h writes",
+      }).className,
+    ).toContain("numeric");
+    // A model row names its full key in a tooltip, since the cell truncates
+    const byModel = screen.getByRole("region", { name: "Usage by model" });
+    expect(
+      within(byModel).getByTitle("anthropic/claude-sonnet-4.6"),
+    ).toBeInTheDocument();
+    expect(
+      within(byModel).getAllByRole("button", { name: "Filter" }).length,
+    ).toBeGreaterThan(0);
+
+    // The axis starts at zero, and no tick label is drawn twice
+    const cacheChart = screen.getByRole("img", {
+      name: "Project prompt cache tokens over time",
+    });
+    const tickLabels = [...cacheChart.querySelectorAll("text")].map(
+      (node) => node.textContent,
+    );
+    expect(tickLabels[0]).toBe("0");
+    expect(new Set(tickLabels).size).toBe(tickLabels.length);
+
     // Switch chart mode to Cost
     await user.click(screen.getByRole("button", { name: "Cost" }));
     expect(

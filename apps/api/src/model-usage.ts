@@ -96,8 +96,74 @@ interface InvocationRow {
   readonly usage_source: string;
   readonly unpriced: boolean;
   readonly cost_by_kind: CostByKind | null;
+  readonly cache_hit_gap_ms: number | null;
+  readonly cache_write_5m_tokens: number | null;
+  readonly cache_write_1h_tokens: number | null;
   readonly started_at: Date | null;
   readonly completed_at: Date | null;
+}
+
+const FIVE_MINUTES_MS = 300_000;
+const ONE_HOUR_MS = 3_600_000;
+
+interface CacheRetentionTotals {
+  cacheRead5mTokens: number;
+  cacheRead1hTokens: number;
+  cacheReadOver1hTokens: number;
+  longCacheHitCalls: number;
+  cacheWrite5mTokens: number;
+  cacheWrite1hTokens: number;
+}
+
+const emptyCacheRetentionTotals = (): CacheRetentionTotals => ({
+  cacheRead5mTokens: 0,
+  cacheRead1hTokens: 0,
+  cacheReadOver1hTokens: 0,
+  longCacheHitCalls: 0,
+  cacheWrite5mTokens: 0,
+  cacheWrite1hTokens: 0,
+});
+
+function addCacheRetention(
+  target: CacheRetentionTotals,
+  row: InvocationRow,
+): void {
+  if (
+    row.cache_read_tokens > 0 &&
+    row.cache_hit_gap_ms !== null &&
+    Number.isFinite(row.cache_hit_gap_ms) &&
+    row.cache_hit_gap_ms >= 0
+  ) {
+    if (row.cache_hit_gap_ms <= FIVE_MINUTES_MS) {
+      target.cacheRead5mTokens += row.cache_read_tokens;
+    } else if (row.cache_hit_gap_ms <= ONE_HOUR_MS) {
+      target.cacheRead1hTokens += row.cache_read_tokens;
+      target.longCacheHitCalls += 1;
+    } else {
+      target.cacheReadOver1hTokens += row.cache_read_tokens;
+      target.longCacheHitCalls += 1;
+    }
+  }
+  if (row.cache_write_tokens > 0) {
+    const write1h =
+      row.cache_write_1h_tokens !== null &&
+      Number.isFinite(row.cache_write_1h_tokens)
+        ? Math.min(
+            row.cache_write_tokens,
+            Math.max(0, Math.floor(row.cache_write_1h_tokens)),
+          )
+        : 0;
+    const write5m =
+      row.cache_write_5m_tokens !== null &&
+      Number.isFinite(row.cache_write_5m_tokens)
+        ? Math.min(
+            row.cache_write_tokens - write1h,
+            Math.max(0, Math.floor(row.cache_write_5m_tokens)),
+          )
+        : 0;
+    target.cacheWrite1hTokens += write1h;
+    target.cacheWrite5mTokens += write5m;
+  }
 }
 
 function add(totals: Totals, row: InvocationRow): void {
@@ -188,6 +254,18 @@ export async function readSessionUsage(
             m.cost_microunits::float8 AS cost_microunits,
             m.usage_source,${UNPRICED_INVOCATION_SQL} AS unpriced,
             m.pricing_snapshot->'costByKind' AS cost_by_kind,
+            CASE
+              WHEN jsonb_typeof(m.pricing_snapshot->'cacheHitGapMs') = 'number'
+                THEN (m.pricing_snapshot->>'cacheHitGapMs')::float8
+            END AS cache_hit_gap_ms,
+            CASE
+              WHEN jsonb_typeof(m.pricing_snapshot->'cacheWrite5mTokens') = 'number'
+                THEN (m.pricing_snapshot->>'cacheWrite5mTokens')::float8
+            END AS cache_write_5m_tokens,
+            CASE
+              WHEN jsonb_typeof(m.pricing_snapshot->'cacheWrite1hTokens') = 'number'
+                THEN (m.pricing_snapshot->>'cacheWrite1hTokens')::float8
+            END AS cache_write_1h_tokens,
             m.started_at,m.completed_at
        FROM oao.model_invocations m
        JOIN oao.runs r
@@ -244,6 +322,7 @@ export async function readSessionUsage(
   );
 
   const totals = emptyTotals();
+  const cacheRetention = emptyCacheRetentionTotals();
   const byAgent = new Map<
     string,
     {
@@ -275,6 +354,7 @@ export async function readSessionUsage(
   const modelWindows: Window[] = [];
   for (const row of invocations.rows) {
     add(totals, row);
+    addCacheRetention(cacheRetention, row);
     const window = callWindow(row);
     if (window) modelWindows.push(window);
     // A run's agent version can differ from the session's latest, so an
@@ -312,6 +392,7 @@ export async function readSessionUsage(
     sessionCount: sessions.rows.length,
     costProvenance: provenance(invocations.rows),
     ...totals,
+    ...cacheRetention,
     time: {
       startedAt: startedAt === null ? null : new Date(startedAt).toISOString(),
       completedAt:
@@ -485,6 +566,12 @@ interface RollupAggregateRow {
   readonly estimated_cache_savings_microunits: number;
   readonly cache_savings_calls: number;
   readonly duration_ms: number;
+  readonly cache_read_5m_tokens: number;
+  readonly cache_read_1h_tokens: number;
+  readonly cache_read_over_1h_tokens: number;
+  readonly long_cache_hit_calls: number;
+  readonly cache_write_5m_tokens: number;
+  readonly cache_write_1h_tokens: number;
 }
 
 const DASHBOARD_ROLLUP_COLUMNS = `
@@ -506,7 +593,24 @@ const DASHBOARD_ROLLUP_COLUMNS = `
   COALESCE(sum(u.cached_calls),0)::float8 AS cached_calls,
   COALESCE(sum(u.estimated_cache_savings_microunits),0)::float8 AS estimated_cache_savings_microunits,
   COALESCE(sum(u.cache_savings_calls),0)::float8 AS cache_savings_calls,
-  COALESCE(sum(u.duration_ms),0)::float8 AS duration_ms`;
+  COALESCE(sum(u.duration_ms),0)::float8 AS duration_ms,
+  COALESCE(sum(u.cache_read_5m_tokens),0)::float8 AS cache_read_5m_tokens,
+  COALESCE(sum(u.cache_read_1h_tokens),0)::float8 AS cache_read_1h_tokens,
+  COALESCE(sum(u.cache_read_over_1h_tokens),0)::float8 AS cache_read_over_1h_tokens,
+  COALESCE(sum(u.long_cache_hit_calls),0)::float8 AS long_cache_hit_calls,
+  COALESCE(sum(u.cache_write_5m_tokens),0)::float8 AS cache_write_5m_tokens,
+  COALESCE(sum(u.cache_write_1h_tokens),0)::float8 AS cache_write_1h_tokens`;
+
+function toCacheRetentionTelemetry(row: RollupAggregateRow) {
+  return {
+    cacheRead5mTokens: row.cache_read_5m_tokens,
+    cacheRead1hTokens: row.cache_read_1h_tokens,
+    cacheReadOver1hTokens: row.cache_read_over_1h_tokens,
+    longCacheHitCalls: row.long_cache_hit_calls,
+    cacheWrite5mTokens: row.cache_write_5m_tokens,
+    cacheWrite1hTokens: row.cache_write_1h_tokens,
+  };
+}
 
 function toDashboardMetrics(row: RollupAggregateRow) {
   const totalPromptTokens =
@@ -538,6 +642,7 @@ function toDashboardMetrics(row: RollupAggregateRow) {
     cacheSavingsCalls: row.cache_savings_calls,
     estimatedCacheSavingsMicrounits,
     unpricedCalls: row.unpriced_calls,
+    ...toCacheRetentionTelemetry(row),
   };
 }
 
@@ -561,6 +666,12 @@ const ZERO_ROLLUP: RollupAggregateRow = {
   estimated_cache_savings_microunits: 0,
   cache_savings_calls: 0,
   duration_ms: 0,
+  cache_read_5m_tokens: 0,
+  cache_read_1h_tokens: 0,
+  cache_read_over_1h_tokens: 0,
+  long_cache_hit_calls: 0,
+  cache_write_5m_tokens: 0,
+  cache_write_1h_tokens: 0,
 };
 
 /**
@@ -720,6 +831,12 @@ export async function readProjectUsageDashboard(
       row.estimated_cache_savings_microunits;
     totalAgg.cache_savings_calls += row.cache_savings_calls;
     totalAgg.duration_ms += row.duration_ms;
+    totalAgg.cache_read_5m_tokens += row.cache_read_5m_tokens;
+    totalAgg.cache_read_1h_tokens += row.cache_read_1h_tokens;
+    totalAgg.cache_read_over_1h_tokens += row.cache_read_over_1h_tokens;
+    totalAgg.long_cache_hit_calls += row.long_cache_hit_calls;
+    totalAgg.cache_write_5m_tokens += row.cache_write_5m_tokens;
+    totalAgg.cache_write_1h_tokens += row.cache_write_1h_tokens;
   }
 
   const seriesByStart = new Map(
@@ -771,6 +888,7 @@ export async function readProjectUsageDashboard(
             row.cache_savings_calls > 0
               ? row.estimated_cache_savings_microunits
               : null,
+          ...toCacheRetentionTelemetry(row),
         },
       ];
     },

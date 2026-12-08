@@ -35,6 +35,31 @@ export function TableCard({
   );
 }
 
+/**
+ * The same table styling for a table that sits inside a flush `Panel`: the
+ * panel draws the border, this adds only the horizontal scroll container.
+ */
+export function PanelTable({
+  label,
+  className,
+  children,
+}: {
+  readonly label: string;
+  readonly className?: string;
+  readonly children: ReactNode;
+}) {
+  return (
+    <div
+      className={`table-scroll panel-table${className ? ` ${className}` : ""}`}
+      role="region"
+      aria-label={label}
+      tabIndex={0}
+    >
+      <table>{children}</table>
+    </div>
+  );
+}
+
 /** Two-line identity cell: icon, name, and a mono secondary identifier. */
 export function EntityCell({
   icon,

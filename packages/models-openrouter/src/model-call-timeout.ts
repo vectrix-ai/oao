@@ -7,6 +7,7 @@ import type {
   Provider,
   StreamOptions,
 } from "@earendil-works/pi-ai";
+import { currentModelPromptCacheScope } from "./prompt-cache.js";
 
 export const MODEL_CALL_TIMEOUT_MS = 5 * 60 * 1_000;
 
@@ -24,6 +25,7 @@ export function withModelCallTimeout<T extends Provider>(
     start: (options: StreamOptions) => AssistantMessageEventStream,
   ): AssistantMessageEventStream {
     const output = createAssistantMessageEventStream();
+    const scope = currentModelPromptCacheScope();
     const controller = new AbortController();
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -83,6 +85,17 @@ export function withModelCallTimeout<T extends Provider>(
           controller.signal.throwIfAborted();
           if (item.done)
             throw new Error("Model stream ended without an outcome");
+          if (item.value.type === "done") {
+            const doneUsage = item.value.message.usage;
+            if (doneUsage) {
+              scope?.onCacheWriteUsage?.({
+                cacheWrite: doneUsage.cacheWrite,
+                ...(typeof doneUsage.cacheWrite1h === "number"
+                  ? { cacheWrite1h: doneUsage.cacheWrite1h }
+                  : {}),
+              });
+            }
+          }
           output.push(item.value);
           if (item.value.type === "done" || item.value.type === "error") return;
         }

@@ -3737,6 +3737,21 @@ export const CostProvenanceSchema = v.picklist([
   "unavailable",
 ]);
 
+const CacheRetentionTelemetryEntries = {
+  /** In-session cache read tokens after an idle gap of at most 5 minutes. */
+  cacheRead5mTokens: v.number(),
+  /** In-session cache read tokens after an idle gap between 5 minutes and 1 hour. */
+  cacheRead1hTokens: v.number(),
+  /** In-session cache read tokens after an idle gap longer than 1 hour. */
+  cacheReadOver1hTokens: v.number(),
+  /** Calls with cache read tokens after an in-session idle gap longer than 5 minutes. */
+  longCacheHitCalls: v.number(),
+  /** Provider-reported 5-minute cache write tokens (Anthropic, Bedrock, OpenRouter Claude). */
+  cacheWrite5mTokens: v.number(),
+  /** Provider-reported 1-hour cache write tokens (Anthropic, Bedrock, OpenRouter Claude). */
+  cacheWrite1hTokens: v.number(),
+};
+
 /** What a session and the delegates it started used and cost, and where the time went. */
 export const SessionUsageSchema = v.object({
   sessionId: IdSchema,
@@ -3744,6 +3759,7 @@ export const SessionUsageSchema = v.object({
   costProvenance: CostProvenanceSchema,
   ...UsageTotalsEntries,
   ...CostByKindEntries,
+  ...CacheRetentionTelemetryEntries,
   time: v.object({
     startedAt: v.nullable(TimestampSchema),
     completedAt: v.nullable(TimestampSchema),
@@ -3819,6 +3835,7 @@ const ProjectUsageDashboardMetricsEntries = {
   estimatedCacheSavingsMicrounits: v.nullable(v.number()),
   ...UsageTotalsEntries,
   ...CostByKindEntries,
+  ...CacheRetentionTelemetryEntries,
 };
 
 export const ProjectUsageDashboardSeriesPointSchema = v.object({
@@ -3841,6 +3858,7 @@ export const ProjectUsageDashboardCacheTtlRowSchema = v.object({
   cachedCalls: v.number(),
   cacheSavingsCalls: v.number(),
   estimatedCacheSavingsMicrounits: v.nullable(v.number()),
+  ...CacheRetentionTelemetryEntries,
 });
 
 export const ProjectUsageDashboardAgentRowSchema = v.object({

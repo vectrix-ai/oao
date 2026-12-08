@@ -304,6 +304,13 @@ test(
             ...(input.source === "preset_price"
               ? {
                   inputUsdPerMillion: 2,
+                  ...(input.attempt === 2
+                    ? {
+                        cacheHitGapMs: 120_000,
+                        cacheWrite5mTokens: 26_232,
+                        cacheWrite1hTokens: 0,
+                      }
+                    : {}),
                   costByKind: {
                     inputMicrounits: 28,
                     cacheReadMicrounits: 8_575,
@@ -538,6 +545,9 @@ test(
           source: "preset_price",
           inputUsdPerMillion: 2,
           cacheWriteTtl: "1h",
+          cacheHitGapMs: 900_000,
+          cacheWrite5mTokens: 200,
+          cacheWrite1hTokens: 800,
           costByKind: {
             inputMicrounits: 20,
             cacheReadMicrounits: 2_000,
@@ -577,6 +587,12 @@ test(
         cachedCalls: number;
         cacheSavingsCalls: number;
         estimatedCacheSavingsMicrounits: number | null;
+        cacheRead5mTokens: number;
+        cacheRead1hTokens: number;
+        cacheReadOver1hTokens: number;
+        longCacheHitCalls: number;
+        cacheWrite5mTokens: number;
+        cacheWrite1hTokens: number;
       };
       series: { bucketStart: string; modelCalls: number }[];
       byCacheTtl: {
@@ -584,6 +600,11 @@ test(
         modelCalls: number;
         cachedCalls: number;
         cacheSavingsCalls: number;
+        cacheRead5mTokens: number;
+        cacheRead1hTokens: number;
+        longCacheHitCalls: number;
+        cacheWrite5mTokens: number;
+        cacheWrite1hTokens: number;
       }[];
       byAgent: {
         agentId: string;
@@ -638,12 +659,38 @@ test(
         row.modelCalls,
         row.cachedCalls,
         row.cacheSavingsCalls,
+        row.cacheRead5mTokens,
+        row.cacheRead1hTokens,
+        row.longCacheHitCalls,
+        row.cacheWrite5mTokens,
+        row.cacheWrite1hTokens,
       ]),
       [
-        ["default", 3, 3, 2],
-        ["1h", 1, 1, 1],
+        ["default", 3, 3, 2, 85_753, 0, 0, 26_232, 0],
+        ["1h", 1, 1, 1, 0, 10_000, 1, 200, 800],
       ],
     );
+    assert.equal(hourlyDashboard.summary.cacheRead5mTokens, 85_753);
+    assert.equal(hourlyDashboard.summary.cacheRead1hTokens, 10_000);
+    assert.equal(hourlyDashboard.summary.cacheReadOver1hTokens, 0);
+    assert.equal(hourlyDashboard.summary.longCacheHitCalls, 1);
+    assert.equal(hourlyDashboard.summary.cacheWrite5mTokens, 26_432);
+    assert.equal(hourlyDashboard.summary.cacheWrite1hTokens, 800);
+
+    const updatedFirstSessionUsage = await get<{
+      cacheRead5mTokens: number;
+      cacheRead1hTokens: number;
+      cacheReadOver1hTokens: number;
+      longCacheHitCalls: number;
+      cacheWrite5mTokens: number;
+      cacheWrite1hTokens: number;
+    }>(`/sessions/${first.id}/usage`);
+    assert.equal(updatedFirstSessionUsage.cacheRead5mTokens, 85_753);
+    assert.equal(updatedFirstSessionUsage.cacheRead1hTokens, 10_000);
+    assert.equal(updatedFirstSessionUsage.cacheReadOver1hTokens, 0);
+    assert.equal(updatedFirstSessionUsage.longCacheHitCalls, 1);
+    assert.equal(updatedFirstSessionUsage.cacheWrite5mTokens, 26_432);
+    assert.equal(updatedFirstSessionUsage.cacheWrite1hTokens, 800);
     assert.deepEqual(
       hourlyDashboard.byAgent.map((row) => [row.agentName, row.modelCalls]),
       [
@@ -696,6 +743,7 @@ test(
           model: "second-model",
           source: "catalog",
           inputUsdPerMillion: 0.6,
+          cacheHitGapMs: 4_200_000,
           costByKind: {
             inputMicrounits: 1,
             cacheReadMicrounits: 6_000,
@@ -711,7 +759,11 @@ test(
     assert.deepEqual(pricedAgentModels.availableModels, ["test-model"]);
     const unpricedAgentModels = await get<{
       availableModels: string[];
-      summary: { estimatedCacheSavingsMicrounits: number | null };
+      summary: {
+        estimatedCacheSavingsMicrounits: number | null;
+        cacheReadOver1hTokens: number;
+        longCacheHitCalls: number;
+      };
     }>(
       `/usage/dashboard?from=2026-11-04T00:00:00.000Z&to=2026-11-05T00:00:00.000Z&bucket=day&agentId=${unpricedAgentId}&model=second-model`,
     );
@@ -724,6 +776,8 @@ test(
       unpricedAgentModels.summary.estimatedCacheSavingsMicrounits,
       54_000,
     );
+    assert.equal(unpricedAgentModels.summary.cacheReadOver1hTokens, 100_000);
+    assert.equal(unpricedAgentModels.summary.longCacheHitCalls, 1);
 
     // Explicit future `to` clamps the throughput denominator to now rather than
     // diluting callsPerHour across future unelapsed days.

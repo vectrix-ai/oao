@@ -2954,11 +2954,28 @@ export class DemoConsoleApi implements ConsoleApi {
         Date.parse(session.startedAt ?? session.createdAt),
       0,
     );
+    const longSessionReads =
+      session.cacheReadTokens > 0
+        ? Math.round(session.cacheReadTokens * 0.35)
+        : 0;
+    const shortSessionReads = Math.max(
+      0,
+      session.cacheReadTokens - longSessionReads,
+    );
+    const cacheTelemetry = {
+      cacheRead5mTokens: shortSessionReads,
+      cacheRead1hTokens: longSessionReads,
+      cacheReadOver1hTokens: 0,
+      longCacheHitCalls: longSessionReads > 0 ? 1 : 0,
+      cacheWrite5mTokens: 0,
+      cacheWrite1hTokens: session.cacheWriteTokens,
+    };
     return {
       sessionId: id,
       sessionCount: 1,
       costProvenance: session.costProvenance,
       ...totals,
+      ...cacheTelemetry,
       time: {
         startedAt: session.startedAt,
         completedAt: session.completedAt,
@@ -3029,6 +3046,11 @@ export class DemoConsoleApi implements ConsoleApi {
         cacheWriteUsd: 6,
         outputUsd: 15,
         avgMs: 1_420,
+        read5mShare: 0.58,
+        read1hShare: 0.34,
+        readOver1hShare: 0,
+        longHitCallShare: 0.28,
+        confirmedWriteTier: "1h" as const,
       },
       {
         agentId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
@@ -3048,6 +3070,11 @@ export class DemoConsoleApi implements ConsoleApi {
         cacheWriteUsd: 3.75,
         outputUsd: 15,
         avgMs: 2_180,
+        read5mShare: 0.82,
+        read1hShare: 0,
+        readOver1hShare: 0,
+        longHitCallShare: 0,
+        confirmedWriteTier: "5m" as const,
       },
       {
         agentId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
@@ -3067,6 +3094,11 @@ export class DemoConsoleApi implements ConsoleApi {
         cacheWriteUsd: 5,
         outputUsd: 10,
         avgMs: 960,
+        read5mShare: 0.45,
+        read1hShare: 0.32,
+        readOver1hShare: 0.15,
+        longHitCallShare: 0.36,
+        confirmedWriteTier: null,
       },
     ];
     const agentScopedProfiles = allProfiles.filter(
@@ -3098,6 +3130,12 @@ export class DemoConsoleApi implements ConsoleApi {
       estimatedCacheSavingsMicrounits: 0,
       durationMs: 0,
       unpricedCalls: 0,
+      cacheRead5mTokens: 0,
+      cacheRead1hTokens: 0,
+      cacheReadOver1hTokens: 0,
+      longCacheHitCalls: 0,
+      cacheWrite5mTokens: 0,
+      cacheWrite1hTokens: 0,
     });
     const addSample = (
       target: ReturnType<typeof makeEmpty>,
@@ -3146,6 +3184,21 @@ export class DemoConsoleApi implements ConsoleApi {
         cacheReadTokens + cacheWriteTokens > 0 ? calls : 0;
       target.estimatedCacheSavingsMicrounits += savings;
       target.durationMs += calls * profile.avgMs;
+      target.cacheRead5mTokens += Math.round(
+        cacheReadTokens * profile.read5mShare,
+      );
+      target.cacheRead1hTokens += Math.round(
+        cacheReadTokens * profile.read1hShare,
+      );
+      target.cacheReadOver1hTokens += Math.round(
+        cacheReadTokens * profile.readOver1hShare,
+      );
+      target.longCacheHitCalls += Math.round(calls * profile.longHitCallShare);
+      if (profile.confirmedWriteTier === "5m") {
+        target.cacheWrite5mTokens += cacheWriteTokens;
+      } else if (profile.confirmedWriteTier === "1h") {
+        target.cacheWrite1hTokens += cacheWriteTokens;
+      }
     };
     const finalize = (agg: ReturnType<typeof makeEmpty>) => {
       const totalPromptTokens =
@@ -3175,6 +3228,12 @@ export class DemoConsoleApi implements ConsoleApi {
             ? agg.estimatedCacheSavingsMicrounits
             : null,
         unpricedCalls: agg.unpricedCalls,
+        cacheRead5mTokens: agg.cacheRead5mTokens,
+        cacheRead1hTokens: agg.cacheRead1hTokens,
+        cacheReadOver1hTokens: agg.cacheReadOver1hTokens,
+        longCacheHitCalls: agg.longCacheHitCalls,
+        cacheWrite5mTokens: agg.cacheWrite5mTokens,
+        cacheWrite1hTokens: agg.cacheWrite1hTokens,
       };
     };
 
@@ -3305,6 +3364,12 @@ export class DemoConsoleApi implements ConsoleApi {
               agg.cacheSavingsCalls > 0
                 ? agg.estimatedCacheSavingsMicrounits
                 : null,
+            cacheRead5mTokens: agg.cacheRead5mTokens,
+            cacheRead1hTokens: agg.cacheRead1hTokens,
+            cacheReadOver1hTokens: agg.cacheReadOver1hTokens,
+            longCacheHitCalls: agg.longCacheHitCalls,
+            cacheWrite5mTokens: agg.cacheWrite5mTokens,
+            cacheWrite1hTokens: agg.cacheWrite1hTokens,
           },
         ];
       }),

@@ -294,3 +294,61 @@ test("prices extended 1h and 12h cache writes and records cacheWriteTtl in the s
   assert.equal(providerTotal.snapshot.costByKind, undefined);
   assert.equal(providerTotal.snapshot.cacheWriteTtl, "12h");
 });
+
+test("records provider-confirmed 5m/1h cache write tokens without misclassifying omitted 1h splits", async () => {
+  const previousRetention = process.env.PI_CACHE_RETENTION;
+  delete process.env.PI_CACHE_RETENTION;
+  try {
+    const confirmed1h = await modelCallPricing(
+      database([presetPrice]),
+      dispatch,
+      { ...usage, cacheWrite1h: 10_000 },
+      new Date(),
+      "anthropic/claude-sonnet-4.6",
+      "1h",
+    );
+    assert.equal(confirmed1h.snapshot.cacheWrite1hTokens, 10_000);
+    assert.equal(confirmed1h.snapshot.cacheWrite5mTokens, 16_232);
+
+    const confirmed5mDefault = await modelCallPricing(
+      database([presetPrice]),
+      dispatch,
+      { ...usage, cacheWrite1h: 0 },
+      new Date(),
+      "anthropic/claude-sonnet-4.6",
+      null,
+    );
+    assert.equal(confirmed5mDefault.snapshot.cacheWrite1hTokens, 0);
+    assert.equal(confirmed5mDefault.snapshot.cacheWrite5mTokens, 26_232);
+
+    // When ttl is "1h" and cacheWrite1h is 0 (for example a proxy that omitted
+    // Anthropic's cache_creation breakdown), do not misreport writes as 5m.
+    const unconfirmed1h = await modelCallPricing(
+      database([presetPrice]),
+      dispatch,
+      { ...usage, cacheWrite1h: 0 },
+      new Date(),
+      "anthropic/claude-sonnet-4.6",
+      "1h",
+    );
+    assert.equal(unconfirmed1h.snapshot.cacheWrite1hTokens, undefined);
+    assert.equal(unconfirmed1h.snapshot.cacheWrite5mTokens, undefined);
+
+    // When PI_CACHE_RETENTION=long overrides pi-ai's default retention, a zero
+    // cacheWrite1h on a default-TTL call must likewise stay unclassified.
+    process.env.PI_CACHE_RETENTION = "long";
+    const envLongDefault = await modelCallPricing(
+      database([presetPrice]),
+      dispatch,
+      { ...usage, cacheWrite1h: 0 },
+      new Date(),
+      "anthropic/claude-sonnet-4.6",
+      null,
+    );
+    assert.equal(envLongDefault.snapshot.cacheWrite1hTokens, undefined);
+    assert.equal(envLongDefault.snapshot.cacheWrite5mTokens, undefined);
+  } finally {
+    if (previousRetention === undefined) delete process.env.PI_CACHE_RETENTION;
+    else process.env.PI_CACHE_RETENTION = previousRetention;
+  }
+});

@@ -19,6 +19,16 @@ export interface ModelPromptCacheScope {
    * the key, so it ends in a cache breakpoint of its own.
    */
   readonly stablePrefixLength?: (text: string) => number | undefined;
+  /**
+   * Called when a model stream finishes with provider-reported usage, allowing
+   * the runtime to preserve provider-specific cache-write breakdowns (such as
+   * Anthropic/Bedrock `cacheWrite1h`) before downstream event layers narrow
+   * the usage payload.
+   */
+  readonly onCacheWriteUsage?: (usage: {
+    readonly cacheWrite: number;
+    readonly cacheWrite1h?: number;
+  }) => void;
 }
 
 const activeScope = new AsyncLocalStorage<ModelPromptCacheScope | undefined>();

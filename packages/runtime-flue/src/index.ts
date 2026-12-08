@@ -2068,6 +2068,33 @@ function agentVersionPromptCacheKey(agentVersionId: string): string {
 // instance, and every render records the key again.
 const PROMPT_CACHE_KEY_ENTRIES = 10_000;
 const promptCacheKeys = new Map<string, string>();
+const TURN_CACHE_WRITE_USAGE_ENTRIES = 10_000;
+const turnCacheWriteUsage = new Map<
+  string,
+  { readonly cacheWrite: number; readonly cacheWrite1h?: number }
+>();
+
+function rememberTurnCacheWriteUsage(
+  turnId: string,
+  usage: { readonly cacheWrite: number; readonly cacheWrite1h?: number },
+): void {
+  turnCacheWriteUsage.delete(turnId);
+  turnCacheWriteUsage.set(turnId, usage);
+  if (turnCacheWriteUsage.size > TURN_CACHE_WRITE_USAGE_ENTRIES) {
+    const oldest = turnCacheWriteUsage.keys().next().value;
+    if (oldest !== undefined) turnCacheWriteUsage.delete(oldest);
+  }
+}
+
+function peekTurnCacheWriteUsage(
+  turnId: string,
+): { readonly cacheWrite: number; readonly cacheWrite1h?: number } | undefined {
+  return turnCacheWriteUsage.get(turnId);
+}
+
+function deleteTurnCacheWriteUsage(turnId: string): void {
+  turnCacheWriteUsage.delete(turnId);
+}
 
 function rememberPromptCacheKey(instanceId: string, key: string): void {
   promptCacheKeys.delete(instanceId);
@@ -2931,6 +2958,32 @@ export async function modelCallPricing(
 }> {
   const ttl = promptCacheTtl ?? null;
   const ttlSnapshot = ttl ? { cacheWriteTtl: ttl } : {};
+  // Record 5m/1h write tokens when pi-ai's Anthropic/Bedrock adapter exposed a
+  // numeric cacheWrite1h: non-zero 1h writes are always explicitly provider-
+  // reported, and default-TTL (null) calls on Anthropic/Bedrock write at 5m
+  // unless PI_CACHE_RETENTION=long overrode pi-ai's default retention.
+  // Omit the split when retention may be long and cacheWrite1h is 0 so proxies
+  // that strip Anthropic's cache_creation object are not misclassified as 5m.
+  const hasConfirmedWriteSplit =
+    usage.cacheWrite > 0 &&
+    typeof usage.cacheWrite1h === "number" &&
+    Number.isFinite(usage.cacheWrite1h) &&
+    (usage.cacheWrite1h > 0 ||
+      (ttl === null && process.env.PI_CACHE_RETENTION !== "long"));
+  const confirmedWriteSplitSnapshot: Record<string, number> =
+    hasConfirmedWriteSplit
+      ? (() => {
+          const cacheWrite1hTokens = Math.min(
+            usage.cacheWrite,
+            Math.max(0, Math.round(usage.cacheWrite1h!)),
+          );
+          const cacheWrite5mTokens = Math.max(
+            0,
+            usage.cacheWrite - cacheWrite1hTokens,
+          );
+          return { cacheWrite5mTokens, cacheWrite1hTokens };
+        })()
+      : {};
   const needs1hAdjustment =
     ttl === "1h" && usage.cacheWrite > 0 && (usage.cacheWrite1h ?? 0) === 0;
   const needs12hAdjustment =
@@ -2964,6 +3017,7 @@ export async function modelCallPricing(
         outputUsdPerMillion: tier.outputUsdPerMillion,
         longContext,
         ...ttlSnapshot,
+        ...confirmedWriteSplitSnapshot,
       },
     };
   }
@@ -2972,7 +3026,12 @@ export async function modelCallPricing(
     if (costMicrounits === 0)
       return {
         costMicrounits,
-        snapshot: { model, source: "none", ...ttlSnapshot },
+        snapshot: {
+          model,
+          source: "none",
+          ...ttlSnapshot,
+          ...confirmedWriteSplitSnapshot,
+        },
       };
     // Provider-reported billing gives the total without per-kind splits.
     return {
@@ -2981,6 +3040,7 @@ export async function modelCallPricing(
         model,
         source: "catalog",
         ...ttlSnapshot,
+        ...confirmedWriteSplitSnapshot,
       },
     };
   }
@@ -2992,7 +3052,12 @@ export async function modelCallPricing(
     if (costMicrounits === 0)
       return {
         costMicrounits,
-        snapshot: { model, source: "none", ...ttlSnapshot },
+        snapshot: {
+          model,
+          source: "none",
+          ...ttlSnapshot,
+          ...confirmedWriteSplitSnapshot,
+        },
       };
     return {
       costMicrounits,
@@ -3002,6 +3067,7 @@ export async function modelCallPricing(
         costByKind: { ...costByKind },
         inputUsdPerMillion: tier.inputUsdPerMillion,
         ...ttlSnapshot,
+        ...confirmedWriteSplitSnapshot,
       },
     };
   }
@@ -3021,7 +3087,12 @@ export async function modelCallPricing(
   if (costMicrounits === 0)
     return {
       costMicrounits,
-      snapshot: { model, source: "none", ...ttlSnapshot },
+      snapshot: {
+        model,
+        source: "none",
+        ...ttlSnapshot,
+        ...confirmedWriteSplitSnapshot,
+      },
     };
   // Record the exact unrounded input rate (USD per 1M tokens) so the SQL
   // rollup's cache-savings calculation does not amplify microunit rounding
@@ -3047,6 +3118,7 @@ export async function modelCallPricing(
       },
       ...(inputUsdPerMillion !== undefined ? { inputUsdPerMillion } : {}),
       ...ttlSnapshot,
+      ...confirmedWriteSplitSnapshot,
     },
   };
 }
@@ -7073,6 +7145,7 @@ export class RuntimeProjection {
     const invocationId = eventUuid(
       `turn:${runtimeDispatch.run_id}:${event.turnId}`,
     );
+    const observedCacheWrite = peekTurnCacheWriteUsage(event.turnId);
     let costMicrounits = 0;
     await withTenantTransaction(
       this.pool,
@@ -7081,26 +7154,58 @@ export class RuntimeProjection {
         projectId: runtimeDispatch.project_id,
       },
       async (transaction) => {
-        const attemptResult = await transaction.query(
-          "SELECT COALESCE(MAX(attempt),0)+1 AS attempt FROM oao.model_invocations WHERE organization_id=$1 AND project_id=$2 AND run_id=$3",
+        // Fetch next attempt and the session's previous invocation timestamp in
+        // one round trip with no row locks on session_summaries.
+        const metaResult = await transaction.query<{
+          readonly attempt: string;
+          readonly last_model_invocation_at: Date | null;
+        }>(
+          `SELECT COALESCE(
+                    (SELECT MAX(attempt) FROM oao.model_invocations
+                      WHERE organization_id=$1 AND project_id=$2 AND run_id=$3),
+                    0
+                  ) + 1 AS attempt,
+                  (SELECT ss.last_model_invocation_at
+                     FROM oao.runs r
+                     JOIN oao.session_summaries ss
+                       ON ss.organization_id = r.organization_id
+                      AND ss.project_id = r.project_id
+                      AND ss.session_id = r.session_id
+                    WHERE r.organization_id = $1 AND r.project_id = $2 AND r.id = $3) AS last_model_invocation_at`,
           [
             runtimeDispatch.organization_id,
             runtimeDispatch.project_id,
             runtimeDispatch.run_id,
           ],
         );
-        const attempt = Number(
-          (attemptResult.rows[0] as { attempt: string }).attempt,
-        );
+        const attempt = Number(metaResult.rows[0]?.attempt ?? 1);
         const promptCacheTtl =
           runModelLimits.get(runtimeDispatch.run_id)?.promptCacheTtl ?? null;
         const catalogRates =
           runModelCatalogPrices.get(runtimeDispatch.run_id) ?? null;
-        const pricing = usage
+        const enrichedUsage =
+          usage &&
+          observedCacheWrite?.cacheWrite1h !== undefined &&
+          usage.cacheWrite === observedCacheWrite.cacheWrite
+            ? { ...usage, cacheWrite1h: observedCacheWrite.cacheWrite1h }
+            : usage;
+        let cacheHitGapMs: number | undefined;
+        const previousAt = metaResult.rows[0]?.last_model_invocation_at ?? null;
+        if (
+          (usage?.cacheRead ?? 0) > 0 &&
+          previousAt instanceof Date &&
+          Number.isFinite(previousAt.getTime())
+        ) {
+          cacheHitGapMs = Math.max(
+            0,
+            Math.round(timing.startedAt.getTime() - previousAt.getTime()),
+          );
+        }
+        const pricing = enrichedUsage
           ? await modelCallPricing(
               transaction,
               runtimeDispatch,
-              usage,
+              enrichedUsage,
               timing.startedAt,
               event.request.requestedModel,
               promptCacheTtl,
@@ -7114,6 +7219,10 @@ export class RuntimeProjection {
                 ...(promptCacheTtl ? { cacheWriteTtl: promptCacheTtl } : {}),
               },
             };
+        const pricingSnapshot =
+          cacheHitGapMs !== undefined
+            ? { ...pricing.snapshot, cacheHitGapMs }
+            : pricing.snapshot;
         costMicrounits = pricing.costMicrounits;
         const inserted = await transaction.query<{ attempt: string }>(
           `INSERT INTO oao.model_invocations (
@@ -7158,7 +7267,7 @@ export class RuntimeProjection {
             timing.startedAt,
             timing.completedAt,
             usage ? "estimated" : "unavailable",
-            pricing.snapshot,
+            pricingSnapshot,
             { provider: event.request.providerId },
           ],
         );
@@ -7185,11 +7294,18 @@ export class RuntimeProjection {
             },
           ],
         );
+        const hasAnyTokens =
+          (usage?.input ?? 0) +
+            (usage?.output ?? 0) +
+            (usage?.cacheRead ?? 0) +
+            (usage?.cacheWrite ?? 0) >
+          0;
         await transaction.query(
           `INSERT INTO oao.session_summaries (
           organization_id,project_id,session_id,input_tokens,output_tokens,
-          cache_read_tokens,cache_write_tokens,cost_microunits
-        ) SELECT organization_id,project_id,session_id,$4,$5,$6,$7,$8 FROM oao.runs
+          cache_read_tokens,cache_write_tokens,cost_microunits,
+          last_model_invocation_at
+        ) SELECT organization_id,project_id,session_id,$4,$5,$6,$7,$8,$9 FROM oao.runs
           WHERE organization_id=$1 AND project_id=$2 AND id=$3
         ON CONFLICT (organization_id,project_id,session_id) DO UPDATE SET
           summary_version=oao.session_summaries.summary_version+1,
@@ -7198,6 +7314,10 @@ export class RuntimeProjection {
           cache_read_tokens=oao.session_summaries.cache_read_tokens+EXCLUDED.cache_read_tokens,
           cache_write_tokens=oao.session_summaries.cache_write_tokens+EXCLUDED.cache_write_tokens,
           cost_microunits=oao.session_summaries.cost_microunits+EXCLUDED.cost_microunits,
+          last_model_invocation_at=GREATEST(
+            oao.session_summaries.last_model_invocation_at,
+            EXCLUDED.last_model_invocation_at
+          ),
           updated_at=clock_timestamp()`,
           [
             runtimeDispatch.organization_id,
@@ -7208,10 +7328,12 @@ export class RuntimeProjection {
             usage?.cacheRead ?? 0,
             usage?.cacheWrite ?? 0,
             costMicrounits,
+            hasAnyTokens ? timing.completedAt : null,
           ],
         );
       },
     );
+    deleteTurnCacheWriteUsage(event.turnId);
     await this.appendPublicEvent(
       runtimeDispatch,
       event,
@@ -7896,7 +8018,11 @@ function withManagedPromptCacheScope<T>(
 ): Promise<T> {
   if (operation.type !== "model") return next();
   return withModelPromptCacheScope(
-    managedPromptCacheScope(context.instanceId),
+    {
+      ...managedPromptCacheScope(context.instanceId),
+      onCacheWriteUsage: (usage) =>
+        rememberTurnCacheWriteUsage(operation.turnId, usage),
+    },
     next,
   );
 }
