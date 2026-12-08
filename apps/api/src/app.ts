@@ -3432,6 +3432,12 @@ export function createApiApp(dependencies: ApiDependencies): Hono<{
     allowPrivateWebhookEndpoints:
       dependencies.eventWebhooks?.allowPrivateNetwork === true,
     deploymentModelPresetKeys: activeModelPresetKeys,
+    promptCacheTtls: (providerType, model, settings) =>
+      dependencies.modelCatalog?.promptCacheTtls?.(
+        providerType,
+        model,
+        settings,
+      ) ?? [],
     assertOrganizationAdministrator,
     parseSkillVersionInput,
   });

@@ -991,6 +991,40 @@ test(
       },
     );
 
+    await t.test(
+      "restore refuses a cache lifetime the preset's model does not support",
+      async () => {
+        const unsupported = structuredClone(backup);
+        const preset = unsupported.projects
+          .flatMap((project) => project.modelPresets)
+          .find((candidate) => candidate.key === "backup-model-v1")!;
+        const latest = preset.limits.at(-1)!;
+        assert.equal(latest.promptCacheTtl, "1h");
+        preset.limits = [
+          ...preset.limits.slice(0, -1),
+          { ...latest, promptCacheTtl: "24h" },
+        ];
+        const plan = await call<ConfigurationRestorePlan>(
+          targetApp,
+          "POST",
+          `/v1/organizations/${target.organizationId}/configuration-restore/preview`,
+          { backup: unsupported },
+          200,
+        );
+        assert.equal(plan.ready, false);
+        assert.ok(
+          plan.conflicts.some(
+            (conflict) =>
+              conflict.kind === "model_preset" &&
+              /backup-model-v1 .* prompt cache lifetime 24h/u.test(
+                conflict.message,
+              ),
+          ),
+          JSON.stringify(plan.conflicts),
+        );
+      },
+    );
+
     await t.test("a failed restore leaves nothing behind", async () => {
       const broken = structuredClone(backup);
       const coordinator = broken.projects[0]!.agents[1]!;

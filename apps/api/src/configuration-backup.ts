@@ -15,6 +15,8 @@ import {
   type ConfigurationRestoreCredentials,
   type ConfigurationRestorePlan,
   type ConfigurationRestoreResult,
+  type ModelProviderType,
+  type PromptCacheTtl,
 } from "@oao/contracts";
 import type { PgClient, TenantTransactionOptions } from "@oao/db-postgres";
 import {
@@ -75,6 +77,12 @@ export interface ConfigurationBackupContext {
   readonly allowPrivateWebhookEndpoints: boolean;
   /** Model presets the deployment offers outside any project. */
   readonly deploymentModelPresetKeys: ReadonlySet<string>;
+  /** Extended prompt cache lifetimes this deployment supports for a model, as preset creation checks. */
+  readonly promptCacheTtls: (
+    providerType: ModelProviderType,
+    model: string,
+    settings: ConfigurationBackupProject["modelPresets"][number]["settings"],
+  ) => readonly PromptCacheTtl[];
   readonly assertOrganizationAdministrator: (
     transaction: PgClient,
     actor: Principal,
@@ -680,7 +688,9 @@ export async function planConfigurationRestore(
   backup: ConfigurationBackup,
   server: Pick<
     ConfigurationBackupContext,
-    "allowPrivateWebhookEndpoints" | "deploymentModelPresetKeys"
+    | "allowPrivateWebhookEndpoints"
+    | "deploymentModelPresetKeys"
+    | "promptCacheTtls"
   >,
   options: {
     /**
@@ -832,6 +842,41 @@ export async function planConfigurationRestore(
     }
   }
   await useProject(transaction, organizationId, actor.projectId);
+
+  const providerTypes = new Map(
+    backup.modelProviders.map((provider) => [
+      provider.id,
+      provider.providerType,
+    ]),
+  );
+  for (const project of backup.projects) {
+    // The newest limits entry is the one calls use; reject a cache lifetime
+    // the preset's model cannot use, as creating the preset would.
+    for (const preset of project.modelPresets) {
+      const current = preset.limits.reduce<
+        (typeof preset.limits)[number] | undefined
+      >(
+        (latest, limits) =>
+          latest === undefined || limits.createdAt > latest.createdAt
+            ? limits
+            : latest,
+        undefined,
+      );
+      const ttl = current?.promptCacheTtl ?? null;
+      const providerType = providerTypes.get(preset.providerId);
+      if (
+        ttl !== null &&
+        providerType !== undefined &&
+        !server
+          .promptCacheTtls(providerType, preset.model, preset.settings)
+          .includes(ttl)
+      )
+        conflicts.push({
+          kind: "model_preset",
+          message: `Model preset ${preset.key} in project ${project.slug} uses prompt cache lifetime ${ttl}, which its model does not support.`,
+        });
+    }
+  }
 
   for (const project of backup.projects) {
     const presets = new Set(project.modelPresets.map((preset) => preset.key));
