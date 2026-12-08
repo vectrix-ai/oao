@@ -1,0 +1,179 @@
+---
+title: Prompt caching & shared prefixes
+description: Understand prompt cache breakpoints, selectable cache lifetimes (1h, 12h, 24h), and cross-session shared prompt cache prefixes.
+---
+
+Prompt caching lets a model provider reuse the static prefix of a prompt — your
+agent's tools, system instructions, shared project context, and earlier
+conversation turns — instead of recomputing it on every call. Cached reads
+typically cost 10% of standard input tokens and cut time-to-first-token
+dramatically.
+
+## How prompt caching works
+
+Prompt cache breakpoints are placed on every model call automatically, with no
+extra prompt engineering required. Where they go depends on how the preset
+reaches the model:
+
+- **OpenRouter models on the Responses API**, including OpenAI models through
+  OpenRouter (up to three breakpoints per call, placed by OAO):
+  1. After the agent's instructions (which follow its tool definitions), so
+     every session of the same agent version can read both from cache.
+  2. After the stable start of a session's first message, when the session is
+     created with [`promptCache.prefixChars`](#shared-prompt-cache-prefixes).
+  3. At the end of the latest message or tool result, so every turn in a run
+     reads what the previous turn wrote.
+- **OpenRouter Claude**, including saved `@preset/<slug>` presets configured
+  with `settings.apiFormat: "anthropic-messages"` (up to four `cache_control`
+  breakpoints per call, placed by OAO): on the tools, the system prompt, the
+  stable prefix (when set), and the latest message.
+- **Direct Anthropic and Amazon Bedrock Claude:** the provider adapter's
+  standard breakpoints on the system prompt and the latest user message
+  (direct Anthropic also marks the tool definitions), at the selected cache
+  lifetime. The stable prefix is not marked: `promptCache.prefixChars` applies
+  only to models OAO calls through OpenRouter.
+- **Direct OpenAI:** the provider's own prompt caching at the selected cache
+  lifetime; OAO adds no breakpoints of its own.
+
+OpenAI GPT-5.6 and later models read cache only at explicit breakpoints. The
+provider still decides what qualifies for caching:
+
+- A prefix shorter than the provider's minimum (for example, 1,024 tokens for
+  OpenAI models or Claude's per-model minimum) is not cached.
+- Entries expire after the active cache lifetime without a hit.
+- Changing an agent's instructions, tool schemas, or the stable prefix starts a
+  new cache entry.
+- Some providers report zero `cacheWriteTokens` because writing to cache is
+  free on that tier.
+
+A first call that writes a prefix reports `cacheWriteTokens`; subsequent calls
+that read it report `cacheReadTokens`. OAO stores both counters separately on
+every model invocation and aggregates them into the [Usage & prompt cache
+dashboard](/observability/usage-dashboard).
+
+## Prompt cache lifetimes (`promptCacheTtl`)
+
+By default, every model preset uses its provider's default cache lifetime (5
+minutes for Anthropic and Amazon Bedrock Claude, 30 minutes for OpenAI
+GPT-5.6+). If your agents run across slower workflows — such as waiting for
+human approvals, periodic background tasks, or multi-minute tool calls — short
+caches often expire between turns and force repeated cache writes.
+
+You can select a longer **Prompt cache lifetime** per model preset in **Add
+model preset**, under **Change limits**, or through `limits.promptCacheTtl`:
+
+| Provider connection                | Models                                         | Supported `promptCacheTtl` | Cache write rate |
+| ---------------------------------- | ---------------------------------------------- | -------------------------- | ---------------- |
+| Anthropic                          | Any Claude model                               | `1h`                       | 2× input         |
+| Amazon Bedrock                     | Claude 4.5 and later                           | `1h`                       | 2× input         |
+| OpenAI                             | GPT-5.6 and later explicit-cache models        | `12h`                      | 2.5× input       |
+| OpenAI                             | GPT-5.5, 5.5-pro, 5.4, 5.2, 5.1, 5, 4.1        | `24h`                      | Default (free)   |
+| OpenRouter / OpenRouter EU         | `anthropic/claude-*` (and Anthropic `@preset`) | `1h`                       | 2× input         |
+| OpenRouter / OpenRouter EU         | `openai/gpt-5.6*` and later explicit-cache     | `12h`                      | 2.5× input       |
+| xAI, other models, default presets | —                                              | None (provider default)    | Default          |
+
+### How extended lifetimes behave
+
+- **Validation:** The API rejects any `promptCacheTtl` value a model does not
+  support with `400`, and the console disables the selector when a model has no
+  extended lifetime. Each preset in `GET /model-presets` lists its supported
+  options in `promptCacheTtls`.
+- **Provider default:** Leaving **Prompt cache lifetime** on **Provider
+  default** (`null`) omits the override so the provider applies its native
+  default lifetime.
+- **OpenRouter saved presets:** Saved `@preset/<slug>` presets default to the
+  Responses API and do not unlock `1h` until created with
+  `settings.apiFormat: "anthropic-messages"` (see [OpenRouter
+  settings](/models/openrouter#api-format-for-saved-presets)).
+- **Automatic write pricing:** Keep the preset's base **Cache write** price at
+  the provider's default-lifetime rate. When `promptCacheTtl` is `1h` or `12h`,
+  OAO automatically prices cache writes at 2× (`1h`) or 2.5× (`12h`) the input
+  rate and stamps `cacheWriteTtl` onto each invocation's `pricingSnapshot`.
+  See [Pricing](/models/pricing#extended-cache-lifetime-multipliers).
+- **When changes take effect:** Updating `promptCacheTtl` through **Change
+  limits** or `POST /model-presets/{presetId}/limits` applies from the preset's
+  next run without requiring a new preset key or agent version.
+
+### Example: enable 1-hour caching on a preset
+
+```bash
+curl -sS -X POST "$API/v1/projects/$PROJECT_ID/model-presets/$PRESET_ID/limits" \
+  -H 'content-type: application/json' \
+  -H 'idempotency-key: preset-ttl-1h' \
+  -b "$COOKIE_JAR" \
+  --data '{
+    "contextWindow": 200000,
+    "maxOutputTokens": 64000,
+    "promptCacheTtl": "1h"
+  }'
+```
+
+## Shared prompt cache prefixes
+
+When many sessions start with the same large context — for example, a shared
+project specification, customer master data, or policy handbook — you can share
+one cached prefix across sessions by passing `promptCache` to
+`POST /v1/projects/{projectId}/sessions`. Shared prefixes apply only to models
+OAO calls through OpenRouter:
+
+```json
+{
+  "agentId": "d1111111-1111-4111-8111-111111111111",
+  "initialMessage": "# Project rules\n...\n# Incoming order\n...",
+  "promptCache": {
+    "key": "extraction:project-42",
+    "prefixChars": 41234
+  }
+}
+```
+
+### Parameters
+
+| Field         | Rules                                                                                                                                                                                                                                                                |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `key`         | Required. 1 to 64 printable ASCII characters without spaces. Sent to OpenRouter as `prompt_cache_key` and as the `x-session-id` sticky-routing header on every call of the session (including follow-up runs) so calls land on the same upstream cache.              |
+| `prefixChars` | Optional integer from `0` to `initialMessage.length`, capped by the target preset's `maxPromptCachePrefixChars` (default `400,000`, configurable from `1` to `2,000,000`), measured as JavaScript string length (UTF-16 code units). `0` or omitted marks no prefix. |
+
+### How prefix sharing stays stable
+
+- **Exact byte-for-byte prefix:** The first `prefixChars` characters of
+  `initialMessage` must be identical across every session that sends the same
+  `promptCache.key`.
+- **Dynamic metadata moved to the end:** When `prefixChars` is above `0`, OAO
+  opens the first message with `<oao-run type="oao.run.v1">` followed
+  immediately by the stable prefix, and places changing delivery identifiers
+  (run ID, session ID, snapshot hash) in a trailing `<oao-run-delivery>`
+  element so dynamic IDs never bust the cache.
+- **Default cache key without `promptCache`:** When `promptCache` is omitted,
+  every session of the same agent version shares a version-scoped cache key
+  (delegated child sessions each use their own agent version's key), so agent
+  instructions and tool definitions are still cached across sessions.
+- **Extended first-message length:** With `prefixChars > 0`, the stable prefix
+  may be up to `maxPromptCachePrefixChars` (default `400,000`, up to
+  `2,000,000`) and the dynamic suffix after `prefixChars` may be up to
+  `100,000` characters. Without a stable prefix (`prefixChars` omitted or `0`),
+  `initialMessage` keeps the standard `100,000`-character limit. Follow-up runs
+  always keep the `100,000`-character limit.
+
+<Warning>
+  The model still needs context-window room for the full message. A run compacts
+  its conversation once a call passes the preset's context window minus an
+  output reserve of up to 20,000 tokens, and the compaction summary replaces the
+  first message (stable prefix included). Configure a large enough
+  `contextWindow` in [Limits & timeouts](/models/limits-and-timeouts) before
+  raising `maxPromptCachePrefixChars`.
+</Warning>
+
+### Raising `maxPromptCachePrefixChars`
+
+To allow shared prefixes longer than the 400,000-character default, set
+**Prompt cache prefix limit** on the model preset (in **Add model preset**,
+**Change limits**, or `limits.maxPromptCachePrefixChars`, up to `2,000,000`).
+Changes take effect for new sessions immediately.
+
+## Measuring cache performance
+
+Use **Observe → Usage** or `GET /v1/projects/{projectId}/usage/dashboard` to
+compare cache hit rates, write overhead, and net USD savings across **Provider
+default**, `1h`, `12h`, and `24h` lifetimes, per agent, and per model. See
+[Usage & prompt cache dashboard](/observability/usage-dashboard).

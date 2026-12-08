@@ -19,6 +19,7 @@ import type { McpRemotePort } from "@oao/mcp-remote";
 import {
   isApprovedCatalogModel,
   listApprovedModelCatalog,
+  supportedPromptCacheTtls,
 } from "@oao/models-openrouter";
 import { ProviderCredentialCipher } from "@oao/provider-credentials";
 import { createApiApp } from "../../src/app.js";
@@ -143,6 +144,7 @@ function api(pool: PgPool, principal: Principal) {
       deploymentPresets: [],
       listCatalog: (input) => listApprovedModelCatalog(input?.providerType),
       isApprovedModel: isApprovedCatalogModel,
+      promptCacheTtls: supportedPromptCacheTtls,
     },
   });
 }
@@ -243,6 +245,7 @@ async function seedSource(
         contextWindow: 250_000,
         maxOutputTokens: 128_000,
         maxPromptCachePrefixChars: 800_000,
+        promptCacheTtl: "1h",
       },
     },
     201,
@@ -817,7 +820,9 @@ test(
           principal.subject,
         ],
       );
-    const model = listApprovedModelCatalog("openrouter")[0]?.model;
+    const model = listApprovedModelCatalog("openrouter").find((entry) =>
+      entry.promptCacheTtls?.includes("1h"),
+    )?.model;
     assert.ok(model);
     const sourceApp = api(pool, source);
     const targetApp = api(pool, target);
@@ -983,6 +988,40 @@ test(
           `/v1/organizations/${target.organizationId}/configuration-backup`,
         );
         assert.equal(denied.status, 403);
+      },
+    );
+
+    await t.test(
+      "restore refuses a cache lifetime the preset's model does not support",
+      async () => {
+        const unsupported = structuredClone(backup);
+        const preset = unsupported.projects
+          .flatMap((project) => project.modelPresets)
+          .find((candidate) => candidate.key === "backup-model-v1")!;
+        const latest = preset.limits.at(-1)!;
+        assert.equal(latest.promptCacheTtl, "1h");
+        preset.limits = [
+          ...preset.limits.slice(0, -1),
+          { ...latest, promptCacheTtl: "24h" },
+        ];
+        const plan = await call<ConfigurationRestorePlan>(
+          targetApp,
+          "POST",
+          `/v1/organizations/${target.organizationId}/configuration-restore/preview`,
+          { backup: unsupported },
+          200,
+        );
+        assert.equal(plan.ready, false);
+        assert.ok(
+          plan.conflicts.some(
+            (conflict) =>
+              conflict.kind === "model_preset" &&
+              /backup-model-v1 .* prompt cache lifetime 24h/u.test(
+                conflict.message,
+              ),
+          ),
+          JSON.stringify(plan.conflicts),
+        );
       },
     );
 
@@ -1224,8 +1263,9 @@ test(
             limits.contextWindow,
             limits.maxOutputTokens,
             limits.maxPromptCachePrefixChars,
+            limits.promptCacheTtl,
           ]),
-          [[250_000, 128_000, 800_000]],
+          [[250_000, 128_000, 800_000, "1h"]],
         );
         const restored = await download(targetApp, target.organizationId);
         assert.deepEqual(

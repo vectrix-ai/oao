@@ -8,7 +8,17 @@ import type {
   ModelPresetPrice,
   ModelPriceRates,
   ModelRoutingPolicy,
+  OpenRouterApiFormat,
+  OpenRouterModelGenerationSettings,
   ProjectModelProvider,
+  ProjectUsageBucket,
+  ProjectUsageDashboard,
+  ProjectUsageDashboardAgentRow,
+  ProjectUsageDashboardCacheTtlRow,
+  ProjectUsageDashboardModelRow,
+  ProjectUsageDashboardSeriesPoint,
+  PromptCacheTtl,
+  PromptCacheTtlBucket,
   ProjectSandboxProvider,
   ProjectStorageProvider,
   SandboxSnapshotEntry,
@@ -58,7 +68,17 @@ export type {
   ModelPresetPrice,
   ModelPriceRates,
   ModelRoutingPolicy,
+  OpenRouterApiFormat,
+  OpenRouterModelGenerationSettings,
   ProjectModelProvider,
+  ProjectUsageBucket,
+  ProjectUsageDashboard,
+  ProjectUsageDashboardAgentRow,
+  ProjectUsageDashboardCacheTtlRow,
+  ProjectUsageDashboardModelRow,
+  ProjectUsageDashboardSeriesPoint,
+  PromptCacheTtl,
+  PromptCacheTtlBucket,
   ProjectSandboxProvider,
   ProjectStorageProvider,
   SandboxSnapshotEntry,
@@ -89,6 +109,15 @@ export type {
   RunSubmissionMode,
   SessionVersionResolution,
 };
+
+export interface ProjectUsageDashboardQuery {
+  readonly projectId?: string;
+  readonly from?: string;
+  readonly to?: string;
+  readonly bucket?: ProjectUsageBucket;
+  readonly agentId?: string;
+  readonly model?: string;
+}
 
 export interface McpServerList {
   readonly data: readonly McpServer[];
@@ -135,14 +164,15 @@ export interface CreateModelPresetInput {
 }
 
 /**
- * A preset's context window and output limit (in tokens) and cached prompt
- * prefix limit (in characters). A null value uses the model's catalog value or
- * OAO's default.
+ * A preset's context window and output limit (in tokens), cached prompt prefix
+ * limit (in characters), and extended prompt cache lifetime. A null value uses
+ * the model's catalog value or provider default.
  */
 export interface SetModelPresetLimitsInput {
   readonly contextWindow: number | null;
   readonly maxOutputTokens: number | null;
   readonly maxPromptCachePrefixChars?: number | null;
+  readonly promptCacheTtl?: PromptCacheTtl | null;
 }
 
 export interface SetModelPresetPriceInput extends ModelPriceRates {
@@ -654,13 +684,17 @@ export interface PageResult<T> {
   readonly page: number;
   readonly pageSize: number;
   readonly total: number;
+  /** True when more items exist past `total`, which is then a lower bound. */
+  readonly hasMore?: boolean;
 }
 
 export interface ListFilters {
+  readonly projectId?: string;
   readonly search?: string;
   readonly status?: string;
   readonly date?: string;
   readonly page?: number;
+  readonly pageSize?: number;
 }
 
 export interface ProjectContext {
@@ -976,6 +1010,9 @@ export interface ConsoleApi {
     presetId: string,
     input: SetModelPresetLimitsInput,
   ): Promise<ModelPresetLimits>;
+  getProjectUsageDashboard(
+    query?: ProjectUsageDashboardQuery,
+  ): Promise<ProjectUsageDashboard>;
   getSettings(): Promise<SettingsData>;
   addMember(
     input:

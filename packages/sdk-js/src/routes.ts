@@ -80,6 +80,8 @@ export function createRoutes(apiPrefix = "/v1") {
     modelPresetLimits: (projectId: string, presetId: string) =>
       `${project(projectId)}/model-presets/${segment(presetId)}/limits`,
     projectUsage: (projectId: string) => `${project(projectId)}/usage`,
+    projectUsageDashboard: (projectId: string) =>
+      `${project(projectId)}/usage/dashboard`,
     sessionUsage: (projectId: string, sessionId: string) =>
       `${project(projectId)}/sessions/${segment(sessionId)}/usage`,
     modelProviders: (projectId: string) =>

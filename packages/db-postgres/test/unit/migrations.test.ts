@@ -1276,6 +1276,89 @@ test("prompt cache prefix limit migration adds the preset column and widens stor
   assert.doesNotMatch(sql, /DROP TABLE|DELETE FROM|UPDATE oao\./u);
 });
 
+test("prompt cache ttl migration adds the ttl column and allows OpenRouter API format settings", async () => {
+  const sql = await readFile(
+    new URL(
+      "../../migrations/0072_model_preset_prompt_cache_ttl.sql",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  assert.match(sql, /ALTER TABLE oao\.model_preset_limits/u);
+  assert.match(sql, /ADD COLUMN prompt_cache_ttl text/u);
+  assert.match(sql, /CHECK \(prompt_cache_ttl IN \('1h', '12h', '24h'\)\)/u);
+  assert.match(
+    sql,
+    /CREATE OR REPLACE FUNCTION oao\.is_valid_model_generation_settings/u,
+  );
+  assert.match(sql, /ARRAY\['apiFormat'\]::text\[\]/u);
+  assert.match(sql, /IN \('responses', 'anthropic-messages'\)/u);
+  assert.doesNotMatch(sql, /DROP TABLE|DELETE FROM|UPDATE oao\./u);
+});
+
+test("project usage rollups migrations separate trigger install from non-blocking backfill", async () => {
+  const schemaSql = await readFile(
+    new URL("../../migrations/0073_project_usage_rollups.sql", import.meta.url),
+    "utf8",
+  );
+  const backfillSql = await readFile(
+    new URL(
+      "../../migrations/0074_project_usage_rollups_backfill.sql",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  assert.match(schemaSql, /SET LOCAL lock_timeout = '5s'/u);
+  assert.match(schemaSql, /CREATE TABLE oao\.model_usage_hourly/u);
+  assert.match(schemaSql, /CREATE TABLE oao\.model_usage_daily/u);
+  assert.match(schemaSql, /CREATE TABLE oao\.model_usage_rollup_live_handoff/u);
+  assert.match(
+    schemaSql,
+    /shard smallint NOT NULL CHECK \(shard >= 0 AND shard < 5\)/u,
+  );
+  assert.match(schemaSql, /cached_calls bigint NOT NULL DEFAULT 0/u);
+  assert.match(
+    schemaSql,
+    /CREATE POLICY tenant_isolation ON oao\.model_usage_hourly/u,
+  );
+  assert.match(
+    schemaSql,
+    /CREATE POLICY tenant_isolation ON oao\.model_usage_daily/u,
+  );
+  assert.match(
+    schemaSql,
+    /GRANT SELECT, INSERT, UPDATE ON oao\.model_usage_hourly, oao\.model_usage_daily TO oao_app/u,
+  );
+  assert.match(
+    schemaSql,
+    /CREATE TRIGGER model_invocations_usage_rollup\nAFTER INSERT ON oao\.model_invocations/u,
+  );
+  // 0073 must commit the trigger quickly without scanning historical rows.
+  assert.doesNotMatch(
+    schemaSql,
+    /FROM oao\.model_invocations|NO FORCE ROW LEVEL SECURITY|DROP TABLE|DELETE FROM|BYPASSRLS/u,
+  );
+  // 0074 runs the batched per-tenant backfill without taking write locks on
+  // model_invocations or lifting FORCE ROW LEVEL SECURITY.
+  assert.match(backfillSql, /SET LOCAL ROLE oao_auth/u);
+  assert.match(backfillSql, /set_config\('oao\.organization_id'/u);
+  assert.match(backfillSql, /set_config\('oao\.project_id'/u);
+  assert.match(backfillSql, /LIMIT 5000/u);
+  assert.match(backfillSql, /4::smallint AS shard/u);
+  assert.match(
+    backfillSql,
+    /INSERT INTO oao\.model_usage_rollup_live_handoff[\s\S]*ON CONFLICT[\s\S]*DO NOTHING/u,
+  );
+  assert.match(
+    backfillSql,
+    /CREATE OR REPLACE FUNCTION oao\.record_model_usage_rollup/u,
+  );
+  assert.doesNotMatch(
+    backfillSql,
+    /CREATE TRIGGER|ALTER TABLE|NO FORCE ROW LEVEL SECURITY|DROP TABLE|DELETE FROM|BYPASSRLS/u,
+  );
+});
+
 test("run steering migration enforces RLS, priority indexing, cascade cleanup, and steering event kinds", async () => {
   const sql = await readFile(
     new URL("../../migrations/0071_run_steering.sql", import.meta.url),

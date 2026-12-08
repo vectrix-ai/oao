@@ -62,14 +62,18 @@ export function Pagination({
   page,
   pageSize,
   total,
+  hasMore = false,
   onChange,
 }: {
   readonly page: number;
   readonly pageSize: number;
   readonly total: number;
+  /** More items exist past `total`; show it as a lower bound. */
+  readonly hasMore?: boolean;
   readonly onChange: (page: number) => void;
 }) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
+  const more = hasMore ? "+" : "";
   return (
     <nav className="pagination" aria-label="Pagination">
       <span>
@@ -77,9 +81,11 @@ export function Pagination({
           ? "0"
           : `${(page - 1) * pageSize + 1}–${Math.min(page * pageSize, total)}`}{" "}
         of {total}
+        {more}
       </span>
       <span className="page-count">
         Page {page} of {pages}
+        {more}
       </span>
       <IconButton
         label="Previous page"
@@ -90,7 +96,7 @@ export function Pagination({
       </IconButton>
       <IconButton
         label="Next page"
-        disabled={page >= pages}
+        disabled={page >= pages && !hasMore}
         onClick={() => onChange(page + 1)}
       >
         <ChevronRight size={16} />

@@ -7,6 +7,7 @@ import type {
   ModelPresetPrice,
   ModelPriceRates,
   ModelRoutingPolicy,
+  PromptCacheTtl,
 } from "./api/types";
 
 /** Mirrors the server contract for stable, versioned model preset keys. */
@@ -43,6 +44,14 @@ export function describePresetRouting(preset: ModelPreset): string {
     return `${preset.settings.thinking} thinking · ${preset.settings.effort} effort · ${preset.settings.maxTokens.toLocaleString()} max tokens`;
   if (preset.settings && "mode" in preset.settings)
     return `${preset.settings.mode} · ${preset.settings.effort} reasoning · ${preset.settings.verbosity} verbosity · ${preset.settings.summary} summary · ${preset.settings.textFormat}`;
+  if (preset.settings && "apiFormat" in preset.settings) {
+    const routing = describeRouting(preset.routing);
+    const format =
+      preset.settings.apiFormat === "anthropic-messages"
+        ? "Anthropic Messages"
+        : "OpenRouter Responses";
+    return routing === "Provider defaults" ? format : `${format} · ${routing}`;
+  }
   if (preset.settings)
     return `${preset.settings.effort} reasoning · ${preset.settings.textFormat} response`;
   return describeRouting(preset.routing);
@@ -213,11 +222,29 @@ export const DEFAULT_MODEL_MAX_OUTPUT_TOKENS = 4_096;
 export const DEFAULT_PROMPT_CACHE_PREFIX_MAX_CHARS =
   PROMPT_CACHE_PREFIX_MAX_LENGTH;
 
-/** The context window, output limit (tokens), and cached prefix limit (chars) as typed. Empty means default. */
+/** Human-readable labels for extended prompt cache lifetimes. */
+export const PROMPT_CACHE_TTL_LABELS: Readonly<Record<PromptCacheTtl, string>> =
+  {
+    "1h": "1 hour",
+    "12h": "12 hours",
+    "24h": "24 hours",
+  };
+
+/** Compact labels used in the limits summary and history lines. */
+export const PROMPT_CACHE_TTL_SUMMARY_LABELS: Readonly<
+  Record<PromptCacheTtl, string>
+> = {
+  "1h": "1 hour cache",
+  "12h": "12 hour cache",
+  "24h": "24 hour cache",
+};
+
+/** The context window, output limit (tokens), cached prefix limit (chars), and cache lifetime as typed. Empty means default. */
 export interface LimitsForm {
   readonly contextWindow: string;
   readonly maxOutputTokens: string;
   readonly maxPromptCachePrefixChars: string;
+  readonly promptCacheTtl: "" | PromptCacheTtl;
 }
 
 export function limitsFormFromValues(
@@ -225,6 +252,7 @@ export function limitsFormFromValues(
     readonly contextWindow: number | null;
     readonly maxOutputTokens: number | null;
     readonly maxPromptCachePrefixChars?: number | null;
+    readonly promptCacheTtl?: PromptCacheTtl | null;
   } | null,
 ): LimitsForm {
   return {
@@ -236,6 +264,7 @@ export function limitsFormFromValues(
       values?.maxPromptCachePrefixChars == null
         ? ""
         : String(values.maxPromptCachePrefixChars),
+    promptCacheTtl: values?.promptCacheTtl ?? "",
   };
 }
 
@@ -247,19 +276,21 @@ function limitCount(value: string): number | null {
 
 /**
  * The limits a form holds, or what is wrong with them. Empty fields use the
- * model's catalog value or OAO's default.
+ * model's catalog value or provider default.
  */
 export function limitsFromForm(form: LimitsForm): {
   readonly limits: {
     readonly contextWindow: number | null;
     readonly maxOutputTokens: number | null;
     readonly maxPromptCachePrefixChars: number | null;
+    readonly promptCacheTtl: PromptCacheTtl | null;
   } | null;
   readonly errors: readonly string[];
 } {
   const contextWindow = limitCount(form.contextWindow);
   const maxOutputTokens = limitCount(form.maxOutputTokens);
   const maxPromptCachePrefixChars = limitCount(form.maxPromptCachePrefixChars);
+  const promptCacheTtl: PromptCacheTtl | null = form.promptCacheTtl || null;
   const errors: string[] = [];
   if (
     contextWindow !== null &&
@@ -298,7 +329,12 @@ export function limitsFromForm(form: LimitsForm): {
     );
   if (errors.length > 0) return { limits: null, errors };
   return {
-    limits: { contextWindow, maxOutputTokens, maxPromptCachePrefixChars },
+    limits: {
+      contextWindow,
+      maxOutputTokens,
+      maxPromptCachePrefixChars,
+      promptCacheTtl,
+    },
     errors,
   };
 }
@@ -310,6 +346,7 @@ export function describeLimits(
         readonly contextWindow: number | null;
         readonly maxOutputTokens: number | null;
         readonly maxPromptCachePrefixChars?: number | null;
+        readonly promptCacheTtl?: PromptCacheTtl | null;
       }
     | null
     | undefined,
@@ -326,5 +363,11 @@ export function describeLimits(
     limits?.maxPromptCachePrefixChars == null
       ? `${DEFAULT_PROMPT_CACHE_PREFIX_MAX_CHARS.toLocaleString("en-US")} char cached prefix (default)`
       : `${limits.maxPromptCachePrefixChars.toLocaleString("en-US")} char cached prefix`;
-  return `${window} · ${output} · ${prefix}`;
+  const ttl =
+    limits?.promptCacheTtl == null
+      ? null
+      : PROMPT_CACHE_TTL_SUMMARY_LABELS[limits.promptCacheTtl];
+  return ttl
+    ? `${window} · ${output} · ${prefix} · ${ttl}`
+    : `${window} · ${output} · ${prefix}`;
 }

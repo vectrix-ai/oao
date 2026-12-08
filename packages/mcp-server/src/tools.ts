@@ -4,6 +4,7 @@ import {
   CreateMcpToolsetInputSchema,
   CreateModelPresetInputSchema,
   ModelPresetLimitValueEntries,
+  ProjectUsageBucketSchema,
   ProjectUsageGroupSchema,
   SetModelPresetPriceInputSchema,
   DiscoverMcpServerInputSchema,
@@ -444,6 +445,27 @@ export const OAO_TOOLS: readonly OaoTool[] = [
           ...(input.from === undefined ? {} : { from: input.from }),
           ...(input.to === undefined ? {} : { to: input.to }),
           ...(input.groupBy === undefined ? {} : { groupBy: input.groupBy }),
+        },
+        withSignal(context),
+      ),
+  }),
+  tool("get_project_usage_dashboard", {
+    input: {
+      from: v.optional(v.pipe(v.string(), v.isoTimestamp())),
+      to: v.optional(v.pipe(v.string(), v.isoTimestamp())),
+      bucket: v.optional(ProjectUsageBucketSchema),
+      agentId: v.optional(Id),
+      model: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(300))),
+    },
+    run: (input, context) =>
+      context.client.getProjectUsageDashboard(
+        context.projectId,
+        {
+          ...(input.from === undefined ? {} : { from: input.from }),
+          ...(input.to === undefined ? {} : { to: input.to }),
+          ...(input.bucket === undefined ? {} : { bucket: input.bucket }),
+          ...(input.agentId === undefined ? {} : { agentId: input.agentId }),
+          ...(input.model === undefined ? {} : { model: input.model }),
         },
         withSignal(context),
       ),

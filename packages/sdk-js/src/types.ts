@@ -11,7 +11,10 @@ import type {
   ModelPresetLimits,
   ModelPresetPrice,
   ModelPriceRates,
+  OpenRouterApiFormat,
+  OpenRouterModelGenerationSettings,
   ProjectModelProvider,
+  PromptCacheTtl,
   ModelRoutingPolicy,
   Organization,
   Page,
@@ -21,7 +24,14 @@ import type {
   ProjectMember,
   ProjectMemberRole,
   ProjectUsage,
+  ProjectUsageBucket,
+  ProjectUsageDashboard,
+  ProjectUsageDashboardAgentRow,
+  ProjectUsageDashboardCacheTtlRow,
+  ProjectUsageDashboardModelRow,
+  ProjectUsageDashboardSeriesPoint,
   ProjectUsageGroup,
+  PromptCacheTtlBucket,
   SessionUsage,
   CreateProjectInput,
   CreateProjectMemberInput,
@@ -88,7 +98,10 @@ export type {
   ModelPresetLimits,
   ModelPresetPrice,
   ModelPriceRates,
+  OpenRouterApiFormat,
+  OpenRouterModelGenerationSettings,
   ProjectModelProvider,
+  PromptCacheTtl,
   ModelRoutingPolicy,
   Organization,
   Page,
@@ -98,7 +111,14 @@ export type {
   ProjectMember,
   ProjectMemberRole,
   ProjectUsage,
+  ProjectUsageBucket,
+  ProjectUsageDashboard,
+  ProjectUsageDashboardAgentRow,
+  ProjectUsageDashboardCacheTtlRow,
+  ProjectUsageDashboardModelRow,
+  ProjectUsageDashboardSeriesPoint,
   ProjectUsageGroup,
+  PromptCacheTtlBucket,
   SessionUsage,
   CreateProjectInput,
   CreateProjectMemberInput,
@@ -504,9 +524,9 @@ export interface CreateModelPresetInput {
 }
 
 /**
- * A preset's context window and output limit (in tokens) and cached prompt
- * prefix limit (in characters). A null or missing value leaves the model's
- * catalog value, or OAO's default, in place.
+ * A preset's context window and output limit (in tokens), cached prompt prefix
+ * limit (in characters), and extended prompt cache lifetime. A null or missing
+ * value leaves the model's catalog value, or provider default, in place.
  */
 export interface SetModelPresetLimitsInput {
   /** 1,024 to 10,000,000. Flue compacts past it minus an output reserve. */
@@ -519,6 +539,12 @@ export interface SetModelPresetLimitsInput {
    * default.
    */
   readonly maxPromptCachePrefixChars?: number | null;
+  /**
+   * Extended prompt cache lifetime requested from the provider (`"1h"`,
+   * `"12h"`, or `"24h"` depending on the provider and model). Null keeps the
+   * provider's default lifetime.
+   */
+  readonly promptCacheTtl?: PromptCacheTtl | null;
 }
 
 export interface SetModelPresetPriceInput extends ModelPriceRates {
@@ -532,6 +558,19 @@ export interface ProjectUsageOptions {
   /** End of the period. Defaults to now. */
   readonly to?: string;
   readonly groupBy?: ProjectUsageGroup;
+}
+
+export interface ProjectUsageDashboardOptions {
+  /** Start of the period. Defaults to 7 days before `to`. */
+  readonly from?: string;
+  /** End of the period. Defaults to now. */
+  readonly to?: string;
+  /** Bucket size: `"hour"` (up to 31 days) or `"day"` (up to 366 days). */
+  readonly bucket?: ProjectUsageBucket;
+  /** Optional agent definition ID to filter metrics to a single agent. */
+  readonly agentId?: string;
+  /** Optional model key to filter metrics to a single model. */
+  readonly model?: string;
 }
 
 export interface ModelPresetPage extends Page<ModelPreset> {

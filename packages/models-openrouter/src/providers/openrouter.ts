@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import { createProvider } from "@earendil-works/pi-ai";
 import type {
@@ -11,15 +12,24 @@ import type {
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import type {
   ModelCatalogEntry,
+  ModelGenerationSettings,
   ModelPriceRates,
   ModelRoutingPolicy,
   OpenRouterProviderType,
+  PromptCacheTtl,
 } from "@oao/contracts";
 import * as v from "valibot";
 import {
   currentModelPromptCacheScope,
+  withAnthropicStablePrefixBreakpoint,
   withPromptCacheBreakpoints,
 } from "../prompt-cache.js";
+import {
+  effectivePromptCacheTtl,
+  isOpenRouterAnthropicCatalogId,
+  supportedPromptCacheTtls,
+  usesOpenRouterAnthropicMessages,
+} from "../prompt-cache-ttl.js";
 import {
   catalogMatches,
   credentialAuth,
@@ -37,6 +47,8 @@ import {
 export const OPENROUTER_PREFIX = "openrouter/";
 export const OPENROUTER_EU_PREFIX = "openrouter-eu/";
 const OPENROUTER_API_URL = "https://openrouter.ai/api/v1";
+/** OpenRouter's Anthropic Messages base URL (`PiAnthropic` appends `/v1/messages`). */
+const OPENROUTER_ANTHROPIC_API_URL = "https://openrouter.ai/api";
 /**
  * OpenRouter's EU in-region host. It takes the same API key, model IDs, and
  * request shape as the global host, routes only to OpenRouter's shared
@@ -46,6 +58,7 @@ const OPENROUTER_API_URL = "https://openrouter.ai/api/v1";
  * Business and Enterprise plans.
  */
 const OPENROUTER_EU_API_URL = "https://eu.openrouter.ai/api/v1";
+const OPENROUTER_EU_ANTHROPIC_API_URL = "https://eu.openrouter.ai/api";
 const OPENROUTER_PAGE_SIZE = 1_000;
 
 interface OpenRouterEndpoint {
@@ -53,6 +66,7 @@ interface OpenRouterEndpoint {
   /** Prefix of the approved model reference, such as `openrouter/`. */
   readonly prefix: string;
   readonly baseUrl: string;
+  readonly anthropicBaseUrl: string;
   readonly label: string;
 }
 
@@ -63,17 +77,19 @@ const OPENROUTER_ENDPOINTS: Readonly<
     providerType: "openrouter",
     prefix: OPENROUTER_PREFIX,
     baseUrl: OPENROUTER_API_URL,
+    anthropicBaseUrl: OPENROUTER_ANTHROPIC_API_URL,
     label: "OpenRouter",
   },
   "openrouter-eu": {
     providerType: "openrouter-eu",
     prefix: OPENROUTER_EU_PREFIX,
     baseUrl: OPENROUTER_EU_API_URL,
+    anthropicBaseUrl: OPENROUTER_EU_ANTHROPIC_API_URL,
     label: "OpenRouter EU",
   },
 };
 
-type OpenRouterModel = Model<"openai-responses">;
+type OpenRouterModel = Model<"openai-responses" | "anthropic-messages">;
 
 /**
  * Responses API settings every OpenRouter model shares.
@@ -139,23 +155,46 @@ function openRouterResponsesCompat(model: Model<Api>): OpenAIResponsesCompat {
   };
 }
 
-function responsesModel(model: Model<Api>): OpenRouterModel {
+const OPENROUTER_ANTHROPIC_COMPAT = {
+  sendSessionAffinityHeaders: true,
+  sessionAffinityFormat: "openrouter",
+  supportsLongCacheRetention: true,
+  supportsMessageThreads: false,
+} as const satisfies NonNullable<Model<"anthropic-messages">["compat"]>;
+
+function anthropicModel(
+  model: Model<"anthropic-messages">,
+  baseUrl = OPENROUTER_ANTHROPIC_API_URL,
+): Model<"anthropic-messages"> {
+  return {
+    ...model,
+    api: "anthropic-messages",
+    baseUrl,
+    compat: {
+      ...(model.compat ?? {}),
+      ...OPENROUTER_ANTHROPIC_COMPAT,
+    },
+  };
+}
+
+function responsesModel(model: Model<Api>): Model<"openai-responses"> {
   return {
     ...model,
     api: "openai-responses",
     baseUrl: OPENROUTER_API_URL,
     compat: openRouterResponsesCompat(model),
-  } as OpenRouterModel;
+  } as Model<"openai-responses">;
 }
 
 function openRouterModels(): OpenRouterModel[] {
   return openrouterProvider()
     .getModels()
-    .flatMap((model) =>
-      model.api === "openai-completions" || model.api === "anthropic-messages"
-        ? [responsesModel(model)]
-        : [],
-    );
+    .flatMap<OpenRouterModel>((model) => {
+      if (model.api === "anthropic-messages")
+        return [anthropicModel(model as Model<"anthropic-messages">)];
+      if (model.api === "openai-completions") return [responsesModel(model)];
+      return [];
+    });
 }
 
 const OPENROUTER_MODEL_IDS = new Set(
@@ -227,29 +266,46 @@ export function presetProviderId(key: string): string {
 /**
  * An OpenRouter provider whose requests carry the provider routing policy,
  * the prompt cache scope's key as cache and routing key, and prompt cache
- * breakpoints.
+ * breakpoints (with optional extended cache lifetime).
  */
 function withOpenRouterRequests(
-  provider: Provider<"openai-responses">,
+  provider: Provider<"openai-responses" | "anthropic-messages">,
   routing: Readonly<OpenRouterRouting> | undefined,
-): Provider<"openai-responses"> {
+  promptCacheTtl?: PromptCacheTtl | null,
+): Provider<"openai-responses" | "anthropic-messages"> {
   const requestRouting = routing
     ? deepFreeze(structuredClone(routing))
     : undefined;
-  const withRequest = (options: Record<string, unknown> | undefined) => {
+  const withRequest = (
+    model: Model<Api>,
+    options: Record<string, unknown> | undefined,
+  ) => {
     // Read when the stream starts: the scope belongs to this model call.
     const scope = currentModelPromptCacheScope();
     const existing = options?.onPayload as
       | ((payload: unknown, model: Model<Api>) => unknown | Promise<unknown>)
       | undefined;
+    const isAnthropic = model.api === "anthropic-messages";
+    const anthropicTtl =
+      isAnthropic && promptCacheTtl === "1h" ? ("1h" as const) : undefined;
+    const responsesTtl =
+      !isAnthropic && promptCacheTtl === "12h" ? ("12h" as const) : undefined;
     return {
       ...options,
-      // Pi sends the session ID as `prompt_cache_key` and as OpenRouter's
-      // `x-session-id` sticky-routing header.
+      // Pi sends the session ID as `prompt_cache_key` (Responses) and as
+      // OpenRouter's `x-session-id` sticky-routing header (both endpoints).
       ...(scope?.key ? { sessionId: scope.key } : {}),
-      onPayload: async (payload: unknown, model: Model<Api>) => {
-        const transformed = (await existing?.(payload, model)) ?? payload;
-        const marked = withPromptCacheBreakpoints(transformed, scope);
+      ...(anthropicTtl ? { cacheRetention: "long" as const } : {}),
+      onPayload: async (payload: unknown, payloadModel: Model<Api>) => {
+        const transformed =
+          (await existing?.(payload, payloadModel)) ?? payload;
+        const marked = isAnthropic
+          ? withAnthropicStablePrefixBreakpoint(
+              transformed,
+              scope,
+              anthropicTtl,
+            )
+          : withPromptCacheBreakpoints(transformed, scope, responsesTtl);
         const body = record(marked);
         if (!body || !requestRouting) return marked;
         return { ...body, provider: structuredClone(requestRouting) };
@@ -262,14 +318,20 @@ function withOpenRouterRequests(
       return provider.stream(
         model,
         context,
-        withRequest(options as Record<string, unknown> | undefined) as never,
+        withRequest(
+          model as Model<Api>,
+          options as Record<string, unknown> | undefined,
+        ) as never,
       );
     },
     streamSimple(model, context, options) {
       return provider.streamSimple(
         model,
         context,
-        withRequest(options as Record<string, unknown> | undefined) as never,
+        withRequest(
+          model as Model<Api>,
+          options as Record<string, unknown> | undefined,
+        ) as never,
       );
     },
   };
@@ -277,7 +339,7 @@ function withOpenRouterRequests(
 
 export function createOpenRouterProvider(
   routing?: Readonly<OpenRouterRouting>,
-): Provider<"openai-responses"> {
+): Provider<"openai-responses" | "anthropic-messages"> {
   const native = openrouterProvider();
   return withOpenRouterRequests(
     createProvider({
@@ -287,7 +349,10 @@ export function createOpenRouterProvider(
       ...(native.headers ? { headers: native.headers } : {}),
       auth: native.auth,
       models: openRouterModels().map((model) => deepFreeze(model)),
-      api: openAIResponsesApi(),
+      api: {
+        "openai-responses": openAIResponsesApi(),
+        "anthropic-messages": anthropicMessagesApi(),
+      },
     }),
     routing,
   );
@@ -295,7 +360,7 @@ export function createOpenRouterProvider(
 
 export function createOpenRouterPresetProviders(
   presets: readonly ApprovedModelPreset[],
-): readonly Provider<"openai-responses">[] {
+): readonly Provider<"openai-responses" | "anthropic-messages">[] {
   const native = openrouterProvider();
   return presets.map((input) => {
     const preset = v.parse(ApprovedModelPresetSchema, input);
@@ -316,11 +381,14 @@ export function createOpenRouterPresetProviders(
       createProvider({
         id,
         name: `${native.name} (${preset.key})`,
-        baseUrl: OPENROUTER_API_URL,
+        baseUrl: nativeModel.baseUrl,
         ...(native.headers ? { headers: native.headers } : {}),
         auth: native.auth,
         models: [deepFreeze({ ...nativeModel, provider: id })],
-        api: openAIResponsesApi(),
+        api: {
+          "openai-responses": openAIResponsesApi(),
+          "anthropic-messages": anthropicMessagesApi(),
+        },
       }),
       preset.routing as OpenRouterRouting | undefined,
     );
@@ -421,9 +489,10 @@ function openRouterModelEntry(
   const output = stringArray(architecture?.output_modalities);
   if (output.length > 0 && !output.includes("text")) return undefined;
   const listPrice = openRouterListPrice(model.pricing);
+  const fullModel = `${endpoint.prefix}${catalogId}`;
   return {
     providerType: endpoint.providerType,
-    model: `${endpoint.prefix}${catalogId}`,
+    model: fullModel,
     catalogId,
     name,
     contextWindow:
@@ -434,6 +503,9 @@ function openRouterModelEntry(
     adaptiveThinking: false,
     thinkingCanBeDisabled: true,
     effortLevels: [],
+    promptCacheTtls: [
+      ...supportedPromptCacheTtls(endpoint.providerType, fullModel),
+    ],
     ...(listPrice ? { listPrice } : {}),
   };
 }
@@ -447,6 +519,13 @@ function openRouterPresetEntry(
   const slug = stringValue(preset.slug);
   const name = stringValue(preset.name) ?? slug;
   if (!slug) return undefined;
+  const configuredModel =
+    stringValue(record(record(preset.version)?.config)?.model) ??
+    stringValue(preset.model);
+  const suggestedApiFormat =
+    configuredModel && isOpenRouterAnthropicCatalogId(configuredModel)
+      ? ("anthropic-messages" as const)
+      : undefined;
   return {
     providerType: endpoint.providerType,
     model: `${endpoint.prefix}@preset/${slug}`,
@@ -458,6 +537,8 @@ function openRouterPresetEntry(
     adaptiveThinking: false,
     thinkingCanBeDisabled: true,
     effortLevels: [],
+    promptCacheTtls: [],
+    ...(suggestedApiFormat ? { suggestedApiFormat } : {}),
   };
 }
 
@@ -488,19 +569,24 @@ export async function listOpenRouterModelCatalog(input: {
     ).catch(() => []),
   ]);
   // OpenRouter can list a saved preset in both, and only /models has its price
-  // and context size, so that entry replaces the /presets one.
-  const entriesByModel = new Map(
-    [
-      ...presets.flatMap((item) => {
-        const entry = openRouterPresetEntry(endpoint, item);
-        return entry ? [entry] : [];
-      }),
-      ...models.flatMap((item) => {
-        const entry = openRouterModelEntry(endpoint, item);
-        return entry ? [entry] : [];
-      }),
-    ].map((entry) => [entry.model, entry]),
-  );
+  // and context size, so that entry replaces the /presets one while keeping
+  // any suggested API format inferred from /presets.
+  const entriesByModel = new Map<string, ModelCatalogEntry>();
+  for (const item of presets) {
+    const entry = openRouterPresetEntry(endpoint, item);
+    if (entry) entriesByModel.set(entry.model, entry);
+  }
+  for (const item of models) {
+    const entry = openRouterModelEntry(endpoint, item);
+    if (!entry) continue;
+    const existing = entriesByModel.get(entry.model);
+    entriesByModel.set(
+      entry.model,
+      existing?.suggestedApiFormat && !entry.suggestedApiFormat
+        ? { ...entry, suggestedApiFormat: existing.suggestedApiFormat }
+        : entry,
+    );
+  }
   const entries = [...entriesByModel.values()]
     .filter((entry) => catalogMatches(entry, input.search))
     .sort((left, right) => left.catalogId.localeCompare(right.catalogId));
@@ -516,6 +602,10 @@ export function listOpenRouterStaticCatalog(
       providerType: endpoint.providerType,
       prefix: endpoint.prefix,
       model,
+      promptCacheTtls: supportedPromptCacheTtls(
+        endpoint.providerType,
+        `${endpoint.prefix}${model.id}`,
+      ),
     }),
   );
 }
@@ -581,14 +671,45 @@ export function toOpenRouterRouting(
 function dynamicOpenRouterModel(input: {
   readonly providerId: string;
   readonly catalogId: string;
-  readonly baseUrl: string;
+  readonly endpoint: OpenRouterEndpoint;
+  readonly settings?: ModelGenerationSettings | null;
 }): OpenRouterModel {
   const staticModel = openRouterModels().find(
     (model) => model.id === input.catalogId,
   );
+  if (usesOpenRouterAnthropicMessages(input.catalogId, input.settings)) {
+    if (staticModel && staticModel.api === "anthropic-messages") {
+      return deepFreeze({
+        ...staticModel,
+        provider: input.providerId,
+        baseUrl: input.endpoint.anthropicBaseUrl,
+      });
+    }
+    return deepFreeze({
+      id: input.catalogId,
+      name: input.catalogId.startsWith("@preset/")
+        ? `OpenRouter ${input.catalogId}`
+        : input.catalogId,
+      api: "anthropic-messages",
+      provider: input.providerId,
+      baseUrl: input.endpoint.anthropicBaseUrl,
+      reasoning: false,
+      input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 128_000,
+      maxTokens: 4_096,
+      compat: {
+        ...OPENROUTER_ANTHROPIC_COMPAT,
+      },
+    });
+  }
   return deepFreeze(
-    staticModel
-      ? { ...staticModel, provider: input.providerId, baseUrl: input.baseUrl }
+    staticModel && staticModel.api === "openai-responses"
+      ? {
+          ...staticModel,
+          provider: input.providerId,
+          baseUrl: input.endpoint.baseUrl,
+        }
       : {
           id: input.catalogId,
           name: input.catalogId.startsWith("@preset/")
@@ -596,7 +717,7 @@ function dynamicOpenRouterModel(input: {
             : input.catalogId,
           api: "openai-responses",
           provider: input.providerId,
-          baseUrl: input.baseUrl,
+          baseUrl: input.endpoint.baseUrl,
           // A preset or unpinned model decides its reasoning on OpenRouter.
           reasoning: false,
           input: ["text"],
@@ -617,25 +738,36 @@ export function createOpenRouterProjectProvider(
     /** Defaults to the global `openrouter` host. */
     readonly providerType?: OpenRouterProviderType;
   },
-): Provider<"openai-responses"> {
+): Provider<"openai-responses" | "anthropic-messages"> {
   const native = openrouterProvider();
-  const endpoint = OPENROUTER_ENDPOINTS[input.providerType ?? "openrouter"];
+  const providerType = input.providerType ?? "openrouter";
+  const endpoint = OPENROUTER_ENDPOINTS[providerType];
+  const model = dynamicOpenRouterModel({
+    providerId: input.providerId,
+    catalogId: input.catalogId,
+    endpoint,
+    settings: input.settings,
+  });
+  const ttl = effectivePromptCacheTtl({
+    providerType,
+    model: `${endpoint.prefix}${input.catalogId}`,
+    settings: input.settings,
+    promptCacheTtl: input.promptCacheTtl,
+  });
   return withOpenRouterRequests(
     createProvider({
       id: input.providerId,
       name: `${endpoint.label} (${input.label})`,
-      baseUrl: endpoint.baseUrl,
+      baseUrl: model.baseUrl,
       ...(native.headers ? { headers: native.headers } : {}),
       auth: credentialAuth(endpoint.providerType, input.apiKey),
-      models: [
-        dynamicOpenRouterModel({
-          providerId: input.providerId,
-          catalogId: input.catalogId,
-          baseUrl: endpoint.baseUrl,
-        }),
-      ],
-      api: openAIResponsesApi(),
+      models: [model],
+      api: {
+        "openai-responses": openAIResponsesApi(),
+        "anthropic-messages": anthropicMessagesApi(),
+      },
     }),
     input.routing,
+    ttl,
   );
 }

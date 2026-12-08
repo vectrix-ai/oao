@@ -1677,7 +1677,15 @@ export const OAO_MCP_TOOL_CATALOG: readonly OaoMcpToolDescriptor[] = [
     name: "get_project_usage",
     title: "Get project usage",
     description:
-      "Reads the project's model usage and cost over a period, per day, agent, or model.",
+      "Reads the project's model usage and cost over a period, per hour, day, agent, or model.",
+    scopes: ["session:read"],
+    readOnly: true,
+  },
+  {
+    name: "get_project_usage_dashboard",
+    title: "Get project usage dashboard",
+    description:
+      "Reads pre-aggregated project cost and prompt cache metrics over a period, including hourly or daily time series, cache lifetime breakdown, and top agents and models.",
     scopes: ["session:read"],
     readOnly: true,
   },
@@ -1837,7 +1845,7 @@ export const OAO_MCP_TOOL_CATALOG: readonly OaoMcpToolDescriptor[] = [
     name: "list_model_preset_limits",
     title: "List model preset limits",
     description:
-      "Lists a model preset's context window, output limit, and prompt cache prefix limit history, newest first. The newest applies.",
+      "Lists a model preset's context window, output limit, prompt cache prefix limit, and prompt cache lifetime history, newest first. The newest applies.",
     scopes: ["agent:read"],
     readOnly: true,
   },
@@ -1845,7 +1853,7 @@ export const OAO_MCP_TOOL_CATALOG: readonly OaoMcpToolDescriptor[] = [
     name: "set_model_preset_limits",
     title: "Set model preset limits",
     description:
-      "Sets a model preset's context window and output limit in tokens (from its next run on) and prompt cache prefix limit in characters (for new sessions), without a new agent version. A null limit uses the model's catalog value or OAO's default.",
+      "Sets a model preset's context window and output limit in tokens, prompt cache lifetime (from its next run on), and prompt cache prefix limit in characters (for new sessions), without a new agent version. A null limit uses the model's catalog value or provider default.",
     scopes: ["project:admin"],
     readOnly: false,
   },
@@ -2634,10 +2642,25 @@ export const XAIModelGenerationSettingsSchema = v.strictObject({
   effort: v.picklist(["low", "medium", "high", "xhigh"]),
 });
 
+/**
+ * Request format for OpenRouter saved presets (`@preset/<slug>`), where the
+ * slug alone does not identify the upstream provider.
+ */
+export const OPENROUTER_API_FORMATS = [
+  "responses",
+  "anthropic-messages",
+] as const;
+export const OpenRouterApiFormatSchema = v.picklist(OPENROUTER_API_FORMATS);
+
+export const OpenRouterModelGenerationSettingsSchema = v.strictObject({
+  apiFormat: OpenRouterApiFormatSchema,
+});
+
 export const ModelGenerationSettingsSchema = v.union([
   OpenAIModelGenerationSettingsSchema,
   AnthropicModelGenerationSettingsSchema,
   XAIModelGenerationSettingsSchema,
+  OpenRouterModelGenerationSettingsSchema,
 ]);
 
 export const DEFAULT_OPENAI_MODEL_GENERATION_SETTINGS = Object.freeze({
@@ -3612,6 +3635,10 @@ const ModelMaxPromptCachePrefixCharsSchema = v.pipe(
   v.maxValue(MODEL_PRESET_MAX_PROMPT_CACHE_PREFIX_CHARS_MAX),
 );
 
+/** Extended prompt cache lifetimes a model preset can request from its provider. */
+export const PROMPT_CACHE_TTLS = ["1h", "12h", "24h"] as const;
+export const PromptCacheTtlSchema = v.picklist(PROMPT_CACHE_TTLS);
+
 const ModelPresetLimitEntries = {
   /**
    * The tokens a model call may hold, input and output together. Flue
@@ -3626,6 +3653,11 @@ const ModelPresetLimitEntries = {
    * default ({@link PROMPT_CACHE_PREFIX_MAX_LENGTH}).
    */
   maxPromptCachePrefixChars: v.nullable(ModelMaxPromptCachePrefixCharsSchema),
+  /**
+   * Extended prompt cache lifetime requested from the provider. Null keeps the
+   * provider's default lifetime.
+   */
+  promptCacheTtl: v.nullable(PromptCacheTtlSchema),
 };
 
 function outputFitsContextWindow(limits: {
@@ -3640,8 +3672,9 @@ function outputFitsContextWindow(limits: {
 }
 
 /**
- * A preset's own context window, output limit, and prompt cache prefix limit.
- * A null one leaves the model's catalog value or OAO's default in place.
+ * A preset's own context window, output limit, prompt cache prefix limit, and
+ * prompt cache lifetime. A null one leaves the model's catalog value or
+ * provider default in place.
  */
 export const ModelPresetLimitValueEntries = {
   contextWindow: v.optional(ModelPresetLimitEntries.contextWindow, null),
@@ -3650,6 +3683,7 @@ export const ModelPresetLimitValueEntries = {
     ModelPresetLimitEntries.maxPromptCachePrefixChars,
     null,
   ),
+  promptCacheTtl: v.optional(ModelPresetLimitEntries.promptCacheTtl, null),
 };
 
 export const ModelPresetLimitValuesSchema = v.pipe(
@@ -3746,9 +3780,14 @@ export const SessionUsageSchema = v.object({
   ),
 });
 
-export const ProjectUsageGroupSchema = v.picklist(["day", "agent", "model"]);
+export const ProjectUsageGroupSchema = v.picklist([
+  "hour",
+  "day",
+  "agent",
+  "model",
+]);
 
-/** A project's model usage over a period, one row per day, agent, or model. */
+/** A project's model usage over a period, one row per hour, day, agent, or model. */
 export const ProjectUsageSchema = v.object({
   from: TimestampSchema,
   to: TimestampSchema,
@@ -3762,6 +3801,82 @@ export const ProjectUsageSchema = v.object({
       ...UsageTotalsEntries,
     }),
   ),
+});
+
+export const ProjectUsageBucketSchema = v.picklist(["hour", "day"]);
+export const PromptCacheTtlBucketSchema = v.picklist([
+  "default",
+  "1h",
+  "12h",
+  "24h",
+]);
+
+const ProjectUsageDashboardMetricsEntries = {
+  failedCalls: v.number(),
+  cacheHitRate: v.nullable(v.number()),
+  cachedCalls: v.number(),
+  cacheSavingsCalls: v.number(),
+  estimatedCacheSavingsMicrounits: v.nullable(v.number()),
+  ...UsageTotalsEntries,
+  ...CostByKindEntries,
+};
+
+export const ProjectUsageDashboardSeriesPointSchema = v.object({
+  bucketStart: TimestampSchema,
+  label: v.string(),
+  runsStarted: v.number(),
+  ...ProjectUsageDashboardMetricsEntries,
+});
+
+export const ProjectUsageDashboardCacheTtlRowSchema = v.object({
+  ttl: PromptCacheTtlBucketSchema,
+  modelCalls: v.number(),
+  inputTokens: v.number(),
+  cacheReadTokens: v.number(),
+  cacheWriteTokens: v.number(),
+  outputTokens: v.number(),
+  cacheHitRate: v.nullable(v.number()),
+  costMicrounits: v.number(),
+  cacheWriteCostMicrounits: v.nullable(v.number()),
+  cachedCalls: v.number(),
+  cacheSavingsCalls: v.number(),
+  estimatedCacheSavingsMicrounits: v.nullable(v.number()),
+});
+
+export const ProjectUsageDashboardAgentRowSchema = v.object({
+  agentId: IdSchema,
+  agentName: v.string(),
+  runsStarted: v.number(),
+  ...ProjectUsageDashboardMetricsEntries,
+});
+
+export const ProjectUsageDashboardModelRowSchema = v.object({
+  modelPreset: v.nullable(v.string()),
+  model: v.string(),
+  ...ProjectUsageDashboardMetricsEntries,
+});
+
+/** Pre-aggregated project cost and prompt cache dashboard over a period. */
+export const ProjectUsageDashboardSchema = v.object({
+  from: TimestampSchema,
+  to: TimestampSchema,
+  bucket: ProjectUsageBucketSchema,
+  filters: v.object({
+    agentId: v.nullable(IdSchema),
+    model: v.nullable(v.string()),
+  }),
+  availableModels: v.array(v.string()),
+  summary: v.object({
+    runsStarted: v.number(),
+    callsPerHour: v.number(),
+    averageCallMs: v.nullable(v.number()),
+    totalPromptTokens: v.number(),
+    ...ProjectUsageDashboardMetricsEntries,
+  }),
+  series: v.array(ProjectUsageDashboardSeriesPointSchema),
+  byCacheTtl: v.array(ProjectUsageDashboardCacheTtlRowSchema),
+  byAgent: v.array(ProjectUsageDashboardAgentRowSchema),
+  byModel: v.array(ProjectUsageDashboardModelRowSchema),
 });
 
 export const ModelPresetSchema = v.object({
@@ -3784,6 +3899,8 @@ export const ModelPresetSchema = v.object({
   price: v.optional(v.nullable(ModelPresetPriceSchema)),
   /** The limits in effect now; null when none were ever set. */
   limits: v.optional(v.nullable(ModelPresetLimitsSchema)),
+  /** Extended prompt cache lifetimes this preset's provider/model supports. */
+  promptCacheTtls: v.optional(v.array(PromptCacheTtlSchema)),
 });
 
 export const CreateModelPresetInputSchema = v.strictObject({
@@ -3833,6 +3950,10 @@ export const ModelCatalogEntrySchema = v.object({
   ),
   /** The provider's list price where OAO knows it, to prefill a new preset. */
   listPrice: v.optional(ModelPriceRatesSchema),
+  /** Extended prompt cache lifetimes supported by this provider and model. */
+  promptCacheTtls: v.optional(v.array(PromptCacheTtlSchema)),
+  /** Suggested OpenRouter API format for a saved `@preset/<slug>`, when known. */
+  suggestedApiFormat: v.optional(OpenRouterApiFormatSchema),
 });
 
 export function parseCreateProjectInput(input: unknown): CreateProjectInput {
@@ -4098,6 +4219,13 @@ export type RotateProjectStorageProviderCredentialInput = v.InferOutput<
   typeof RotateProjectStorageProviderCredentialInputSchema
 >;
 export type ModelPreset = v.InferOutput<typeof ModelPresetSchema>;
+export type PromptCacheTtl = v.InferOutput<typeof PromptCacheTtlSchema>;
+export type OpenRouterApiFormat = v.InferOutput<
+  typeof OpenRouterApiFormatSchema
+>;
+export type OpenRouterModelGenerationSettings = v.InferOutput<
+  typeof OpenRouterModelGenerationSettingsSchema
+>;
 export type ModelGenerationSettings = v.InferOutput<
   typeof ModelGenerationSettingsSchema
 >;
@@ -4121,6 +4249,25 @@ export type CostProvenance = v.InferOutput<typeof CostProvenanceSchema>;
 export type SessionUsage = v.InferOutput<typeof SessionUsageSchema>;
 export type ProjectUsageGroup = v.InferOutput<typeof ProjectUsageGroupSchema>;
 export type ProjectUsage = v.InferOutput<typeof ProjectUsageSchema>;
+export type ProjectUsageBucket = v.InferOutput<typeof ProjectUsageBucketSchema>;
+export type PromptCacheTtlBucket = v.InferOutput<
+  typeof PromptCacheTtlBucketSchema
+>;
+export type ProjectUsageDashboardSeriesPoint = v.InferOutput<
+  typeof ProjectUsageDashboardSeriesPointSchema
+>;
+export type ProjectUsageDashboardCacheTtlRow = v.InferOutput<
+  typeof ProjectUsageDashboardCacheTtlRowSchema
+>;
+export type ProjectUsageDashboardAgentRow = v.InferOutput<
+  typeof ProjectUsageDashboardAgentRowSchema
+>;
+export type ProjectUsageDashboardModelRow = v.InferOutput<
+  typeof ProjectUsageDashboardModelRowSchema
+>;
+export type ProjectUsageDashboard = v.InferOutput<
+  typeof ProjectUsageDashboardSchema
+>;
 
 // ---------------------------------------------------------------------------
 // Organization configuration backups
@@ -4298,6 +4445,11 @@ const BackupModelPresetSchema = v.strictObject({
           /** Absent in backups made before cached prefix limits existed. */
           maxPromptCachePrefixChars: v.optional(
             ModelPresetLimitEntries.maxPromptCachePrefixChars,
+            null,
+          ),
+          /** Absent in backups made before prompt cache lifetime existed. */
+          promptCacheTtl: v.optional(
+            ModelPresetLimitEntries.promptCacheTtl,
             null,
           ),
           createdAt: TimestampSchema,
@@ -4795,8 +4947,11 @@ export function checkConfigurationBackupReferences(
         );
     }
   }
-  const modelProviders = new Set(
-    backup.modelProviders.map((provider) => provider.id),
+  const modelProviderTypes = new Map(
+    backup.modelProviders.map((provider) => [
+      provider.id,
+      provider.providerType,
+    ]),
   );
   const sandboxKeys = new Set(
     backup.sandboxProviders.map((provider) => provider.key),
@@ -4814,10 +4969,48 @@ export function checkConfigurationBackupReferences(
       if (presetKeys.has(preset.key))
         problems.push(`${where} model preset key ${preset.key} appears twice`);
       presetKeys.add(preset.key);
-      if (!modelProviders.has(preset.providerId))
+      const providerType = modelProviderTypes.get(preset.providerId);
+      if (!providerType)
         problems.push(
           `${where} model preset ${preset.key} uses a model provider that is not in the backup`,
         );
+      else if (preset.settings !== null) {
+        if ("apiFormat" in preset.settings) {
+          if (
+            !isOpenRouterProviderType(providerType) ||
+            !preset.model.startsWith(`${providerType}/@preset/`)
+          )
+            problems.push(
+              `${where} model preset ${preset.key} uses OpenRouter API format settings on a model that does not support them`,
+            );
+        } else if (isOpenRouterProviderType(providerType)) {
+          problems.push(
+            `${where} model preset ${preset.key} uses direct provider settings on an OpenRouter model`,
+          );
+        } else if (providerType === "bedrock") {
+          problems.push(
+            `${where} model preset ${preset.key} uses generation settings on a Bedrock model`,
+          );
+        } else if (providerType === "openai" && !("mode" in preset.settings)) {
+          problems.push(
+            `${where} model preset ${preset.key} uses non-OpenAI settings on an OpenAI model`,
+          );
+        } else if (
+          providerType === "anthropic" &&
+          !("thinking" in preset.settings)
+        ) {
+          problems.push(
+            `${where} model preset ${preset.key} uses non-Anthropic settings on an Anthropic model`,
+          );
+        } else if (
+          providerType === "xai" &&
+          ("thinking" in preset.settings || "mode" in preset.settings)
+        ) {
+          problems.push(
+            `${where} model preset ${preset.key} uses non-xAI settings on an xAI model`,
+          );
+        }
+      }
       for (const price of preset.prices)
         unique(price.id, `${where} price of model preset ${preset.key}`);
     }

@@ -39,6 +39,7 @@ import type {
   SetModelPresetPriceInput,
   SetModelPresetLimitsInput,
   ProjectUsageOptions,
+  ProjectUsageDashboardOptions,
   CreateProjectModelProviderInput,
   CreateEventWebhookInput,
   CreateProjectSandboxProviderInput,
@@ -54,6 +55,7 @@ import type {
   ModelPresetPrice,
   ModelPresetLimits,
   ProjectUsage,
+  ProjectUsageDashboard,
   SessionUsage,
   ModelPresetPage,
   PaginationOptions,
@@ -813,7 +815,7 @@ export class OaoClient {
     );
   }
 
-  /** The project's model usage and cost over a period, per day, agent, or model. */
+  /** The project's model usage and cost over a period, per hour, day, agent, or model. */
   getProjectUsage(
     projectId: string,
     usage: ProjectUsageOptions = {},
@@ -821,6 +823,18 @@ export class OaoClient {
   ): Promise<ProjectUsage> {
     return this.#request(
       this.#path(this.routes.projectUsage(projectId), usage),
+      options,
+    );
+  }
+
+  /** Pre-aggregated project cost and prompt cache dashboard over a period. */
+  getProjectUsageDashboard(
+    projectId: string,
+    dashboard: ProjectUsageDashboardOptions = {},
+    options?: RequestOptions,
+  ): Promise<ProjectUsageDashboard> {
+    return this.#request(
+      this.#path(this.routes.projectUsageDashboard(projectId), dashboard),
       options,
     );
   }

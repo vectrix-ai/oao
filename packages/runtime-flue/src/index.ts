@@ -69,7 +69,9 @@ import {
   type ManagedRunInputV1,
   type ModelProviderType,
   type ModelGenerationSettings,
+  type ModelPriceRates,
   type ModelRoutingPolicy,
+  type PromptCacheTtl,
 } from "@oao/contracts";
 import type {
   PgClient,
@@ -219,16 +221,28 @@ const runModelLimits = new Map<string, EffectiveModelLimits>();
  * restart the map is empty, and the run's next render records the limits it
  * then resolves.
  */
+const runModelCatalogPrices = new Map<string, ModelPriceRates>();
+
 function rememberRunModelLimits(
   runId: string,
   limits: EffectiveModelLimits | undefined,
+  catalogPrice?: ModelPriceRates,
 ): void {
-  if (!limits || runModelLimits.has(runId)) return;
-  runModelLimits.set(runId, limits);
-  while (runModelLimits.size > RUN_MODEL_LIMITS_MAX_ENTRIES) {
-    const oldest = runModelLimits.keys().next().value;
-    if (oldest === undefined) break;
-    runModelLimits.delete(oldest);
+  if (limits && !runModelLimits.has(runId)) {
+    runModelLimits.set(runId, limits);
+    while (runModelLimits.size > RUN_MODEL_LIMITS_MAX_ENTRIES) {
+      const oldest = runModelLimits.keys().next().value;
+      if (oldest === undefined) break;
+      runModelLimits.delete(oldest);
+    }
+  }
+  if (catalogPrice && !runModelCatalogPrices.has(runId)) {
+    runModelCatalogPrices.set(runId, catalogPrice);
+    while (runModelCatalogPrices.size > RUN_MODEL_LIMITS_MAX_ENTRIES) {
+      const oldest = runModelCatalogPrices.keys().next().value;
+      if (oldest === undefined) break;
+      runModelCatalogPrices.delete(oldest);
+    }
   }
 }
 
@@ -2103,9 +2117,9 @@ export function ManagedAgent(): string {
   // Flue resolves the model during this render, from the same registration,
   // so these are the limits the run's calls use. Another run may register
   // newer limits between this run's admission and its render.
-  rememberRunModelLimits(delivery.runId, preset.limits);
+  rememberRunModelLimits(delivery.runId, preset.limits, preset.catalogPrice);
   useModel(preset.model, {
-    ...(preset.settings
+    ...(preset.settings && "effort" in preset.settings
       ? {
           thinkingLevel:
             preset.settings.effort === "none"
@@ -2904,14 +2918,28 @@ export async function modelCallPricing(
       readonly cacheRead: number;
       readonly cacheWrite: number;
       readonly total: number;
+      readonly totalFromProvider?: boolean;
     };
   },
   startedAt: Date,
   model: string,
+  promptCacheTtl?: PromptCacheTtl | null,
+  catalogRates?: ModelPriceRates | null,
 ): Promise<{
   readonly costMicrounits: number;
   readonly snapshot: Record<string, PublicValue>;
 }> {
+  const ttl = promptCacheTtl ?? null;
+  const ttlSnapshot = ttl ? { cacheWriteTtl: ttl } : {};
+  const needs1hAdjustment =
+    ttl === "1h" && usage.cacheWrite > 0 && (usage.cacheWrite1h ?? 0) === 0;
+  const needs12hAdjustment =
+    ttl === "12h" && usage.cacheWrite > 0 && (usage.cacheWrite12h ?? 0) === 0;
+  const adjustedUsage: ModelUsageCounts = needs1hAdjustment
+    ? { ...usage, cacheWrite1h: usage.cacheWrite }
+    : needs12hAdjustment
+      ? { ...usage, cacheWrite12h: usage.cacheWrite }
+      : usage;
   const price = await findRunModelPresetPrice(transaction, {
     organizationId: dispatch.organization_id,
     projectId: dispatch.project_id,
@@ -2921,7 +2949,7 @@ export async function modelCallPricing(
   if (price) {
     const { costMicrounits, costByKind, tier, longContext } = priceModelCall(
       price.rates,
-      usage,
+      adjustedUsage,
     );
     return {
       costMicrounits,
@@ -2935,12 +2963,76 @@ export async function modelCallPricing(
         cacheWriteUsdPerMillion: tier.cacheWriteUsdPerMillion,
         outputUsdPerMillion: tier.outputUsdPerMillion,
         longContext,
+        ...ttlSnapshot,
       },
     };
   }
-  const costMicrounits = Math.round(usage.cost.total * 1_000_000);
+  if (usage.cost.totalFromProvider === true) {
+    const costMicrounits = Math.round(usage.cost.total * 1_000_000);
+    if (costMicrounits === 0)
+      return {
+        costMicrounits,
+        snapshot: { model, source: "none", ...ttlSnapshot },
+      };
+    // Provider-reported billing gives the total without per-kind splits.
+    return {
+      costMicrounits,
+      snapshot: {
+        model,
+        source: "catalog",
+        ...ttlSnapshot,
+      },
+    };
+  }
+  if ((needs1hAdjustment || needs12hAdjustment) && catalogRates) {
+    const { costMicrounits, costByKind, tier } = priceModelCall(
+      catalogRates,
+      adjustedUsage,
+    );
+    if (costMicrounits === 0)
+      return {
+        costMicrounits,
+        snapshot: { model, source: "none", ...ttlSnapshot },
+      };
+    return {
+      costMicrounits,
+      snapshot: {
+        model,
+        source: "catalog",
+        costByKind: { ...costByKind },
+        inputUsdPerMillion: tier.inputUsdPerMillion,
+        ...ttlSnapshot,
+      },
+    };
+  }
+  const adjustedCacheWriteCost =
+    needs12hAdjustment && usage.input > 0 && usage.cost.input > 0
+      ? usage.cacheWrite * (usage.cost.input / usage.input) * 2.5
+      : needs1hAdjustment && usage.input > 0 && usage.cost.input > 0
+        ? usage.cacheWrite * (usage.cost.input / usage.input) * 2
+        : needs12hAdjustment && usage.cost.cacheWrite > 0
+          ? usage.cost.cacheWrite * 2
+          : needs1hAdjustment && usage.cost.cacheWrite > 0
+            ? usage.cost.cacheWrite * 1.6
+            : usage.cost.cacheWrite;
+  const adjustedTotalCost =
+    usage.cost.total + (adjustedCacheWriteCost - usage.cost.cacheWrite);
+  const costMicrounits = Math.round(adjustedTotalCost * 1_000_000);
   if (costMicrounits === 0)
-    return { costMicrounits, snapshot: { model, source: "none" } };
+    return {
+      costMicrounits,
+      snapshot: { model, source: "none", ...ttlSnapshot },
+    };
+  // Record the exact unrounded input rate (USD per 1M tokens) so the SQL
+  // rollup's cache-savings calculation does not amplify microunit rounding
+  // errors when uncached input_tokens is tiny (common with prompt caching).
+  // Fall back to the catalog tier when usage.input or usage.cost.input is 0.
+  const inputUsdPerMillion =
+    usage.input > 0 && usage.cost.input > 0
+      ? (usage.cost.input / usage.input) * 1_000_000
+      : catalogRates
+        ? priceModelCall(catalogRates, adjustedUsage).tier.inputUsdPerMillion
+        : undefined;
   return {
     costMicrounits,
     snapshot: {
@@ -2950,9 +3042,11 @@ export async function modelCallPricing(
       costByKind: {
         inputMicrounits: Math.round(usage.cost.input * 1_000_000),
         cacheReadMicrounits: Math.round(usage.cost.cacheRead * 1_000_000),
-        cacheWriteMicrounits: Math.round(usage.cost.cacheWrite * 1_000_000),
+        cacheWriteMicrounits: Math.round(adjustedCacheWriteCost * 1_000_000),
         outputMicrounits: Math.round(usage.cost.output * 1_000_000),
       },
+      ...(inputUsdPerMillion !== undefined ? { inputUsdPerMillion } : {}),
+      ...ttlSnapshot,
     },
   };
 }
@@ -6998,6 +7092,10 @@ export class RuntimeProjection {
         const attempt = Number(
           (attemptResult.rows[0] as { attempt: string }).attempt,
         );
+        const promptCacheTtl =
+          runModelLimits.get(runtimeDispatch.run_id)?.promptCacheTtl ?? null;
+        const catalogRates =
+          runModelCatalogPrices.get(runtimeDispatch.run_id) ?? null;
         const pricing = usage
           ? await modelCallPricing(
               transaction,
@@ -7005,10 +7103,16 @@ export class RuntimeProjection {
               usage,
               timing.startedAt,
               event.request.requestedModel,
+              promptCacheTtl,
+              catalogRates,
             )
           : {
               costMicrounits: 0,
-              snapshot: { model: event.request.requestedModel, source: "none" },
+              snapshot: {
+                model: event.request.requestedModel,
+                source: "none",
+                ...(promptCacheTtl ? { cacheWriteTtl: promptCacheTtl } : {}),
+              },
             };
         costMicrounits = pricing.costMicrounits;
         const inserted = await transaction.query<{ attempt: string }>(
@@ -8376,6 +8480,7 @@ interface ProjectModelPresetRow {
   limits_id: string | null;
   context_window: number | null;
   max_output_tokens: number | null;
+  prompt_cache_ttl: PromptCacheTtl | null;
   limits_created_at: Date | null;
 }
 
@@ -8420,14 +8525,14 @@ export function createProjectModelPresetActivator(input: {
                     c.encryption_tag,c.encryption_key_version,
                     (c.archived_at IS NOT NULL) AS provider_removed,
                     l.id AS limits_id,l.context_window,l.max_output_tokens,
-                    l.created_at AS limits_created_at
+                    l.prompt_cache_ttl,l.created_at AS limits_created_at
              FROM oao.project_model_presets p
              JOIN oao.project_model_providers c
                ON c.organization_id=p.organization_id
               AND c.id=p.provider_id
              LEFT JOIN LATERAL (
                SELECT latest.id,latest.context_window,latest.max_output_tokens,
-                      latest.created_at
+                      latest.prompt_cache_ttl,latest.created_at
                  FROM oao.model_preset_limits latest
                 WHERE latest.organization_id=p.organization_id
                   AND latest.project_id=p.project_id
@@ -8487,6 +8592,7 @@ export function createProjectModelPresetActivator(input: {
                 id: row.limits_id,
                 contextWindow: row.context_window,
                 maxOutputTokens: row.max_output_tokens,
+                promptCacheTtl: row.prompt_cache_ttl ?? null,
                 createdAt:
                   row.limits_created_at instanceof Date
                     ? row.limits_created_at.toISOString()

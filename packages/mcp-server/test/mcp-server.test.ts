@@ -275,7 +275,11 @@ test("prices and usage reach their API routes", async () => {
     name: "get_project_usage",
     arguments: { groupBy: "model" },
   });
-  const [set, list, session, project] = api.requests;
+  await client.callTool({
+    name: "get_project_usage_dashboard",
+    arguments: { bucket: "hour" },
+  });
+  const [set, list, session, project, dashboard] = api.requests;
   assert.equal(set?.method, "POST");
   assert.equal(
     set?.path,
@@ -295,6 +299,7 @@ test("prices and usage reach their API routes", async () => {
     project?.path ?? "",
     new RegExp(`/v1/projects/${PROJECT}/usage`, "u"),
   );
+  assert.equal(dashboard?.path, `/v1/projects/${PROJECT}/usage/dashboard`);
   await client.close();
 });
 
@@ -308,6 +313,7 @@ test("preset limits reach their API routes", async () => {
       contextWindow: 250_000,
       maxOutputTokens: 128_000,
       maxPromptCachePrefixChars: 800_000,
+      promptCacheTtl: "1h",
     },
   });
   await client.callTool({
@@ -329,12 +335,14 @@ test("preset limits reach their API routes", async () => {
     contextWindow: 250_000,
     maxOutputTokens: 128_000,
     maxPromptCachePrefixChars: 800_000,
+    promptCacheTtl: "1h",
   });
   // A limit left out is sent as none, so the model's own value or default applies.
   assert.deepEqual(partial?.body, {
     contextWindow: 200_000,
     maxOutputTokens: null,
     maxPromptCachePrefixChars: null,
+    promptCacheTtl: null,
   });
   assert.match(
     list?.path ?? "",

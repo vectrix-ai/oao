@@ -2899,6 +2899,11 @@ describe("management console", () => {
     ).toBeInTheDocument();
     await user.clear(prefix);
     await user.type(prefix, "800000");
+    const ttlSelect = dialog.getByRole("combobox", {
+      name: "Prompt cache lifetime",
+    });
+    expect(ttlSelect).toBeEnabled();
+    await user.selectOptions(ttlSelect, "1h");
     await user.clear(dialog.getByRole("textbox", { name: "Preset key" }));
     await user.type(
       dialog.getByRole("textbox", { name: "Preset key" }),
@@ -2912,6 +2917,50 @@ describe("management console", () => {
     expect(created?.limits?.contextWindow).toBe(200_000);
     expect(created?.limits?.maxOutputTokens).toBe(32_000);
     expect(created?.limits?.maxPromptCachePrefixChars).toBe(800_000);
+    expect(created?.limits?.promptCacheTtl).toBe("1h");
+  });
+
+  it("auto-selects Anthropic Messages for an Anthropic OpenRouter saved preset and unlocks 1-hour caching", async () => {
+    const user = userEvent.setup();
+    const api = new DemoConsoleApi({ eventDelayMs: 60_000 });
+    renderConsole("/models", api);
+    await user.click(
+      await screen.findByRole("button", { name: "Add model preset" }),
+    );
+    const dialog = within(
+      screen.getByRole("dialog", { name: "Add model preset" }),
+    );
+    await user.click(dialog.getByRole("combobox", { name: "Model" }));
+    await user.click(
+      await screen.findByRole("option", { name: /Preset: Anthropic BYOK/u }),
+    );
+    const apiFormat = dialog.getByRole("combobox", { name: "API format" });
+    expect(apiFormat).toHaveValue("anthropic-messages");
+    const ttl = dialog.getByRole("combobox", { name: "Prompt cache lifetime" });
+    expect(ttl).toBeEnabled();
+    await user.selectOptions(ttl, "1h");
+
+    // Switching back to Responses disables the dropdown and resets the lifetime.
+    await user.selectOptions(apiFormat, "responses");
+    expect(ttl).toBeDisabled();
+    expect(ttl).toHaveValue("");
+
+    // Switching back to Anthropic Messages lets the user pick 1h and save.
+    await user.selectOptions(apiFormat, "anthropic-messages");
+    expect(ttl).toBeEnabled();
+    await user.selectOptions(ttl, "1h");
+    await user.clear(dialog.getByRole("textbox", { name: "Preset key" }));
+    await user.type(
+      dialog.getByRole("textbox", { name: "Preset key" }),
+      "anthropic-byok-1h-v1",
+    );
+    await user.click(dialog.getByRole("button", { name: "Add model preset" }));
+    await screen.findByText("anthropic-byok-1h-v1");
+    const created = (await api.listModelPresets()).data.find(
+      (preset) => preset.key === "anthropic-byok-1h-v1",
+    );
+    expect(created?.settings).toEqual({ apiFormat: "anthropic-messages" });
+    expect(created?.limits?.promptCacheTtl).toBe("1h");
   });
 
   it("changes a preset's limits from its next run and lists their history", async () => {
@@ -5991,5 +6040,154 @@ describe("management console", () => {
       projectId: projectA,
       from: "now",
     });
+  });
+
+  it("renders the project usage and prompt cache dashboard with period, chart mode, and filters", async () => {
+    const user = userEvent.setup();
+    const api = new DemoConsoleApi({ eventDelayMs: 60_000 });
+    renderConsole("/usage", api);
+
+    expect(
+      await screen.findByRole("heading", { name: "Usage & prompt cache" }),
+    ).toBeInTheDocument();
+    const kpis = await screen.findByRole("region", { name: "Key metrics" });
+    expect(within(kpis).getByText("Total cost")).toBeInTheDocument();
+    expect(within(kpis).getByText("Cache hit rate")).toBeInTheDocument();
+    expect(within(kpis).getByText("Net cache savings")).toBeInTheDocument();
+    expect(within(kpis).getByText("Throughput")).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Prompt cache lifetime comparison" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("1 hour")).toBeInTheDocument();
+    expect(screen.getByText("12 hours")).toBeInTheDocument();
+    expect(screen.getByText("Provider default")).toBeInTheDocument();
+
+    // Switch chart mode to Cost
+    await user.click(screen.getByRole("button", { name: "Cost" }));
+    expect(
+      screen.getByRole("img", { name: "Project model cost over time" }),
+    ).toBeInTheDocument();
+
+    // Switch period to 30 days (daily buckets)
+    await user.click(screen.getByRole("button", { name: "30 days" }));
+    expect(
+      await screen.findByText(/Cost over time \(daily UTC\)/u),
+    ).toBeInTheDocument();
+
+    // Filter to a single agent and confirm only that agent and its models remain
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Filter by agent" }),
+      "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    );
+    await waitFor(() => {
+      expect(screen.queryByText("12 hours")).not.toBeInTheDocument();
+    });
+    expect(screen.getByText("1 hour")).toBeInTheDocument();
+    const modelSelect = screen.getByRole("combobox", {
+      name: "Filter by model",
+    });
+    expect(
+      within(modelSelect).queryByRole("option", { name: "openai/gpt-6.1-sol" }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(modelSelect).getByRole("option", {
+        name: "anthropic/claude-sonnet-4.6",
+      }),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(await screen.findByText("12 hours")).toBeInTheDocument();
+
+    // Selecting one model keeps other active models selectable in the picker
+    await user.selectOptions(modelSelect, "anthropic/claude-sonnet-4.6");
+    await waitFor(() => {
+      expect(screen.queryByText("12 hours")).not.toBeInTheDocument();
+    });
+    await user.selectOptions(modelSelect, "openai/gpt-6.1-sol");
+    expect(await screen.findByText("12 hours")).toBeInTheDocument();
+
+    // Switching projects resets agent and model filters and never leaks the prior project's filter
+    const dashboardSpy = vi.spyOn(api, "getProjectUsageDashboard");
+    const projectSelect = await screen.findByRole("combobox", {
+      name: "Project",
+    });
+    await user.selectOptions(
+      projectSelect,
+      "23232323-2323-4232-8232-232323232323",
+    );
+    await waitFor(() => {
+      expect(
+        (
+          screen.getByRole("combobox", {
+            name: "Filter by model",
+          }) as HTMLSelectElement
+        ).value,
+      ).toBe("");
+      expect(dashboardSpy).toHaveBeenCalled();
+    });
+    for (const [query] of dashboardSpy.mock.calls) {
+      expect(query?.model).toBeUndefined();
+      expect(query?.agentId).toBeUndefined();
+    }
+  });
+
+  it("labels partial cache savings coverage when some cached calls lack itemized rates", async () => {
+    const api = new DemoConsoleApi({ eventDelayMs: 60_000 });
+    const base = await api.getProjectUsageDashboard({ bucket: "hour" });
+    vi.spyOn(api, "getProjectUsageDashboard").mockResolvedValue({
+      ...base,
+      summary: {
+        ...base.summary,
+        cachedCalls: 10,
+        cacheSavingsCalls: 4,
+      },
+      byCacheTtl: base.byCacheTtl.map((row, index) =>
+        index === 0
+          ? { ...row, cachedCalls: 10, cacheSavingsCalls: 4 }
+          : index === 1
+            ? {
+                ...row,
+                cachedCalls: 6,
+                cacheSavingsCalls: 0,
+                estimatedCacheSavingsMicrounits: null,
+              }
+            : row,
+      ),
+    });
+    renderConsole("/usage", api);
+    const kpis = await screen.findByRole("region", { name: "Key metrics" });
+    expect(within(kpis).getByText("Partial (40.0%)")).toBeInTheDocument();
+    expect(
+      within(kpis).getByText(
+        /Estimated from 4 of 10 cached calls with itemized pricing\./u,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("4/10 calls")).toBeInTheDocument();
+    expect(screen.getByText("0/6 calls")).toBeInTheDocument();
+
+    // Demo throughput does not inflate when `to` extends into future buckets
+    const fixedNow = Date.parse("2026-11-04T15:30:00.000Z");
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(fixedNow);
+    try {
+      const fromIso = new Date(fixedNow - 6 * 3_600_000).toISOString();
+      const demoApi = new DemoConsoleApi({ eventDelayMs: 60_000 });
+      const toNow = await demoApi.getProjectUsageDashboard({
+        from: fromIso,
+        to: new Date(fixedNow).toISOString(),
+        bucket: "hour",
+      });
+      const toFuture = await demoApi.getProjectUsageDashboard({
+        from: fromIso,
+        to: new Date(fixedNow + 12 * 3_600_000).toISOString(),
+        bucket: "hour",
+      });
+      expect(toFuture.summary.modelCalls).toBe(toNow.summary.modelCalls);
+      expect(toFuture.summary.callsPerHour).toBeCloseTo(
+        toNow.summary.callsPerHour,
+        6,
+      );
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

@@ -3,6 +3,7 @@ import {
   PROMPT_CACHE_PREFIX_MAX_LENGTH,
   type ModelPresetLimits,
   type ModelPresetLimitValues,
+  type PromptCacheTtl,
 } from "@oao/contracts";
 import type { PgClient } from "@oao/db-postgres";
 import { publicValue } from "./http.js";
@@ -18,13 +19,14 @@ export interface ModelPresetLimitsRow {
   readonly context_window: number | null;
   readonly max_output_tokens: number | null;
   readonly max_prompt_cache_prefix_chars: number | null;
+  readonly prompt_cache_ttl: PromptCacheTtl | null;
   readonly created_by_principal_id: string | null;
   readonly created_at: Date;
 }
 
 export const MODEL_PRESET_LIMITS_COLUMNS = `id,preset_id,context_window,
-  max_output_tokens,max_prompt_cache_prefix_chars,created_by_principal_id,
-  created_at`;
+  max_output_tokens,max_prompt_cache_prefix_chars,prompt_cache_ttl,
+  created_by_principal_id,created_at`;
 
 export function modelPresetLimitsView(
   row: ModelPresetLimitsRow,
@@ -35,6 +37,7 @@ export function modelPresetLimitsView(
     contextWindow: row.context_window,
     maxOutputTokens: row.max_output_tokens,
     maxPromptCachePrefixChars: row.max_prompt_cache_prefix_chars,
+    promptCacheTtl: row.prompt_cache_ttl,
     createdByPrincipalId: row.created_by_principal_id,
     createdAt: publicValue(row.created_at) as string,
   };
@@ -122,11 +125,11 @@ export async function insertModelPresetLimits(
   const result = await transaction.query<ModelPresetLimitsRow>(
     `INSERT INTO oao.model_preset_limits (
        organization_id,project_id,id,preset_id,context_window,
-       max_output_tokens,max_prompt_cache_prefix_chars,
+       max_output_tokens,max_prompt_cache_prefix_chars,prompt_cache_ttl,
        created_by_principal_id,created_at
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,
                COALESCE(
-                 date_trunc('milliseconds',$9::timestamptz),
+                 date_trunc('milliseconds',$10::timestamptz),
                  GREATEST(
                    date_trunc('milliseconds',clock_timestamp()),
                    (SELECT max(previous.created_at) + interval '1 millisecond'
@@ -145,6 +148,7 @@ export async function insertModelPresetLimits(
       input.limits.contextWindow,
       input.limits.maxOutputTokens,
       input.limits.maxPromptCachePrefixChars,
+      input.limits.promptCacheTtl,
       input.createdByPrincipalId,
       input.createdAt ?? null,
     ],

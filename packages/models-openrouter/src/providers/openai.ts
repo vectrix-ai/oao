@@ -6,6 +6,7 @@ import type {
   ModelCatalogEntry,
   ModelGenerationSettings,
 } from "@oao/contracts";
+import { supportedPromptCacheTtls } from "../prompt-cache-ttl.js";
 import {
   catalogMatches,
   credentialAuth,
@@ -70,6 +71,10 @@ function openAICatalogEntry(
       providerType: "openai",
       prefix: OPENAI_PREFIX,
       model,
+      promptCacheTtls: supportedPromptCacheTtls(
+        "openai",
+        `${OPENAI_PREFIX}${model.id}`,
+      ),
     }),
     contextWindow: positiveInteger(model.contextWindow),
     maxOutputTokens: positiveInteger(model.maxTokens),
@@ -126,6 +131,7 @@ export async function listOpenAIModelCatalog(input: {
           maxOutputTokens: null,
           reasoning: false,
           runtimeSupported: false,
+          promptCacheTtls: [],
         },
       ];
     })

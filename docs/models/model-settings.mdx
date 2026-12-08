@@ -1,0 +1,148 @@
+---
+title: Model settings
+description: Configure provider-specific generation settings (thinking, reasoning effort, verbosity, max tokens) on immutable model presets.
+---
+
+Model presets store immutable provider-specific generation controls under
+`settings`. Because presets are append-only, every published agent version
+always executes with the exact reviewed generation behavior. To change a
+setting, duplicate the preset under a new versioned key (for example `-v2`) and
+publish a new agent version.
+
+Mutable operational parameters — context window, output ceiling, prompt cache
+prefix limit, prompt cache lifetime, and token prices — live in versioned
+histories instead of `settings`. See [Limits &
+timeouts](/models/limits-and-timeouts) and [Pricing](/models/pricing).
+
+## OpenAI settings
+
+For direct OpenAI presets (`openai/<catalog-id>`), `routing` must be `{}` and
+OAO maps `settings` directly to the OpenAI Responses API:
+
+| Field        | Allowed values                                              | Default      | Wire field          |
+| ------------ | ----------------------------------------------------------- | ------------ | ------------------- |
+| `textFormat` | `"text"`                                                    | `"text"`     | `text.format`       |
+| `mode`       | `"standard"`, `"pro"`                                       | `"standard"` | `reasoning.mode`    |
+| `effort`     | `"none"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"` | `"medium"`   | `reasoning.effort`  |
+| `verbosity`  | `"low"`, `"medium"`, `"high"`                               | `"medium"`   | `text.verbosity`    |
+| `summary`    | `"auto"`, `"concise"`, `"detailed"`                         | `"auto"`     | `reasoning.summary` |
+
+Model capability rules:
+
+- **GPT-5.6** presets can select `standard` or `pro` mode and reasoning effort
+  from `none` through `max`.
+- **GPT-6 Astra** supports `low`, `medium`, `high`, `xhigh`, and `max`;
+  reasoning cannot be disabled (`none` is rejected).
+- `effort` becomes the Flue default for the agent. An explicitly configured
+  [Harness Operation](/concepts/harness-operations) may still override its own
+  effort.
+
+```json
+{
+  "key": "gpt-5-6-terra-v1",
+  "displayName": "GPT-5.6 Terra",
+  "providerId": "55555555-5555-4555-8555-555555555555",
+  "model": "openai/gpt-5.6-terra",
+  "routing": {},
+  "settings": {
+    "textFormat": "text",
+    "mode": "standard",
+    "effort": "medium",
+    "verbosity": "medium",
+    "summary": "auto"
+  }
+}
+```
+
+## Anthropic (Claude) settings
+
+For direct Anthropic presets (`anthropic/<catalog-id>`), `routing` must be `{}`
+and OAO maps `settings` to the Anthropic Messages API:
+
+| Field       | Allowed values                                    | Default      | Wire field             |
+| ----------- | ------------------------------------------------- | ------------ | ---------------------- |
+| `thinking`  | `"disabled"`, `"adaptive"`                        | `"adaptive"` | `thinking.type`        |
+| `maxTokens` | Integer `1` to `300,000`                          | `20000`      | `max_tokens`           |
+| `effort`    | `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"` | `"high"`     | `output_config.effort` |
+
+Key details:
+
+- **Shared ceiling:** Anthropic counts thinking tokens against `max_tokens`, so
+  `maxTokens` bounds the combined thinking and visible answer. When the preset
+  also defines `limits.maxOutputTokens`, each call asks for the smaller of the
+  two (and never more than the remaining context window).
+- **Capability-driven:** Whether `adaptive` or `disabled` thinking is allowed
+  and which `effort` levels are selectable come from each model's live
+  capabilities. Claude models that do not advertise effort support are excluded
+  from the picker.
+- **No manual `budget_tokens`:** Legacy `thinking.type: "enabled"` and
+  `budget_tokens` are intentionally not part of this contract; use `adaptive`
+  thinking or `disabled`.
+- **Anthropic message threads:** Native Anthropic presets use Anthropic message
+  threads automatically within a worker process so consecutive turns with
+  matching prefix and settings send only new messages.
+
+```json
+{
+  "key": "claude-sonnet-5-v1",
+  "displayName": "Claude Sonnet 5",
+  "providerId": "55555555-5555-4555-8555-555555555555",
+  "model": "anthropic/claude-sonnet-5",
+  "routing": {},
+  "settings": {
+    "thinking": "adaptive",
+    "maxTokens": 20000,
+    "effort": "high"
+  }
+}
+```
+
+## xAI (Grok) settings
+
+For direct xAI presets (`xai/<catalog-id>`), `routing` must be `{}` and OAO
+calls `https://api.x.ai/v1`. Supported reasoning models store:
+
+| Field        | Allowed values                           | Default  | Wire field         |
+| ------------ | ---------------------------------------- | -------- | ------------------ |
+| `textFormat` | `"text"`                                 | `"text"` | `text.format`      |
+| `effort`     | `"low"`, `"medium"`, `"high"`, `"xhigh"` | `"high"` | `reasoning.effort` |
+
+- Grok 4.3 and Grok 4.5 offer `low`, `medium`, and `high`; Grok 4.6 adds
+  `xhigh`. Reasoning cannot be disabled on these models.
+- Non-reasoning xAI models leave `settings` as `null`.
+- xAI server-side tools are not part of this contract; versioned OAO agent
+  tools remain available.
+
+```json
+{
+  "key": "grok-4-6-v1",
+  "displayName": "Grok 4.6",
+  "providerId": "55555555-5555-4555-8555-555555555555",
+  "model": "xai/grok-4.6",
+  "routing": {},
+  "settings": {
+    "textFormat": "text",
+    "effort": "low"
+  }
+}
+```
+
+## Amazon Bedrock
+
+Amazon Bedrock presets (`bedrock/<model-id>`) call the Bedrock Converse
+Streaming API at `https://bedrock-runtime.<region>.amazonaws.com` (controlled
+by `AWS_REGION` on the runtime worker, defaulting to `eu-central-1`).
+
+- Presets do not accept `settings` (`null`) and `routing` must be `{}`. Bedrock
+  uses each model's default temperature, thinking, and effort behavior.
+- Choose an inference profile prefix (`eu.`, `us.`, `au.`, or `global.`) in the
+  model ID to control AWS data residency, for example
+  `bedrock/eu.anthropic.claude-sonnet-5`.
+- Bedrock Claude 4.5+ models support 1-hour caching via
+  `limits.promptCacheTtl: "1h"` (see [Prompt caching](/models/prompt-caching)).
+
+## OpenRouter settings
+
+OpenRouter and OpenRouter EU presets use `routing` for provider/data policy and
+`settings.apiFormat` for saved `@preset/<slug>` protocol selection. See
+[OpenRouter settings](/models/openrouter).

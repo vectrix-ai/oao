@@ -76,6 +76,18 @@ test("bills one-hour cache writes at twice the input rate", () => {
   assert.equal(cost.costMicrounits, 600 * 2.5 + 400 * 2 * 2);
 });
 
+test("bills twelve-hour cache writes at 2.5x the input rate", () => {
+  const cost = priceModelCall(rates, {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 1_000,
+    cacheWrite12h: 1_000,
+  });
+  assert.equal(cost.costMicrounits, 1_000 * 2 * 2.5);
+  assert.equal(cost.costByKind.cacheWriteMicrounits, 5_000);
+});
+
 test("a free preset costs nothing", () => {
   const cost = priceModelCall(
     {

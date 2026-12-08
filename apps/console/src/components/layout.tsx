@@ -1,5 +1,6 @@
 import {
   Activity,
+  BarChart3,
   Box,
   BookOpen,
   Bot,
@@ -55,6 +56,7 @@ const navGroups: readonly {
   {
     label: "Observe",
     items: [
+      { to: "/usage", label: "Usage", icon: BarChart3 },
       { to: "/sessions", label: "Sessions", icon: Clock3 },
       {
         to: "/pending-work",
@@ -101,8 +103,19 @@ export function AppLayout() {
   });
   const openProject = useMutation({
     mutationFn: (projectId: string) => api.openProject(projectId),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries();
+    onSuccess: async (_result, projectId) => {
+      await queryClient.invalidateQueries({
+        predicate: (query) =>
+          !(
+            query.queryKey[0] === "project-usage-dashboard" &&
+            query.queryKey[1] !== projectId
+          ) &&
+          !(
+            query.queryKey[0] === "agents" &&
+            query.queryKey[1] === "usage-filter" &&
+            query.queryKey[2] !== projectId
+          ),
+      });
     },
     onError: () => notify("The project could not be opened.", "danger"),
   });

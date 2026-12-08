@@ -46,15 +46,18 @@ import {
   type CreateProjectSandboxProviderInput,
   type CreateProjectStorageProviderInput,
   type CreateModelPresetInput,
+  type ProjectUsageBucket,
   type ProjectUsageGroup,
   type SetModelPresetPriceInput,
   type SetModelPresetLimitsInput,
   type CreateProjectModelProviderInput,
   type ManagedAgentPublicationConfig,
   type ModelCatalogEntry,
+  type ModelGenerationSettings,
   type McpCredential,
   type McpCredentialTestResult,
   type ModelProviderType,
+  type PromptCacheTtl,
   type SandboxSnapshotEntry,
   type SessionDetailSection,
   type SessionPromptCache,
@@ -108,6 +111,7 @@ import {
 } from "./model-preset-limits.js";
 import {
   readProjectUsage,
+  readProjectUsageDashboard,
   readSessionUsage,
   UNPRICED_INVOCATION_SQL,
 } from "./model-usage.js";
@@ -157,6 +161,12 @@ export interface ModelCatalogPort {
     providerType?: ModelProviderType,
     input?: { readonly apiKey?: string },
   ): Promise<boolean> | boolean;
+  /** Extended prompt cache lifetimes supported for a provider/model/settings combination. */
+  promptCacheTtls?(
+    providerType: ModelProviderType,
+    model: string,
+    settings?: ModelGenerationSettings | null,
+  ): readonly PromptCacheTtl[];
 }
 
 /** Provider adapter for credential-scoped sandbox snapshot discovery. */
@@ -361,6 +371,11 @@ function rethrowProjectLifecycleError(error: unknown): never {
 const PRICE_START_LEEWAY_MS = 5 * 60_000;
 const USAGE_DEFAULT_PERIOD_MS = 30 * 24 * 60 * 60_000;
 const USAGE_MAX_PERIOD_MS = 366 * 24 * 60 * 60_000;
+const USAGE_DASHBOARD_DEFAULT_PERIOD_MS = 7 * 24 * 60 * 60_000;
+const USAGE_DASHBOARD_HOURLY_DEFAULT_THRESHOLD_MS = 72 * 60 * 60_000;
+const USAGE_DASHBOARD_HOURLY_MAX_PERIOD_MS = 31 * 24 * 60 * 60_000;
+const USAGE_FILTER_UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 function pagination<T>(items: T[], limit: number, dateKey: string) {
   const hasMore = items.length > limit;
@@ -3417,6 +3432,12 @@ export function createApiApp(dependencies: ApiDependencies): Hono<{
     allowPrivateWebhookEndpoints:
       dependencies.eventWebhooks?.allowPrivateNetwork === true,
     deploymentModelPresetKeys: activeModelPresetKeys,
+    promptCacheTtls: (providerType, model, settings) =>
+      dependencies.modelCatalog?.promptCacheTtls?.(
+        providerType,
+        model,
+        settings,
+      ) ?? [],
     assertOrganizationAdministrator,
     parseSkillVersionInput,
   });
@@ -5789,11 +5810,26 @@ function registerModelPresetRoutes(
       const prices = await currentModelPresetPrices(tx, actor, presetIds);
       const limits = await currentModelPresetLimits(tx, actor, presetIds);
       const project = (rows(result) as Readonly<Record<string, unknown>>[]).map(
-        (preset) => ({
-          ...preset,
-          price: prices.get(String(preset.id)) ?? null,
-          limits: limits.get(String(preset.id)) ?? null,
-        }),
+        (preset) => {
+          const providerType = preset.providerType as ModelProviderType | null;
+          const model = String(preset.model);
+          const settings =
+            (preset.settings as ModelGenerationSettings | null) ?? null;
+          return {
+            ...preset,
+            price: prices.get(String(preset.id)) ?? null,
+            limits: limits.get(String(preset.id)) ?? null,
+            promptCacheTtls: providerType
+              ? [
+                  ...(catalog.promptCacheTtls?.(
+                    providerType,
+                    model,
+                    settings,
+                  ) ?? []),
+                ]
+              : [],
+          };
+        },
       );
       const page = pagination(project, limit, "createdAt");
       const projectKeys = new Set(await listProjectModelPresetKeys(tx, actor));
@@ -5902,11 +5938,18 @@ function registerModelPresetRoutes(
             if (
               isOpenRouterProviderType(providerType) &&
               input.settings !== null
-            )
-              throw new HttpApiError(
-                "bad_request",
-                "OpenRouter model presets do not support direct generation settings",
-              );
+            ) {
+              if (!("apiFormat" in input.settings))
+                throw new HttpApiError(
+                  "bad_request",
+                  "OpenRouter model presets do not support direct generation settings",
+                );
+              if (!input.model.startsWith(`${providerType}/@preset/`))
+                throw new HttpApiError(
+                  "bad_request",
+                  "OpenRouter API format settings are only supported on saved @preset models",
+                );
+            }
             const settings =
               providerType === "openai"
                 ? (input.settings ?? DEFAULT_OPENAI_MODEL_GENERATION_SETTINGS)
@@ -5950,7 +5993,11 @@ function registerModelPresetRoutes(
                 "Bedrock model presets do not support direct generation settings",
               );
             if (providerType === "xai" && settings !== null) {
-              if ("thinking" in settings || "mode" in settings)
+              if (
+                "thinking" in settings ||
+                "mode" in settings ||
+                "apiFormat" in settings
+              )
                 throw new HttpApiError(
                   "bad_request",
                   "xAI model presets require xAI generation settings",
@@ -6016,6 +6063,21 @@ function registerModelPresetRoutes(
                   "Claude Opus 5 cannot disable thinking at xhigh or max effort",
                 );
             }
+            const supportedTtls = [
+              ...(catalog.promptCacheTtls?.(
+                providerType,
+                input.model,
+                settings,
+              ) ?? []),
+            ];
+            if (
+              input.limits?.promptCacheTtl != null &&
+              !supportedTtls.includes(input.limits.promptCacheTtl)
+            )
+              throw new HttpApiError(
+                "bad_request",
+                `Selected model does not support prompt cache lifetime ${input.limits.promptCacheTtl}`,
+              );
             assertPublicPayload({
               key: input.key,
               displayName: input.displayName,
@@ -6072,7 +6134,8 @@ function registerModelPresetRoutes(
               input.limits &&
               (input.limits.contextWindow !== null ||
                 input.limits.maxOutputTokens !== null ||
-                input.limits.maxPromptCachePrefixChars !== null)
+                input.limits.maxPromptCachePrefixChars !== null ||
+                input.limits.promptCacheTtl !== null)
                 ? await insertModelPresetLimits(tx, {
                     tenant: actor,
                     presetId,
@@ -6086,7 +6149,12 @@ function registerModelPresetRoutes(
               resourceId: presetId,
               detail: { key: input.key, model: input.model },
             });
-            return { ...preset, price, limits };
+            return {
+              ...preset,
+              price,
+              limits,
+              promptCacheTtls: supportedTtls,
+            };
           },
         });
         c.header("idempotency-replayed", String(response.replayed));
@@ -6263,7 +6331,7 @@ function registerModelPresetRoutes(
       } catch {
         throw new HttpApiError(
           "bad_request",
-          "contextWindow must be null or an integer from 1024 to 10000000, maxOutputTokens null or an integer from 1 to 1000000, maxPromptCachePrefixChars null or an integer from 1 to 2000000, and maxOutputTokens not larger than contextWindow",
+          "contextWindow must be null or an integer from 1024 to 10000000, maxOutputTokens null or an integer from 1 to 1000000, maxPromptCachePrefixChars null or an integer from 1 to 2000000, promptCacheTtl null or one of 1h, 12h, 24h, and maxOutputTokens not larger than contextWindow",
         );
       }
       return dependencies.store.transaction(
@@ -6276,15 +6344,38 @@ function registerModelPresetRoutes(
             hash: requestHash(body),
             status: 201,
             execute: async () => {
-              const preset = await tx.query<{ preset_key: string }>(
-                `SELECT preset_key FROM oao.project_model_presets
-                  WHERE organization_id=$1 AND project_id=$2 AND id=$3
-                    AND archived_at IS NULL`,
+              const preset = await tx.query<{
+                preset_key: string;
+                model: string;
+                settings: ModelGenerationSettings | null;
+                provider_type: ModelProviderType | null;
+              }>(
+                `SELECT p.preset_key,p.model,p.settings,c.provider_type
+                   FROM oao.project_model_presets p
+                   LEFT JOIN oao.project_model_providers c
+                     ON c.organization_id=p.organization_id
+                    AND c.id=p.provider_id
+                  WHERE p.organization_id=$1 AND p.project_id=$2 AND p.id=$3
+                    AND p.archived_at IS NULL`,
                 [actor.organizationId, actor.projectId, presetId],
               );
-              const key = preset.rows[0]?.preset_key;
-              if (key === undefined)
+              const presetRow = preset.rows[0];
+              if (!presetRow)
                 throw new HttpApiError("not_found", "Model preset not found");
+              if (input.promptCacheTtl !== null) {
+                const supportedTtls = presetRow.provider_type
+                  ? (catalog.promptCacheTtls?.(
+                      presetRow.provider_type,
+                      presetRow.model,
+                      presetRow.settings,
+                    ) ?? [])
+                  : [];
+                if (!supportedTtls.includes(input.promptCacheTtl))
+                  throw new HttpApiError(
+                    "bad_request",
+                    `Selected model does not support prompt cache lifetime ${input.promptCacheTtl}`,
+                  );
+              }
               const limits = await insertModelPresetLimits(tx, {
                 tenant: actor,
                 presetId,
@@ -6296,10 +6387,11 @@ function registerModelPresetRoutes(
                 resourceType: "model_preset",
                 resourceId: presetId,
                 detail: {
-                  key,
+                  key: presetRow.preset_key,
                   contextWindow: limits.contextWindow,
                   maxOutputTokens: limits.maxOutputTokens,
                   maxPromptCachePrefixChars: limits.maxPromptCachePrefixChars,
+                  promptCacheTtl: limits.promptCacheTtl,
                 },
               });
               return limits;
@@ -8244,10 +8336,10 @@ function registerRunRoutes(
   app.get("/v1/projects/:projectId/usage", async (c) => {
     const actor = assertProject(c);
     const groupBy = (c.req.query("groupBy") ?? "day") as ProjectUsageGroup;
-    if (!["day", "agent", "model"].includes(groupBy))
+    if (!["hour", "day", "agent", "model"].includes(groupBy))
       throw new HttpApiError(
         "bad_request",
-        "groupBy must be day, agent, or model",
+        "groupBy must be hour, day, agent, or model",
       );
     const to = new Date(c.req.query("to") ?? Date.now());
     const from = new Date(
@@ -8263,8 +8355,73 @@ function registerRunRoutes(
         "bad_request",
         "from and to must be timestamps at most 366 days apart, with from before to",
       );
+    if (
+      groupBy === "hour" &&
+      to.getTime() - from.getTime() > USAGE_DASHBOARD_HOURLY_MAX_PERIOD_MS
+    )
+      throw new HttpApiError(
+        "bad_request",
+        "hourly usage requires from and to to be at most 31 days apart",
+      );
     return dependencies.store.transaction(actor, "session:read", async (tx) =>
       c.json(await readProjectUsage(tx, actor, { from, to, groupBy })),
+    );
+  });
+
+  app.get("/v1/projects/:projectId/usage/dashboard", async (c) => {
+    const actor = assertProject(c);
+    const to = new Date(c.req.query("to") ?? Date.now());
+    const from = new Date(
+      c.req.query("from") ?? to.getTime() - USAGE_DASHBOARD_DEFAULT_PERIOD_MS,
+    );
+    if (
+      !Number.isFinite(from.getTime()) ||
+      !Number.isFinite(to.getTime()) ||
+      from >= to ||
+      to.getTime() - from.getTime() > USAGE_MAX_PERIOD_MS
+    )
+      throw new HttpApiError(
+        "bad_request",
+        "from and to must be timestamps at most 366 days apart, with from before to",
+      );
+    const spanMs = to.getTime() - from.getTime();
+    const rawBucket = c.req.query("bucket");
+    const bucket: ProjectUsageBucket =
+      rawBucket === undefined
+        ? spanMs <= USAGE_DASHBOARD_HOURLY_DEFAULT_THRESHOLD_MS
+          ? "hour"
+          : "day"
+        : (rawBucket as ProjectUsageBucket);
+    if (bucket !== "hour" && bucket !== "day")
+      throw new HttpApiError("bad_request", "bucket must be hour or day");
+    if (bucket === "hour" && spanMs > USAGE_DASHBOARD_HOURLY_MAX_PERIOD_MS)
+      throw new HttpApiError(
+        "bad_request",
+        "hourly dashboard requires from and to to be at most 31 days apart",
+      );
+    const agentId = c.req.query("agentId") || null;
+    if (agentId && !USAGE_FILTER_UUID_PATTERN.test(agentId))
+      throw new HttpApiError("bad_request", "agentId must be a valid UUID");
+    const model = c.req.query("model") || null;
+    if (model && model.length > 300)
+      throw new HttpApiError(
+        "bad_request",
+        "model must be at most 300 characters",
+      );
+    return dependencies.store.transaction(
+      actor,
+      "session:read",
+      async (tx) =>
+        c.json(
+          await readProjectUsageDashboard(tx, actor, {
+            from,
+            to,
+            bucket,
+            agentId,
+            model,
+          }),
+        ),
+      { snapshot: true },
     );
   });
 

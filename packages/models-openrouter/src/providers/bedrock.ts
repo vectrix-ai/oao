@@ -3,6 +3,7 @@ import type { Model, Provider } from "@earendil-works/pi-ai";
 import { bedrockConverseStreamApi } from "@earendil-works/pi-ai/api/bedrock-converse-stream.lazy";
 import { amazonBedrockProvider } from "@earendil-works/pi-ai/providers/amazon-bedrock";
 import type { ModelCatalogEntry } from "@oao/contracts";
+import { supportedPromptCacheTtls } from "../prompt-cache-ttl.js";
 import {
   catalogMatches,
   credentialAuth,
@@ -48,6 +49,10 @@ export function listBedrockStaticCatalog(): readonly ModelCatalogEntry[] {
         prefix: BEDROCK_PREFIX,
         model,
         thinkingCanBeDisabled: true,
+        promptCacheTtls: supportedPromptCacheTtls(
+          "bedrock",
+          `${BEDROCK_PREFIX}${model.id}`,
+        ),
       }),
     )
     .sort((left, right) => left.catalogId.localeCompare(right.catalogId));

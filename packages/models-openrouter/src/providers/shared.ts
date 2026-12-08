@@ -4,6 +4,7 @@ import type {
   ModelGenerationSettings,
   ModelPriceRates,
   ModelProviderType,
+  PromptCacheTtl,
 } from "@oao/contracts";
 
 export type Fetcher = typeof fetch;
@@ -20,6 +21,8 @@ export interface CreateProjectProviderInput {
    * output size of their own caps that size by it.
    */
   readonly maxOutputTokens?: number | null;
+  /** Extended prompt cache lifetime configured on the preset's limits, if any. */
+  readonly promptCacheTtl?: PromptCacheTtl | null;
 }
 
 export function deepFreeze<T>(value: T): Readonly<T> {
@@ -132,6 +135,7 @@ export function staticCatalogEntry(input: {
   readonly effortLevels?: readonly (
     "low" | "medium" | "high" | "xhigh" | "max"
   )[];
+  readonly promptCacheTtls?: readonly PromptCacheTtl[];
 }): ModelCatalogEntry {
   const listPrice = listPriceFromModelCost(input.model.cost);
   return {
@@ -146,6 +150,9 @@ export function staticCatalogEntry(input: {
     thinkingCanBeDisabled: input.thinkingCanBeDisabled ?? true,
     effortLevels: [...(input.effortLevels ?? [])],
     ...(listPrice ? { listPrice } : {}),
+    ...(input.promptCacheTtls
+      ? { promptCacheTtls: [...input.promptCacheTtls] }
+      : {}),
   };
 }
 

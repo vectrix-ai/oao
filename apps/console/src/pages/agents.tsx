@@ -623,6 +623,7 @@ export function AgentsPage() {
               page={query.data.page}
               pageSize={query.data.pageSize}
               total={query.data.total}
+              hasMore={query.data.hasMore === true}
               onChange={setPage}
             />
           }
@@ -1095,7 +1096,10 @@ export function AgentDetailPage() {
   });
   const agents = useQuery({
     queryKey: ["agents", "delegate-roster"],
-    queryFn: () => listAllPages((page) => api.listAgents({ page })),
+    queryFn: () =>
+      listAllPages((page) =>
+        api.listAgents({ page, pageSize: Number.POSITIVE_INFINITY }),
+      ),
   });
   const mcpToolsets = useQuery({
     queryKey: ["mcp-toolsets"],

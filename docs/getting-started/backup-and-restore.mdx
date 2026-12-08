@@ -104,7 +104,10 @@ curl -fsS -H "Authorization: Bearer $OAO_API_KEY" \
 
 The response lists `projects` with their `action`, blocking `conflicts`,
 `warnings`, `counts`, and `requiredCredentials`. `ready` is `true` when nothing
-blocks the restore. Then send the backup with one credential for every entry in
+blocks the restore. A model preset whose current limits set a [prompt cache
+lifetime](/models/prompt-caching#prompt-cache-lifetimes-promptcachettl) its model does
+not support on this server is a `model_preset` conflict, as it would be when
+creating the preset. Then send the backup with one credential for every entry in
 `requiredCredentials`, keyed by the entry's `id`:
 
 ```json

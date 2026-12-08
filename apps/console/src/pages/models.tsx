@@ -21,7 +21,9 @@ import type {
   ModelGenerationSettings,
   ModelPreset,
   ModelRoutingPolicy,
+  OpenRouterApiFormat,
   ProjectModelProvider,
+  PromptCacheTtl,
   SetModelPresetLimitsInput,
   SetModelPresetPriceInput,
 } from "../api/types";
@@ -30,6 +32,7 @@ import {
   DEFAULT_MODEL_MAX_OUTPUT_TOKENS,
   DEFAULT_PROMPT_CACHE_PREFIX_MAX_CHARS,
   MODEL_PRESET_KEY_PATTERN,
+  PROMPT_CACHE_TTL_LABELS,
   describeLimits,
   describePresetRouting,
   describePrice,
@@ -130,7 +133,10 @@ export function ModelsPage() {
   const [duplicateFrom, setDuplicateFrom] = useState<ModelPreset | null>(null);
   const agents = useQuery({
     queryKey: ["agents", "preset-usage"],
-    queryFn: () => listAllPages((page) => api.listAgents({ page })),
+    queryFn: () =>
+      listAllPages((page) =>
+        api.listAgents({ page, pageSize: Number.POSITIVE_INFINITY }),
+      ),
   });
   const providers = useQuery({
     queryKey: ["model-providers"],
@@ -653,10 +659,17 @@ function CreateModelPresetDialog({
     initialSettings && "mode" in initialSettings ? initialSettings : null;
   const anthropicInitial =
     initialSettings && "thinking" in initialSettings ? initialSettings : null;
+  const openRouterInitial =
+    initialSettings && "apiFormat" in initialSettings ? initialSettings : null;
   const xaiInitial =
-    initialSettings && !openaiInitial && !anthropicInitial
+    initialSettings &&
+    "effort" in initialSettings &&
+    !("mode" in initialSettings) &&
+    !("thinking" in initialSettings)
       ? initialSettings
       : null;
+  const [openRouterApiFormat, setOpenRouterApiFormat] =
+    useState<OpenRouterApiFormat>(openRouterInitial?.apiFormat ?? "responses");
   const [reasoningMode, setReasoningMode] = useState<"standard" | "pro">(
     openaiInitial?.mode ?? "standard",
   );
@@ -690,6 +703,19 @@ function CreateModelPresetDialog({
     if (entry) setModel(entry);
   }, [initial, model, catalogQuery.data]);
 
+  const isOpenRouterSavedPreset = Boolean(
+    provider &&
+    isOpenRouterProviderType(provider.providerType) &&
+    model?.catalogId.startsWith("@preset/"),
+  );
+
+  const availablePromptCacheTtls: readonly PromptCacheTtl[] =
+    isOpenRouterSavedPreset
+      ? openRouterApiFormat === "anthropic-messages"
+        ? ["1h"]
+        : []
+      : (model?.promptCacheTtls ?? []);
+
   const settings: ModelGenerationSettings | null =
     provider?.providerType === "openai"
       ? {
@@ -708,7 +734,10 @@ function CreateModelPresetDialog({
         : provider?.providerType === "xai" &&
             (model?.effortLevels?.length ?? 0) > 0
           ? { textFormat: "text", effort: xaiEffort }
-          : null;
+          : isOpenRouterSavedPreset &&
+              openRouterApiFormat === "anthropic-messages"
+            ? { apiFormat: "anthropic-messages" }
+            : null;
 
   const catalogOptions = useMemo<readonly ComboboxOption[]>(
     () =>
@@ -759,17 +788,40 @@ function CreateModelPresetDialog({
       );
       setXAIEffort(efforts.includes("high") ? "high" : (efforts[0] ?? "high"));
     }
+    const nextOpenRouterFormat: OpenRouterApiFormat =
+      isOpenRouterProviderType(entry.providerType) &&
+      entry.catalogId.startsWith("@preset/")
+        ? (entry.suggestedApiFormat ?? "responses")
+        : "responses";
+    setOpenRouterApiFormat(nextOpenRouterFormat);
+    const nextTtls: readonly PromptCacheTtl[] =
+      isOpenRouterProviderType(entry.providerType) &&
+      entry.catalogId.startsWith("@preset/")
+        ? nextOpenRouterFormat === "anthropic-messages"
+          ? ["1h"]
+          : []
+        : (entry.promptCacheTtls ?? []);
     if (!keyEdited) setKey(suggestPresetKey(entry.name, existingKeys));
     if (!displayNameEdited) setDisplayName(entry.name);
     if (!priceEdited) setPriceForm(priceFormFromRates(entry.listPrice));
-    if (!limitsEdited)
+    if (!limitsEdited) {
       setLimitsForm(
         limitsFormFromValues({
           contextWindow: entry.contextWindow || null,
           maxOutputTokens: entry.maxOutputTokens || null,
           maxPromptCachePrefixChars: null,
+          promptCacheTtl: null,
         }),
       );
+    } else if (
+      limitsForm.promptCacheTtl &&
+      !nextTtls.includes(limitsForm.promptCacheTtl)
+    ) {
+      setLimitsForm((currentForm) => ({
+        ...currentForm,
+        promptCacheTtl: "",
+      }));
+    }
   };
 
   const routing: ModelRoutingPolicy = useMemo(() => {
@@ -915,8 +967,16 @@ function CreateModelPresetDialog({
             setProviderId(event.target.value);
             setModel(null);
             setCatalogSearch("");
+            setOpenRouterApiFormat("responses");
             if (!priceEdited) setPriceForm(priceFormFromRates());
-            if (!limitsEdited) setLimitsForm(limitsFormFromValues());
+            if (!limitsEdited) {
+              setLimitsForm(limitsFormFromValues());
+            } else if (limitsForm.promptCacheTtl) {
+              setLimitsForm((currentForm) => ({
+                ...currentForm,
+                promptCacheTtl: "",
+              }));
+            }
           }}
         >
           {providers.map((entry) => (
@@ -958,6 +1018,35 @@ function CreateModelPresetDialog({
           disabled={!provider}
         />
       </Field>
+      {isOpenRouterSavedPreset ? (
+        <Field
+          label="API format"
+          hint="OpenRouter saved presets do not expose their upstream vendor. Choose Anthropic Messages for Claude BYOK presets to enable Anthropic breakpoints and 1-hour caching."
+        >
+          <Select
+            aria-label="API format"
+            value={openRouterApiFormat}
+            onChange={(event) => {
+              const nextFormat = event.target.value as OpenRouterApiFormat;
+              setOpenRouterApiFormat(nextFormat);
+              if (
+                nextFormat !== "anthropic-messages" &&
+                limitsForm.promptCacheTtl
+              ) {
+                setLimitsForm((currentForm) => ({
+                  ...currentForm,
+                  promptCacheTtl: "",
+                }));
+              }
+            }}
+          >
+            <option value="responses">OpenRouter Responses (default)</option>
+            <option value="anthropic-messages">
+              Anthropic Messages (Claude)
+            </option>
+          </Select>
+        </Field>
+      ) : null}
       {catalogQuery.isError ? (
         <FormError>{catalogQuery.error.message}</FormError>
       ) : null}
@@ -1191,6 +1280,7 @@ function CreateModelPresetDialog({
       />
       <PresetLimitsFields
         form={limitsForm}
+        availablePromptCacheTtls={availablePromptCacheTtls}
         hint={
           model && (model.contextWindow || model.maxOutputTokens)
             ? `Context and output tokens are prefilled from what OAO knows about the model; cached prefix defaults to ${DEFAULT_PROMPT_CACHE_PREFIX_MAX_CHARS.toLocaleString("en-US")} characters. Change them later on the preset without a new agent version.`
@@ -1589,10 +1679,12 @@ function PresetPriceSection({ preset }: { readonly preset: ModelPreset }) {
 
 function PresetLimitsFields({
   form,
+  availablePromptCacheTtls,
   hint,
   onChange,
 }: {
   readonly form: LimitsForm;
+  readonly availablePromptCacheTtls: readonly PromptCacheTtl[];
   readonly hint: string;
   readonly onChange: (form: LimitsForm) => void;
 }) {
@@ -1603,7 +1695,8 @@ function PresetLimitsFields({
         <span className="policy-summary">
           {form.contextWindow.trim() ||
           form.maxOutputTokens.trim() ||
-          form.maxPromptCachePrefixChars.trim()
+          form.maxPromptCachePrefixChars.trim() ||
+          form.promptCacheTtl
             ? describeLimits(limitsFromForm(form).limits)
             : "Defaults"}
         </span>
@@ -1644,26 +1737,61 @@ function PresetLimitsFields({
             />
           </Field>
         </FieldRow>
-        <Field
-          label="Prompt cache prefix limit"
-          hint={`Characters allowed in promptCache.prefixChars when starting a session. Leave empty for the ${DEFAULT_PROMPT_CACHE_PREFIX_MAX_CHARS.toLocaleString("en-US")}-character default.`}
-        >
-          <Input
-            aria-label="Prompt cache prefix limit"
-            inputMode="numeric"
-            className="input--mono"
-            value={form.maxPromptCachePrefixChars}
-            onChange={(event) =>
-              onChange({
-                ...form,
-                maxPromptCachePrefixChars: event.target.value,
-              })
+        <FieldRow>
+          <Field
+            label="Prompt cache prefix limit"
+            hint={`Characters allowed in promptCache.prefixChars when starting a session. Leave empty for the ${DEFAULT_PROMPT_CACHE_PREFIX_MAX_CHARS.toLocaleString("en-US")}-character default.`}
+          >
+            <Input
+              aria-label="Prompt cache prefix limit"
+              inputMode="numeric"
+              className="input--mono"
+              value={form.maxPromptCachePrefixChars}
+              onChange={(event) =>
+                onChange({
+                  ...form,
+                  maxPromptCachePrefixChars: event.target.value,
+                })
+              }
+              placeholder={DEFAULT_PROMPT_CACHE_PREFIX_MAX_CHARS.toLocaleString(
+                "en-US",
+              )}
+            />
+          </Field>
+          <Field
+            label="Prompt cache lifetime"
+            hint={
+              availablePromptCacheTtls.length > 0
+                ? "How long this model's provider keeps a cached prompt. Applies from the next run."
+                : "This model's provider has no longer cache lifetime to choose."
             }
-            placeholder={DEFAULT_PROMPT_CACHE_PREFIX_MAX_CHARS.toLocaleString(
-              "en-US",
-            )}
-          />
-        </Field>
+          >
+            <Select
+              aria-label="Prompt cache lifetime"
+              disabled={availablePromptCacheTtls.length === 0}
+              value={
+                availablePromptCacheTtls.includes(
+                  form.promptCacheTtl as PromptCacheTtl,
+                )
+                  ? form.promptCacheTtl
+                  : ""
+              }
+              onChange={(event) =>
+                onChange({
+                  ...form,
+                  promptCacheTtl: event.target.value as "" | PromptCacheTtl,
+                })
+              }
+            >
+              <option value="">Provider default</option>
+              {availablePromptCacheTtls.map((ttl) => (
+                <option key={ttl} value={ttl}>
+                  {PROMPT_CACHE_TTL_LABELS[ttl]}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </FieldRow>
       </div>
     </details>
   );
@@ -1717,7 +1845,9 @@ function PresetLimitsSection({ preset }: { readonly preset: ModelPreset }) {
     current !== undefined &&
     (current.contextWindow !== null ||
       current.maxOutputTokens !== null ||
-      current.maxPromptCachePrefixChars !== null);
+      current.maxPromptCachePrefixChars !== null ||
+      current.promptCacheTtl !== null);
+  const availablePromptCacheTtls = preset.promptCacheTtls ?? [];
   return (
     <section className="stack">
       <h3>Limits</h3>
@@ -1732,7 +1862,8 @@ function PresetLimitsSection({ preset }: { readonly preset: ModelPreset }) {
         <>
           <PresetLimitsFields
             form={form}
-            hint="Leave a field empty to use its default. Context and output limits apply from the next run; cached prefix limits apply to new sessions."
+            availablePromptCacheTtls={availablePromptCacheTtls}
+            hint="Leave a field empty to use its default. Context, output, and prompt cache lifetime apply from the next run; cached prefix limits apply to new sessions."
             onChange={setForm}
           />
           {parsed.errors[0] ? <FormError>{parsed.errors[0]}</FormError> : null}
@@ -1757,7 +1888,13 @@ function PresetLimitsSection({ preset }: { readonly preset: ModelPreset }) {
           <Button
             onClick={() => {
               save.reset();
-              setForm(limitsFormFromValues(current));
+              const initialForm = limitsFormFromValues(current);
+              setForm(
+                initialForm.promptCacheTtl &&
+                  !availablePromptCacheTtls.includes(initialForm.promptCacheTtl)
+                  ? { ...initialForm, promptCacheTtl: "" }
+                  : initialForm,
+              );
               setEditing(true);
             }}
           >

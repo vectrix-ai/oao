@@ -1405,6 +1405,13 @@ test("reads and sets model preset prices and reads usage", async () => {
     from: "2026-10-01T00:00:00.000Z",
     groupBy: "agent",
   });
+  await client.getProjectUsageDashboard("project-1", {
+    from: "2026-10-01T00:00:00.000Z",
+    to: "2026-10-08T00:00:00.000Z",
+    bucket: "hour",
+    agentId: "agent-1",
+    model: "anthropic/claude-sonnet-4.6",
+  });
   assert.equal(
     requests[0]?.url,
     "https://api.example.test/v1/projects/project-1/model-presets/preset%2F1/prices?limit=5",
@@ -1424,6 +1431,10 @@ test("reads and sets model preset prices and reads usage", async () => {
     requests[3]?.url,
     "https://api.example.test/v1/projects/project-1/usage?from=2026-10-01T00%3A00%3A00.000Z&groupBy=agent",
   );
+  assert.equal(
+    requests[4]?.url,
+    "https://api.example.test/v1/projects/project-1/usage/dashboard?from=2026-10-01T00%3A00%3A00.000Z&to=2026-10-08T00%3A00%3A00.000Z&bucket=hour&agentId=agent-1&model=anthropic%2Fclaude-sonnet-4.6",
+  );
 });
 
 test("reads and sets model preset limits", async () => {
@@ -1440,6 +1451,7 @@ test("reads and sets model preset limits", async () => {
     contextWindow: 250_000,
     maxOutputTokens: 128_000,
     maxPromptCachePrefixChars: 800_000,
+    promptCacheTtl: "1h" as const,
   };
   await client.setModelPresetLimits("project-1", "preset/1", limits, {
     idempotencyKey: "limits-1",

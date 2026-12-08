@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   currentModelPromptCacheScope,
+  withAnthropicStablePrefixBreakpoint,
   withModelPromptCacheScope,
   withPromptCacheBreakpoints,
 } from "../src/index.js";
@@ -199,4 +200,102 @@ test("a prompt cache scope is visible only to the calls it runs", async () => {
   });
   assert.equal(seen, "k");
   assert.equal(currentModelPromptCacheScope(), undefined);
+});
+
+test("withPromptCacheBreakpoints attaches ttl when requested and leaves default unchanged", () => {
+  const payload = {
+    model: "openai/gpt-6.1-sol",
+    input: [
+      { role: "developer", content: "Instructions." },
+      { role: "user", content: [{ type: "input_text", text: "Hello." }] },
+    ],
+  };
+  const with12h = withPromptCacheBreakpoints(payload, undefined, "12h") as {
+    input: { content: { prompt_cache_breakpoint?: unknown }[] }[];
+  };
+  assert.deepEqual(with12h.input[0]?.content[0]?.prompt_cache_breakpoint, {
+    mode: "explicit",
+    ttl: "12h",
+  });
+  assert.deepEqual(with12h.input[1]?.content[0]?.prompt_cache_breakpoint, {
+    mode: "explicit",
+    ttl: "12h",
+  });
+});
+
+test("withAnthropicStablePrefixBreakpoint splits the first user text block within the 4-breakpoint limit", () => {
+  const payload = {
+    model: "anthropic/claude-sonnet-4.6",
+    system: [
+      {
+        type: "text",
+        text: "System.",
+        cache_control: { type: "ephemeral", ttl: "1h" },
+      },
+    ],
+    tools: [
+      {
+        name: "t",
+        input_schema: {},
+        cache_control: { type: "ephemeral", ttl: "1h" },
+      },
+    ],
+    messages: [
+      {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: "Stable prefix. Dynamic rest.",
+            cache_control: { type: "ephemeral", ttl: "1h" },
+          },
+        ],
+      },
+    ],
+  };
+  const marked = withAnthropicStablePrefixBreakpoint(
+    payload,
+    { stablePrefixLength: () => "Stable prefix.".length },
+    "1h",
+  ) as { messages: { content: unknown[] }[] };
+  assert.deepEqual(marked.messages[0]?.content, [
+    {
+      type: "text",
+      text: "Stable prefix.",
+      cache_control: { type: "ephemeral", ttl: "1h" },
+    },
+    {
+      type: "text",
+      text: " Dynamic rest.",
+      cache_control: { type: "ephemeral", ttl: "1h" },
+    },
+  ]);
+
+  // Never exceeds Anthropic's 4-breakpoint maximum.
+  const alreadyFour = {
+    ...payload,
+    messages: [
+      {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: "Stable prefix. Rest.",
+            cache_control: { type: "ephemeral" },
+          },
+          {
+            type: "text",
+            text: "Extra.",
+            cache_control: { type: "ephemeral" },
+          },
+        ],
+      },
+    ],
+  };
+  assert.equal(
+    withAnthropicStablePrefixBreakpoint(alreadyFour, {
+      stablePrefixLength: () => "Stable prefix.".length,
+    }),
+    alreadyFour,
+  );
 });

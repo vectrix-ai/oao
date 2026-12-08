@@ -427,7 +427,7 @@ test("agents that follow each other form a cycle the backup reports", () => {
   );
 });
 
-test("model preset limits in backups support maxPromptCachePrefixChars and older backups without it", () => {
+test("model preset limits in backups support maxPromptCachePrefixChars, promptCacheTtl, and older backups without them", () => {
   const backup = fixture();
   const raw = structuredClone(backup) as unknown as {
     projects: {
@@ -448,6 +448,7 @@ test("model preset limits in backups support maxPromptCachePrefixChars and older
       contextWindow: 250_000,
       maxOutputTokens: 128_000,
       maxPromptCachePrefixChars: 800_000,
+      promptCacheTtl: "1h",
       createdAt: "2026-10-17T12:00:00.000Z",
     },
   ];
@@ -455,5 +456,28 @@ test("model preset limits in backups support maxPromptCachePrefixChars and older
   const parsedLimits = parsed.projects[0]!.modelPresets[0]!.limits;
   assert.equal(parsedLimits.length, 2);
   assert.equal(parsedLimits[0]?.maxPromptCachePrefixChars, null);
+  assert.equal(parsedLimits[0]?.promptCacheTtl, null);
   assert.equal(parsedLimits[1]?.maxPromptCachePrefixChars, 800_000);
+  assert.equal(parsedLimits[1]?.promptCacheTtl, "1h");
+});
+
+test("backup reference checks reject OpenRouter apiFormat settings on direct providers or non-@preset models", () => {
+  const ordinaryOpenRouter = fixture();
+  ordinaryOpenRouter.projects[0]!.modelPresets[0] = {
+    ...ordinaryOpenRouter.projects[0]!.modelPresets[0]!,
+    settings: { apiFormat: "anthropic-messages" },
+  };
+  assert.ok(
+    checkConfigurationBackupReferences(ordinaryOpenRouter).some((problem) =>
+      /OpenRouter API format settings/u.test(problem),
+    ),
+  );
+
+  const savedPreset = fixture();
+  savedPreset.projects[0]!.modelPresets[0] = {
+    ...savedPreset.projects[0]!.modelPresets[0]!,
+    model: "openrouter/@preset/anthropic-byok",
+    settings: { apiFormat: "anthropic-messages" },
+  };
+  assert.deepEqual(checkConfigurationBackupReferences(savedPreset), []);
 });

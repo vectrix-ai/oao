@@ -2,9 +2,11 @@ import {
   CONFIGURATION_BACKUP_FORMAT,
   CONFIGURATION_BACKUP_FORMAT_VERSION,
   MODEL_PRESET_MAX_PROMPT_CACHE_PREFIX_CHARS_MAX,
+  PROMPT_CACHE_TTLS,
   canonicalMcpOrigin,
   checkConfigurationBackupReferences,
   configurationBackupCounts,
+  isOpenRouterProviderType,
   mcpDestinationContains,
   mcpResourceDestination,
   parseConfigurationBackup,
@@ -13,7 +15,10 @@ import {
   parseRotateEventWebhookCredentialInput,
   parseUpdateEventWebhookInput,
   type ConfigurationBackupProject,
+  type ModelGenerationSettings,
+  type ModelProviderType,
   type ProductEvent,
+  type PromptCacheTtl,
   type SessionResolvedAgentVersion,
   type SessionResolvedDelegate,
   type SessionResolvedSkill,
@@ -37,6 +42,8 @@ import type {
   CreateModelPresetInput,
   ModelPresetLimits,
   ModelPresetPrice,
+  ProjectUsageDashboard,
+  ProjectUsageDashboardQuery,
   SessionUsage,
   SetModelPresetLimitsInput,
   SetModelPresetPriceInput,
@@ -998,6 +1005,67 @@ const settingsSeed: SettingsData = {
  * Deterministic stand-in for the provider catalog. It carries only public
  * metadata; the demo adapter never holds a provider credential.
  */
+function demoPromptCacheTtls(
+  providerType: ModelProviderType | null | undefined,
+  model: string,
+  settings?: ModelGenerationSettings | null,
+): readonly PromptCacheTtl[] {
+  if (!providerType) return [];
+  const prefix = `${providerType}/`;
+  const catalogId = model.startsWith(prefix)
+    ? model.slice(prefix.length)
+    : undefined;
+  if (!catalogId) return [];
+  if (providerType === "anthropic") return ["1h"];
+  if (providerType === "bedrock")
+    return /claude-(?:haiku|sonnet|opus|fable)-(?:4-(?:[5-9]|[1-9]\d)(?!\d)|[5-9](?:[-.]|$))/iu.test(
+      catalogId,
+    )
+      ? ["1h"]
+      : [];
+  if (providerType === "openai") {
+    if (/^(?:gpt-5\.6-|gpt-6(?:\.[12])?-(?!.*-healthcare))/u.test(catalogId))
+      return ["12h"];
+    if (
+      [
+        "gpt-4.1",
+        "gpt-5",
+        "gpt-5.1",
+        "gpt-5.2",
+        "gpt-5.4",
+        "gpt-5.5",
+        "gpt-5.5-pro",
+      ].includes(catalogId)
+    )
+      return ["24h"];
+    return [];
+  }
+  if (isOpenRouterProviderType(providerType)) {
+    if (
+      !catalogId.endsWith(":batch") &&
+      (catalogId.startsWith("anthropic/claude-") ||
+        catalogId.startsWith("~anthropic/claude-"))
+    )
+      return ["1h"];
+    if (
+      catalogId.startsWith("@preset/") &&
+      settings != null &&
+      "apiFormat" in settings &&
+      settings.apiFormat === "anthropic-messages"
+    )
+      return ["1h"];
+    if (
+      !catalogId.endsWith(":batch") &&
+      /^openai\/(?:gpt-5\.6-|gpt-6(?:\.[12])?-(?!.*-healthcare))/u.test(
+        catalogId,
+      )
+    )
+      return ["12h"];
+    return [];
+  }
+  return [];
+}
+
 const modelCatalogSeed: readonly ModelCatalogEntry[] = [
   {
     providerType: "openrouter",
@@ -1007,6 +1075,7 @@ const modelCatalogSeed: readonly ModelCatalogEntry[] = [
     contextWindow: 200_000,
     maxOutputTokens: 64_000,
     reasoning: true,
+    promptCacheTtls: ["1h"],
     listPrice: {
       inputUsdPerMillion: 3,
       cachedInputUsdPerMillion: 0.3,
@@ -1017,12 +1086,24 @@ const modelCatalogSeed: readonly ModelCatalogEntry[] = [
   },
   {
     providerType: "openrouter",
+    model: "openrouter/@preset/anthropic-byok",
+    catalogId: "@preset/anthropic-byok",
+    name: "Preset: Anthropic BYOK",
+    contextWindow: null,
+    maxOutputTokens: null,
+    reasoning: false,
+    promptCacheTtls: [],
+    suggestedApiFormat: "anthropic-messages",
+  },
+  {
+    providerType: "openrouter",
     model: "openrouter/openai/gpt-5.1",
     catalogId: "openai/gpt-5.1",
     name: "GPT-5.1",
     contextWindow: 400_000,
     maxOutputTokens: 128_000,
     reasoning: true,
+    promptCacheTtls: [],
   },
   {
     providerType: "openrouter",
@@ -1032,6 +1113,7 @@ const modelCatalogSeed: readonly ModelCatalogEntry[] = [
     contextWindow: 1_048_576,
     maxOutputTokens: 16_384,
     reasoning: false,
+    promptCacheTtls: [],
   },
   {
     providerType: "openrouter-eu",
@@ -1041,6 +1123,7 @@ const modelCatalogSeed: readonly ModelCatalogEntry[] = [
     contextWindow: 200_000,
     maxOutputTokens: 64_000,
     reasoning: true,
+    promptCacheTtls: ["1h"],
   },
   {
     providerType: "openrouter-eu",
@@ -1050,6 +1133,7 @@ const modelCatalogSeed: readonly ModelCatalogEntry[] = [
     contextWindow: 131_072,
     maxOutputTokens: null,
     reasoning: false,
+    promptCacheTtls: [],
   },
   {
     providerType: "openai",
@@ -1060,6 +1144,7 @@ const modelCatalogSeed: readonly ModelCatalogEntry[] = [
     maxOutputTokens: null,
     reasoning: false,
     runtimeSupported: false,
+    promptCacheTtls: [],
   },
   {
     providerType: "openai",
@@ -1072,6 +1157,7 @@ const modelCatalogSeed: readonly ModelCatalogEntry[] = [
     adaptiveThinking: false,
     thinkingCanBeDisabled: false,
     effortLevels: ["low", "medium", "high", "xhigh", "max"],
+    promptCacheTtls: ["12h"],
   },
   {
     providerType: "openai",
@@ -1081,6 +1167,7 @@ const modelCatalogSeed: readonly ModelCatalogEntry[] = [
     contextWindow: 1_050_000,
     maxOutputTokens: 128_000,
     reasoning: true,
+    promptCacheTtls: ["12h"],
   },
   {
     providerType: "openai",
@@ -1090,6 +1177,7 @@ const modelCatalogSeed: readonly ModelCatalogEntry[] = [
     contextWindow: 400_000,
     maxOutputTokens: 128_000,
     reasoning: true,
+    promptCacheTtls: ["24h"],
   },
   {
     providerType: "anthropic",
@@ -1102,6 +1190,7 @@ const modelCatalogSeed: readonly ModelCatalogEntry[] = [
     adaptiveThinking: true,
     thinkingCanBeDisabled: true,
     effortLevels: ["low", "medium", "high", "xhigh", "max"],
+    promptCacheTtls: ["1h"],
   },
   {
     providerType: "xai",
@@ -1114,6 +1203,7 @@ const modelCatalogSeed: readonly ModelCatalogEntry[] = [
     adaptiveThinking: false,
     thinkingCanBeDisabled: false,
     effortLevels: ["low", "medium", "high", "xhigh"],
+    promptCacheTtls: [],
   },
   {
     providerType: "bedrock",
@@ -1123,6 +1213,7 @@ const modelCatalogSeed: readonly ModelCatalogEntry[] = [
     contextWindow: 1_000_000,
     maxOutputTokens: 64_000,
     reasoning: true,
+    promptCacheTtls: ["1h"],
   },
 ];
 
@@ -1431,8 +1522,7 @@ export class DemoConsoleApi implements ConsoleApi {
       throw new Error("The demo service is temporarily unavailable.");
   }
 
-  #page<T>(data: readonly T[], page = 1): PageResult<T> {
-    const pageSize = 10;
+  #page<T>(data: readonly T[], page = 1, pageSize = 10): PageResult<T> {
     return {
       data: data.slice((page - 1) * pageSize, page * pageSize),
       page,
@@ -1496,7 +1586,7 @@ export class DemoConsoleApi implements ConsoleApi {
             (item) =>
               `${item.name} ${item.key} ${item.description} ${item.model}`,
           );
-    return this.#page(data, filters.page);
+    return this.#page(data, filters.page, filters.pageSize);
   }
 
   async getAgent(id: string) {
@@ -2809,7 +2899,7 @@ export class DemoConsoleApi implements ConsoleApi {
             filters,
             (item) => `${item.id} ${item.title} ${item.agentName}`,
           );
-    return this.#page(data, filters.page);
+    return this.#page(data, filters.page, filters.pageSize);
   }
 
   async getSessionUsage(id: string): Promise<SessionUsage> {
@@ -2856,6 +2946,352 @@ export class DemoConsoleApi implements ConsoleApi {
         },
       ],
       byModel: [],
+    };
+  }
+
+  async getProjectUsageDashboard(
+    query: ProjectUsageDashboardQuery = {},
+  ): Promise<ProjectUsageDashboard> {
+    this.#guard();
+    const hourMs = 3_600_000;
+    const dayMs = 86_400_000;
+    const rawTo = query.to ? new Date(query.to) : new Date();
+    const rawFrom = query.from
+      ? new Date(query.from)
+      : new Date(rawTo.getTime() - 7 * dayMs);
+    const spanMs = Math.max(hourMs, rawTo.getTime() - rawFrom.getTime());
+    const bucket = query.bucket ?? (spanMs <= 72 * hourMs ? "hour" : "day");
+    const stepMs = bucket === "hour" ? hourMs : dayMs;
+    const alignedFrom = new Date(
+      Math.floor(rawFrom.getTime() / stepMs) * stepMs,
+    );
+    const alignedTo = new Date(
+      Math.max(
+        alignedFrom.getTime() + stepMs,
+        Math.ceil(rawTo.getTime() / stepMs) * stepMs,
+      ),
+    );
+    const bucketCount = Math.min(
+      744,
+      Math.max(
+        1,
+        Math.round((alignedTo.getTime() - alignedFrom.getTime()) / stepMs),
+      ),
+    );
+
+    const allProfiles = [
+      {
+        agentId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        agentName: "Support operator",
+        modelPreset: "claude-sonnet-4-6-zdr-v1",
+        model: "anthropic/claude-sonnet-4.6",
+        ttl: "1h" as const,
+        callsPerHour: 1120,
+        runsPerHour: 280,
+        failedRate: 0.008,
+        inputPerCall: 340,
+        cacheReadPerCall: 11_400,
+        cacheWritePerCall: 950,
+        outputPerCall: 290,
+        inputUsd: 3,
+        cacheReadUsd: 0.3,
+        cacheWriteUsd: 6,
+        outputUsd: 15,
+        avgMs: 1_420,
+      },
+      {
+        agentId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        agentName: "Document analyst",
+        modelPreset: "claude-sonnet-4-6-zdr-v1",
+        model: "anthropic/claude-sonnet-4.6",
+        ttl: "default" as const,
+        callsPerHour: 640,
+        runsPerHour: 190,
+        failedRate: 0.012,
+        inputPerCall: 1_150,
+        cacheReadPerCall: 6_200,
+        cacheWritePerCall: 2_800,
+        outputPerCall: 410,
+        inputUsd: 3,
+        cacheReadUsd: 0.3,
+        cacheWriteUsd: 3.75,
+        outputUsd: 15,
+        avgMs: 2_180,
+      },
+      {
+        agentId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        agentName: "Order triage",
+        modelPreset: "gpt-6-1-sol-v1",
+        model: "openai/gpt-6.1-sol",
+        ttl: "12h" as const,
+        callsPerHour: 890,
+        runsPerHour: 310,
+        failedRate: 0.004,
+        inputPerCall: 260,
+        cacheReadPerCall: 8_900,
+        cacheWritePerCall: 620,
+        outputPerCall: 185,
+        inputUsd: 2,
+        cacheReadUsd: 0.2,
+        cacheWriteUsd: 5,
+        outputUsd: 10,
+        avgMs: 960,
+      },
+    ];
+    const agentScopedProfiles = allProfiles.filter(
+      (profile) => !query.agentId || profile.agentId === query.agentId,
+    );
+    const availableModels = [
+      ...new Set(agentScopedProfiles.map((profile) => profile.model)),
+    ].sort();
+    const profiles = agentScopedProfiles.filter(
+      (profile) => !query.model || profile.model === query.model,
+    );
+
+    const hoursPerBucket = bucket === "hour" ? 1 : 24;
+    const makeEmpty = () => ({
+      runsStarted: 0,
+      modelCalls: 0,
+      failedCalls: 0,
+      inputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      outputTokens: 0,
+      costMicrounits: 0,
+      inputMicrounits: 0,
+      cacheReadMicrounits: 0,
+      cacheWriteMicrounits: 0,
+      outputMicrounits: 0,
+      cachedCalls: 0,
+      cacheSavingsCalls: 0,
+      estimatedCacheSavingsMicrounits: 0,
+      durationMs: 0,
+      unpricedCalls: 0,
+    });
+    const addSample = (
+      target: ReturnType<typeof makeEmpty>,
+      profile: (typeof profiles)[number],
+      scale: number,
+    ) => {
+      const calls = Math.round(profile.callsPerHour * hoursPerBucket * scale);
+      const runs = Math.round(profile.runsPerHour * hoursPerBucket * scale);
+      const failed = Math.round(calls * profile.failedRate);
+      const inputTokens = calls * profile.inputPerCall;
+      const cacheReadTokens = calls * profile.cacheReadPerCall;
+      const cacheWriteTokens = calls * profile.cacheWritePerCall;
+      const outputTokens = calls * profile.outputPerCall;
+      const inputMicrounits = Math.round(inputTokens * profile.inputUsd);
+      const cacheReadMicrounits = Math.round(
+        cacheReadTokens * profile.cacheReadUsd,
+      );
+      const cacheWriteMicrounits = Math.round(
+        cacheWriteTokens * profile.cacheWriteUsd,
+      );
+      const outputMicrounits = Math.round(outputTokens * profile.outputUsd);
+      const costMicrounits =
+        inputMicrounits +
+        cacheReadMicrounits +
+        cacheWriteMicrounits +
+        outputMicrounits;
+      const uncachedPrompt = Math.round(
+        (cacheReadTokens + cacheWriteTokens) * profile.inputUsd,
+      );
+      const savings =
+        uncachedPrompt - (cacheReadMicrounits + cacheWriteMicrounits);
+      target.runsStarted += runs;
+      target.modelCalls += calls;
+      target.failedCalls += failed;
+      target.inputTokens += inputTokens;
+      target.cacheReadTokens += cacheReadTokens;
+      target.cacheWriteTokens += cacheWriteTokens;
+      target.outputTokens += outputTokens;
+      target.costMicrounits += costMicrounits;
+      target.inputMicrounits += inputMicrounits;
+      target.cacheReadMicrounits += cacheReadMicrounits;
+      target.cacheWriteMicrounits += cacheWriteMicrounits;
+      target.outputMicrounits += outputMicrounits;
+      target.cachedCalls += cacheReadTokens + cacheWriteTokens > 0 ? calls : 0;
+      target.cacheSavingsCalls +=
+        cacheReadTokens + cacheWriteTokens > 0 ? calls : 0;
+      target.estimatedCacheSavingsMicrounits += savings;
+      target.durationMs += calls * profile.avgMs;
+    };
+    const finalize = (agg: ReturnType<typeof makeEmpty>) => {
+      const totalPromptTokens =
+        agg.inputTokens + agg.cacheReadTokens + agg.cacheWriteTokens;
+      return {
+        modelCalls: agg.modelCalls,
+        failedCalls: agg.failedCalls,
+        inputTokens: agg.inputTokens,
+        cacheReadTokens: agg.cacheReadTokens,
+        cacheWriteTokens: agg.cacheWriteTokens,
+        outputTokens: agg.outputTokens,
+        cacheHitRate:
+          totalPromptTokens > 0
+            ? agg.cacheReadTokens / totalPromptTokens
+            : null,
+        costMicrounits: agg.costMicrounits,
+        costByKind: {
+          inputMicrounits: agg.inputMicrounits,
+          cacheReadMicrounits: agg.cacheReadMicrounits,
+          cacheWriteMicrounits: agg.cacheWriteMicrounits,
+          outputMicrounits: agg.outputMicrounits,
+        },
+        cachedCalls: agg.cachedCalls,
+        cacheSavingsCalls: agg.cacheSavingsCalls,
+        estimatedCacheSavingsMicrounits:
+          agg.cacheSavingsCalls > 0
+            ? agg.estimatedCacheSavingsMicrounits
+            : null,
+        unpricedCalls: agg.unpricedCalls,
+      };
+    };
+
+    const totalAgg = makeEmpty();
+    const byTtlMap = new Map<
+      "default" | "1h" | "12h" | "24h",
+      ReturnType<typeof makeEmpty>
+    >();
+    const byAgentMap = new Map<
+      string,
+      { agentId: string; agentName: string; agg: ReturnType<typeof makeEmpty> }
+    >();
+    const byModelMap = new Map<
+      string,
+      {
+        modelPreset: string | null;
+        model: string;
+        agg: ReturnType<typeof makeEmpty>;
+      }
+    >();
+
+    const nowMs = Date.now();
+    const series: ProjectUsageDashboard["series"] = [];
+    for (let i = 0; i < bucketCount; i++) {
+      const bucketStartMs = alignedFrom.getTime() + i * stepMs;
+      const bucketDate = new Date(bucketStartMs);
+      // Scale generated traffic to each bucket's elapsed portion and leave
+      // future buckets empty so extending `to` past `now` never inflates throughput.
+      const elapsedFraction =
+        bucketStartMs >= nowMs
+          ? 0
+          : Math.min(1, Math.max(0, (nowMs - bucketStartMs) / stepMs));
+      const wave =
+        elapsedFraction > 0
+          ? (0.72 + 0.52 * Math.abs(Math.sin((i + 1) * 0.55))) * elapsedFraction
+          : 0;
+      const pointAgg = makeEmpty();
+      if (wave > 0) {
+        for (const profile of profiles) {
+          addSample(pointAgg, profile, wave);
+          addSample(totalAgg, profile, wave);
+          const ttlAgg = byTtlMap.get(profile.ttl) ?? makeEmpty();
+          addSample(ttlAgg, profile, wave);
+          byTtlMap.set(profile.ttl, ttlAgg);
+          const agentEntry = byAgentMap.get(profile.agentId) ?? {
+            agentId: profile.agentId,
+            agentName: profile.agentName,
+            agg: makeEmpty(),
+          };
+          addSample(agentEntry.agg, profile, wave);
+          byAgentMap.set(profile.agentId, agentEntry);
+          const modelKey = `${profile.modelPreset}\u0000${profile.model}`;
+          const modelEntry = byModelMap.get(modelKey) ?? {
+            modelPreset: profile.modelPreset,
+            model: profile.model,
+            agg: makeEmpty(),
+          };
+          addSample(modelEntry.agg, profile, wave);
+          byModelMap.set(modelKey, modelEntry);
+        }
+      }
+      const iso = bucketDate.toISOString();
+      series.push({
+        bucketStart: iso,
+        label:
+          bucket === "hour"
+            ? `${iso.slice(0, 13).replace("T", " ")}:00`
+            : iso.slice(0, 10),
+        runsStarted: pointAgg.runsStarted,
+        ...finalize(pointAgg),
+      });
+    }
+
+    const effectiveEndMs = Math.min(
+      alignedTo.getTime(),
+      Math.max(nowMs, alignedFrom.getTime() + hourMs),
+    );
+    const totalHours = Math.max(
+      1,
+      (effectiveEndMs - alignedFrom.getTime()) / hourMs,
+    );
+    const summaryMetrics = finalize(totalAgg);
+    const totalPromptTokens =
+      totalAgg.inputTokens +
+      totalAgg.cacheReadTokens +
+      totalAgg.cacheWriteTokens;
+
+    return {
+      from: alignedFrom.toISOString(),
+      to: alignedTo.toISOString(),
+      bucket,
+      filters: {
+        agentId: query.agentId ?? null,
+        model: query.model ?? null,
+      },
+      availableModels,
+      summary: {
+        runsStarted: totalAgg.runsStarted,
+        callsPerHour: totalAgg.modelCalls / totalHours,
+        averageCallMs:
+          totalAgg.modelCalls > 0
+            ? Math.round(totalAgg.durationMs / totalAgg.modelCalls)
+            : null,
+        totalPromptTokens,
+        ...summaryMetrics,
+      },
+      series,
+      byCacheTtl: (["default", "1h", "12h", "24h"] as const).flatMap((ttl) => {
+        const agg = byTtlMap.get(ttl);
+        if (!agg || agg.modelCalls === 0) return [];
+        const promptTokens =
+          agg.inputTokens + agg.cacheReadTokens + agg.cacheWriteTokens;
+        return [
+          {
+            ttl,
+            modelCalls: agg.modelCalls,
+            inputTokens: agg.inputTokens,
+            cacheReadTokens: agg.cacheReadTokens,
+            cacheWriteTokens: agg.cacheWriteTokens,
+            outputTokens: agg.outputTokens,
+            cacheHitRate:
+              promptTokens > 0 ? agg.cacheReadTokens / promptTokens : null,
+            costMicrounits: agg.costMicrounits,
+            cacheWriteCostMicrounits: agg.cacheWriteMicrounits,
+            cachedCalls: agg.cachedCalls,
+            cacheSavingsCalls: agg.cacheSavingsCalls,
+            estimatedCacheSavingsMicrounits:
+              agg.cacheSavingsCalls > 0
+                ? agg.estimatedCacheSavingsMicrounits
+                : null,
+          },
+        ];
+      }),
+      byAgent: [...byAgentMap.values()]
+        .map((entry) => ({
+          agentId: entry.agentId,
+          agentName: entry.agentName,
+          runsStarted: entry.agg.runsStarted,
+          ...finalize(entry.agg),
+        }))
+        .sort((a, b) => b.costMicrounits - a.costMicrounits),
+      byModel: [...byModelMap.values()]
+        .map((entry) => ({
+          modelPreset: entry.modelPreset,
+          model: entry.model,
+          ...finalize(entry.agg),
+        }))
+        .sort((a, b) => b.costMicrounits - a.costMicrounits),
     };
   }
 
@@ -3183,6 +3619,13 @@ export class DemoConsoleApi implements ConsoleApi {
         ...preset,
         price: this.#currentPresetPrice(preset.id),
         limits: this.#currentPresetLimits(preset.id),
+        promptCacheTtls: [
+          ...demoPromptCacheTtls(
+            preset.providerType,
+            preset.model,
+            preset.settings,
+          ),
+        ],
       })),
       credentialEncryptionConfigured: true,
     };
@@ -3212,16 +3655,27 @@ export class DemoConsoleApi implements ConsoleApi {
     input: SetModelPresetLimitsInput,
   ): Promise<ModelPresetLimits> {
     this.#guard();
-    if (!this.#modelPresets.some((preset) => preset.id === presetId))
-      throw new Error("Model preset not found.");
-    return structuredClone(this.#addPresetLimits(presetId, input));
+    const preset = this.#modelPresets.find((entry) => entry.id === presetId);
+    if (!preset) throw new Error("Model preset not found.");
+    const supportedTtls = demoPromptCacheTtls(
+      preset.providerType,
+      preset.model,
+      preset.settings,
+    );
+    return structuredClone(
+      this.#addPresetLimits(presetId, input, supportedTtls),
+    );
   }
 
-  #assertPresetLimits(input: SetModelPresetLimitsInput): void {
+  #assertPresetLimits(
+    input: SetModelPresetLimitsInput,
+    supportedTtls: readonly PromptCacheTtl[],
+  ): void {
     const {
       contextWindow,
       maxOutputTokens,
       maxPromptCachePrefixChars = null,
+      promptCacheTtl = null,
     } = input;
     if (
       contextWindow !== null &&
@@ -3259,17 +3713,27 @@ export class DemoConsoleApi implements ConsoleApi {
       throw new Error(
         `The prompt cache prefix limit must be a whole number from 1 to ${MODEL_PRESET_MAX_PROMPT_CACHE_PREFIX_CHARS_MAX.toLocaleString("en-US")} characters.`,
       );
+    if (
+      promptCacheTtl !== null &&
+      (!PROMPT_CACHE_TTLS.includes(promptCacheTtl) ||
+        !supportedTtls.includes(promptCacheTtl))
+    )
+      throw new Error(
+        `Selected model does not support prompt cache lifetime ${promptCacheTtl}`,
+      );
   }
 
   #addPresetLimits(
     presetId: string,
     input: SetModelPresetLimitsInput,
+    supportedTtls: readonly PromptCacheTtl[],
   ): ModelPresetLimits {
-    this.#assertPresetLimits(input);
+    this.#assertPresetLimits(input, supportedTtls);
     const {
       contextWindow,
       maxOutputTokens,
       maxPromptCachePrefixChars = null,
+      promptCacheTtl = null,
     } = input;
     this.#counter += 1;
     const now = new Date(
@@ -3286,6 +3750,7 @@ export class DemoConsoleApi implements ConsoleApi {
       contextWindow,
       maxOutputTokens,
       maxPromptCachePrefixChars,
+      promptCacheTtl,
       createdByPrincipalId: principalId,
       createdAt: now,
     };
@@ -3936,6 +4401,12 @@ export class DemoConsoleApi implements ConsoleApi {
       throw new Error(
         "Selected model requires verified runtime metadata before creating a preset",
       );
+    const providerType =
+      this.#modelProviders.find((entry) => entry.id === input.providerId)
+        ?.providerType ?? null;
+    const supportedTtls = [
+      ...demoPromptCacheTtls(providerType, input.model, input.settings ?? null),
+    ];
     this.#counter += 1;
     const created: ModelPreset = {
       id: `44444444-4444-4444-8444-${String(this.#counter).padStart(12, "0")}`,
@@ -3945,9 +4416,7 @@ export class DemoConsoleApi implements ConsoleApi {
       displayName: input.displayName,
       origin: "project",
       providerId: input.providerId,
-      providerType:
-        this.#modelProviders.find((entry) => entry.id === input.providerId)
-          ?.providerType ?? null,
+      providerType,
       model: input.model,
       routing: input.routing,
       settings: input.settings ?? null,
@@ -3955,8 +4424,9 @@ export class DemoConsoleApi implements ConsoleApi {
       available: true,
       createdByPrincipalId: principalId,
       createdAt: new Date().toISOString(),
+      promptCacheTtls: supportedTtls,
     };
-    if (input.limits) this.#assertPresetLimits(input.limits);
+    if (input.limits) this.#assertPresetLimits(input.limits, supportedTtls);
     this.#modelPresets = [...this.#modelPresets, created];
     const price = input.price
       ? this.#addPresetPrice(created.id ?? "", input.price)
@@ -3965,8 +4435,9 @@ export class DemoConsoleApi implements ConsoleApi {
       input.limits &&
       (input.limits.contextWindow !== null ||
         input.limits.maxOutputTokens !== null ||
-        (input.limits.maxPromptCachePrefixChars ?? null) !== null)
-        ? this.#addPresetLimits(created.id ?? "", input.limits)
+        (input.limits.maxPromptCachePrefixChars ?? null) !== null ||
+        (input.limits.promptCacheTtl ?? null) !== null)
+        ? this.#addPresetLimits(created.id ?? "", input.limits, supportedTtls)
         : null;
     return structuredClone({ ...created, price, limits });
   }
@@ -4149,6 +4620,7 @@ export class DemoConsoleApi implements ConsoleApi {
                     contextWindow: limits.contextWindow,
                     maxOutputTokens: limits.maxOutputTokens,
                     maxPromptCachePrefixChars: limits.maxPromptCachePrefixChars,
+                    promptCacheTtl: limits.promptCacheTtl,
                     createdAt: limits.createdAt,
                   })),
               },

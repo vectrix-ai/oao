@@ -13,6 +13,8 @@ import type {
   CreateModelPresetInput,
   ModelPresetLimits,
   ModelPresetPrice,
+  ProjectUsageDashboard,
+  ProjectUsageDashboardQuery,
   SessionUsage,
   SetModelPresetLimitsInput,
   SetModelPresetPriceInput,
@@ -1777,13 +1779,18 @@ export class HttpConsoleApi implements ConsoleApi {
     this.#navigateTo(result.redirectUrl);
   }
 
-  async #projectPath(path: string): Promise<string> {
+  async #projectPath(path: string, projectId?: string): Promise<string> {
+    if (projectId) return `/projects/${encodeURIComponent(projectId)}${path}`;
     const context = await this.getContext();
     return `/projects/${encodeURIComponent(context.project.id)}${path}`;
   }
 
-  async #projectRequest<T>(path: string, init?: RequestInit): Promise<T> {
-    return this.#request<T>(await this.#projectPath(path), init);
+  async #projectRequest<T>(
+    path: string,
+    init?: RequestInit,
+    projectId?: string,
+  ): Promise<T> {
+    return this.#request<T>(await this.#projectPath(path, projectId), init);
   }
 
   async #organizationPath(path: string): Promise<string> {
@@ -1810,7 +1817,7 @@ export class HttpConsoleApi implements ConsoleApi {
         (!filters.date || item.createdAt?.slice(0, 10) === filters.date),
     );
     const page = filters.page ?? 1;
-    const pageSize = 10;
+    const pageSize = filters.pageSize ?? 10;
     return {
       data: filtered.slice((page - 1) * pageSize, page * pageSize),
       page,
@@ -1820,14 +1827,44 @@ export class HttpConsoleApi implements ConsoleApi {
   }
 
   listAgents = async (filters: ListFilters) => {
-    const response =
-      await this.#projectRequest<CursorPage<AgentSummary>>("/agents?limit=100");
-    return this.#page(
-      response,
+    const first = await this.#projectRequest<CursorPage<AgentSummary>>(
+      "/agents?limit=100",
+      undefined,
+      filters.projectId,
+    );
+    if (
+      first.page !== undefined &&
+      first.pageSize !== undefined &&
+      first.total !== undefined
+    ) {
+      return first as PageResult<AgentSummary>;
+    }
+    const page = filters.page ?? 1;
+    const pageSize = filters.pageSize ?? 10;
+    const needsFullWalk =
+      !Number.isFinite(pageSize) ||
+      Boolean(filters.search?.trim() || filters.status || filters.date);
+    const neededItems = needsFullWalk
+      ? Number.POSITIVE_INFINITY
+      : page * pageSize;
+    const items: AgentSummary[] = [...first.data];
+    let cursor = first.pageInfo?.nextCursor ?? null;
+    while (cursor && items.length < neededItems) {
+      const next = await this.#projectRequest<CursorPage<AgentSummary>>(
+        `/agents?limit=100&cursor=${encodeURIComponent(cursor)}`,
+        undefined,
+        filters.projectId,
+      );
+      items.push(...next.data);
+      cursor = next.pageInfo?.nextCursor ?? null;
+    }
+    const paged = this.#page(
+      { data: items },
       filters,
       (agent) =>
         `${agent.name} ${agent.key} ${agent.description} ${agent.model}`,
     );
+    return cursor ? { ...paged, hasMore: true } : paged;
   };
 
   getAgent = async (id: string): Promise<AgentDetail> => {
@@ -2150,6 +2187,23 @@ export class HttpConsoleApi implements ConsoleApi {
     this.#projectRequest<SessionUsage>(
       `/sessions/${encodeURIComponent(id)}/usage`,
     );
+
+  getProjectUsageDashboard = async (
+    query: ProjectUsageDashboardQuery = {},
+  ): Promise<ProjectUsageDashboard> => {
+    const params = new URLSearchParams();
+    if (query.from) params.set("from", query.from);
+    if (query.to) params.set("to", query.to);
+    if (query.bucket) params.set("bucket", query.bucket);
+    if (query.agentId) params.set("agentId", query.agentId);
+    if (query.model) params.set("model", query.model);
+    const qs = params.toString();
+    return this.#projectRequest<ProjectUsageDashboard>(
+      `/usage/dashboard${qs ? `?${qs}` : ""}`,
+      undefined,
+      query.projectId,
+    );
+  };
 
   getSessionFile = async (
     sessionId: string,

@@ -5,7 +5,6 @@ import {
   type Api,
   type TranscriptContext,
   type Model,
-  type OpenAIResponsesCompat,
   type Provider,
 } from "@earendil-works/pi-ai";
 import {
@@ -24,6 +23,7 @@ import {
   listXAIModelCatalog,
   loadModelPresetConfiguration,
   parseApprovedModelPresets,
+  supportedPromptCacheTtls,
   toOpenRouterRouting,
   withModelPromptCacheScope,
   withPlatformTurnLimit,
@@ -194,7 +194,7 @@ test("OpenRouter reasoning models outside OpenAI and Anthropic get system instru
   });
 });
 
-test("OpenRouter Anthropic presets keep routing, cache markers, and session affinity", async () => {
+test("OpenRouter Anthropic presets use Anthropic Messages with routing, cache markers, and session affinity", async () => {
   const provider = createOpenRouterPresetProviders([
     {
       key: "cached-claude",
@@ -205,10 +205,11 @@ test("OpenRouter Anthropic presets keep routing, cache markers, and session affi
   const model = provider?.getModels()[0];
   assert.ok(provider);
   assert.ok(model);
-  // OpenRouter's Responses API carries provider routing for Claude too.
-  assert.equal(model.api, "openai-responses");
+  assert.equal(model.api, "anthropic-messages");
+  assert.equal(model.baseUrl, "https://openrouter.ai/api");
   assert.equal(
-    (model.compat as OpenAIResponsesCompat | undefined)?.sessionAffinityFormat,
+    (model.compat as { readonly sessionAffinityFormat?: string } | undefined)
+      ?.sessionAffinityFormat,
     "openrouter",
   );
 
@@ -228,31 +229,29 @@ test("OpenRouter Anthropic presets keep routing, cache markers, and session affi
     { sessionId: "session-cache-affinity" },
   );
 
-  assert.equal(request.url, "https://openrouter.ai/api/v1/responses");
+  const requestUrl = new URL(request.url);
+  assert.equal(
+    `${requestUrl.origin}${requestUrl.pathname}`,
+    "https://openrouter.ai/api/v1/messages",
+  );
   assert.equal(request.headers.get("x-session-id"), "session-cache-affinity");
-  assert.equal(sent.prompt_cache_key, "session-cache-affinity");
-  assert.equal(sent.store, false);
-  assert.equal(sent.prompt_cache_options, undefined);
   assert.deepEqual(sent.provider, { zdr: true });
-  // Breakpoints after the instructions and at the end of the latest message.
-  assert.deepEqual(sent.input, [
+  // Anthropic Messages breakpoints on system and tail message with default (5m) ttl.
+  assert.deepEqual(sent.system, [
     {
-      role: "developer",
-      content: [
-        {
-          type: "input_text",
-          text: "Stable extraction instructions and source document.",
-          prompt_cache_breakpoint: { mode: "explicit" },
-        },
-      ],
+      type: "text",
+      text: "Stable extraction instructions and source document.",
+      cache_control: { type: "ephemeral" },
     },
+  ]);
+  assert.deepEqual(sent.messages, [
     {
       role: "user",
       content: [
         {
-          type: "input_text",
+          type: "text",
           text: "Extract the shipment references.",
-          prompt_cache_breakpoint: { mode: "explicit" },
+          cache_control: { type: "ephemeral" },
         },
       ],
     },
@@ -489,12 +488,327 @@ test("a Responses reply with reasoning and a tool call is replayed on the next c
   });
 });
 
-test("every pinned OpenRouter model streams through the Responses API", () => {
+test("an OpenRouter Anthropic Messages reply with thinking, a tool call, cache usage, and provider cost is replayed on the next call", async () => {
+  const { providers, registry } = projectRegistry();
+  registry.activate({
+    ...tenantA,
+    key: "claude-replay",
+    model: "openrouter/anthropic/claude-sonnet-4.6",
+    routing: { zeroDataRetention: true },
+    limits: {
+      id: "limits-claude-replay",
+      contextWindow: null,
+      maxOutputTokens: null,
+      promptCacheTtl: "1h",
+    },
+  });
+  const provider = providers[0]!;
+  const model = provider.getModels()[0]!;
+  const sent: Record<string, unknown>[] = [];
+  const requests: Request[] = [];
+  const fetch = async (input: string | URL | Request, init?: RequestInit) => {
+    const request = new Request(input, init);
+    requests.push(request);
+    sent.push(
+      JSON.parse(await request.clone().text()) as Record<string, unknown>,
+    );
+    const first = sent.length === 1;
+    if (first) {
+      return responsesStream([
+        {
+          type: "message_start",
+          message: {
+            id: "msg_or_1",
+            type: "message",
+            role: "assistant",
+            model: "anthropic/claude-sonnet-4.6",
+            content: [],
+            stop_reason: null,
+            stop_sequence: null,
+            usage: {
+              input_tokens: 1_000,
+              output_tokens: 0,
+              cache_creation_input_tokens: 5_000,
+              cache_read_input_tokens: 2_000,
+              cache_creation: { ephemeral_1h_input_tokens: 5_000 },
+            },
+          },
+        },
+        {
+          type: "content_block_start",
+          index: 0,
+          content_block: { type: "thinking", thinking: "", signature: "" },
+        },
+        {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "thinking_delta", thinking: "Look up the address." },
+        },
+        {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "signature_delta", signature: "sig-claude-1" },
+        },
+        { type: "content_block_stop", index: 0 },
+        {
+          type: "content_block_start",
+          index: 1,
+          content_block: { type: "text", text: "" },
+        },
+        {
+          type: "content_block_delta",
+          index: 1,
+          delta: { type: "text_delta", text: "Checking location." },
+        },
+        { type: "content_block_stop", index: 1 },
+        {
+          type: "content_block_start",
+          index: 2,
+          content_block: {
+            type: "tool_use",
+            id: "toolu_1",
+            name: "match_location",
+            input: {},
+          },
+        },
+        {
+          type: "content_block_delta",
+          index: 2,
+          delta: {
+            type: "input_json_delta",
+            partial_json: '{"address":"Keizerslaan 12"}',
+          },
+        },
+        { type: "content_block_stop", index: 2 },
+        {
+          type: "message_delta",
+          delta: { stop_reason: "tool_use", stop_sequence: null },
+          usage: {
+            output_tokens: 120,
+            cache_creation_input_tokens: 5_000,
+            cache_read_input_tokens: 2_000,
+            cache_creation: { ephemeral_1h_input_tokens: 5_000 },
+            cost: 0.0354,
+            is_byok: false,
+          },
+        },
+        { type: "message_stop" },
+      ]);
+    }
+    return responsesStream([
+      {
+        type: "message_start",
+        message: {
+          id: "msg_or_2",
+          type: "message",
+          role: "assistant",
+          model: "anthropic/claude-sonnet-4.6",
+          content: [],
+          stop_reason: null,
+          stop_sequence: null,
+          usage: {
+            input_tokens: 200,
+            output_tokens: 0,
+            cache_creation_input_tokens: 400,
+            cache_read_input_tokens: 7_000,
+            cache_creation: { ephemeral_1h_input_tokens: 400 },
+          },
+        },
+      },
+      {
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "text", text: "" },
+      },
+      {
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "text_delta", text: "LOC-1" },
+      },
+      { type: "content_block_stop", index: 0 },
+      {
+        type: "message_delta",
+        delta: { stop_reason: "end_turn", stop_sequence: null },
+        usage: {
+          output_tokens: 30,
+          cache_creation_input_tokens: 400,
+          cache_read_input_tokens: 7_000,
+          cache_creation: { ephemeral_1h_input_tokens: 400 },
+          cost: 0.001,
+          is_byok: true,
+          cost_details: {
+            upstream_inference_cost: 0.0055,
+            upstream_inference_prompt_cost: 0.005,
+            upstream_inference_completions_cost: 0.0005,
+          },
+        },
+      },
+      { type: "message_stop" },
+    ]);
+  };
+  const tools = [
+    {
+      name: "match_location",
+      description: "Find a location.",
+      parameters: {
+        type: "object",
+        properties: { address: { type: "string" } },
+        required: ["address"],
+      },
+    },
+  ];
+  const user = { role: "user" as const, content: "Order.", timestamp: 1 };
+  const options = {
+    apiKey: "sk-openrouter-test",
+    sessionId: "session-claude-1",
+    maxRetries: 0,
+    fetch,
+  };
+
+  const first = await provider
+    .stream(
+      model,
+      normalizeContext({
+        systemPrompt: "Instructions.",
+        messages: [user],
+        tools,
+      }),
+      options as never,
+    )
+    .result();
+  assert.equal(first.stopReason, "toolUse");
+  assert.deepEqual(
+    {
+      input: first.usage.input,
+      output: first.usage.output,
+      cacheRead: first.usage.cacheRead,
+      cacheWrite: first.usage.cacheWrite,
+      cacheWrite1h: first.usage.cacheWrite1h,
+      costTotal: first.usage.cost.total,
+      totalFromProvider: first.usage.cost.totalFromProvider,
+    },
+    {
+      input: 1_000,
+      output: 120,
+      cacheRead: 2_000,
+      cacheWrite: 5_000,
+      cacheWrite1h: 5_000,
+      costTotal: 0.0354,
+      totalFromProvider: true,
+    },
+  );
+  const thinking = first.content.find((block) => block.type === "thinking");
+  assert.ok(thinking?.type === "thinking");
+  assert.equal(thinking.thinking, "Look up the address.");
+  assert.equal(thinking.thinkingSignature, "sig-claude-1");
+  const toolCall = first.content.find((block) => block.type === "toolCall");
+  assert.ok(toolCall?.type === "toolCall");
+  assert.equal(toolCall.id, "toolu_1");
+  assert.deepEqual(toolCall.arguments, { address: "Keizerslaan 12" });
+
+  const second = await provider
+    .stream(
+      model,
+      normalizeContext({
+        systemPrompt: "Instructions.",
+        messages: [
+          user,
+          first,
+          {
+            role: "toolResult",
+            toolCallId: toolCall.id,
+            toolName: "match_location",
+            content: [{ type: "text", text: '{"locationId":"LOC-1"}' }],
+            isError: false,
+            timestamp: 2,
+          },
+        ],
+        tools,
+      }),
+      options as never,
+    )
+    .result();
+  assert.equal(second.stopReason, "stop");
+  assert.deepEqual(
+    second.content
+      .filter((block) => block.type === "text")
+      .map((block) => block.text),
+    ["LOC-1"],
+  );
+  assert.equal(second.usage.cacheRead, 7_000);
+  assert.equal(second.usage.cacheWrite, 400);
+  assert.equal(second.usage.cacheWrite1h, 400);
+  assert.equal(second.usage.cost.total, 0.0065);
+  assert.equal(second.usage.cost.totalFromProvider, true);
+
+  // The second request hits OpenRouter's Anthropic Messages endpoint, keeps
+  // routing and session affinity, replays thinking+signature and tool_use, and
+  // marks the tool_result with the 1-hour cache breakpoint.
+  assert.equal(requests.length, 2);
+  const secondUrl = new URL(requests[1]!.url);
+  assert.equal(
+    `${secondUrl.origin}${secondUrl.pathname}`,
+    "https://openrouter.ai/api/v1/messages",
+  );
+  assert.equal(requests[1]!.headers.get("x-session-id"), "session-claude-1");
+  const replay = sent[1]!;
+  assert.deepEqual(replay.provider, { zdr: true });
+  assert.deepEqual(replay.system, [
+    {
+      type: "text",
+      text: "Instructions.",
+      cache_control: { type: "ephemeral", ttl: "1h" },
+    },
+  ]);
+  const messages = replay.messages as {
+    role: string;
+    content: Record<string, unknown>[];
+  }[];
+  assert.deepEqual(
+    messages.map((message) => message.role),
+    ["user", "assistant", "user"],
+  );
+  assert.deepEqual(messages[1]?.content, [
+    {
+      type: "thinking",
+      thinking: "Look up the address.",
+      signature: "sig-claude-1",
+    },
+    { type: "text", text: "Checking location." },
+    {
+      type: "tool_use",
+      id: "toolu_1",
+      name: "match_location",
+      input: { address: "Keizerslaan 12" },
+    },
+  ]);
+  assert.deepEqual(messages[2]?.content, [
+    {
+      type: "tool_result",
+      tool_use_id: "toolu_1",
+      content: '{"locationId":"LOC-1"}',
+      is_error: false,
+      cache_control: { type: "ephemeral", ttl: "1h" },
+    },
+  ]);
+});
+
+test("pinned OpenRouter Claude models use Anthropic Messages and others use Responses", () => {
   const models = createOpenRouterProvider().getModels();
   assert.ok(models.some((model) => model.id.startsWith("anthropic/claude-")));
+  assert.ok(models.some((model) => model.id.startsWith("openai/")));
   for (const model of models) {
-    assert.equal(model.api, "openai-responses", model.id);
-    assert.equal(model.baseUrl, "https://openrouter.ai/api/v1", model.id);
+    if (
+      (model.id.startsWith("anthropic/claude-") ||
+        model.id.startsWith("~anthropic/claude-")) &&
+      !model.id.endsWith(":batch")
+    ) {
+      assert.equal(model.api, "anthropic-messages", model.id);
+      assert.equal(model.baseUrl, "https://openrouter.ai/api", model.id);
+    } else {
+      assert.equal(model.api, "openai-responses", model.id);
+      assert.equal(model.baseUrl, "https://openrouter.ai/api/v1", model.id);
+    }
   }
 });
 
@@ -565,6 +879,7 @@ test("the pinned catalog is exposed without provider credentials", () => {
       "maxOutputTokens",
       "model",
       "name",
+      "promptCacheTtls",
       "providerType",
       "reasoning",
       "thinkingCanBeDisabled",
@@ -1146,8 +1461,9 @@ test("project presets resolve only inside their own project", () => {
   assert.equal(registered.length, 1);
   const projectModel = providers[0]?.getModels()[0];
   assert.ok(projectModel);
-  assert.equal(projectModel.api, "openai-responses");
-  const compat = projectModel.compat as OpenAIResponsesCompat | undefined;
+  assert.equal(projectModel.api, "anthropic-messages");
+  const compat = projectModel.compat as
+    { readonly sessionAffinityFormat?: string } | undefined;
   assert.equal(compat?.sessionAffinityFormat, "openrouter");
   assert.throws(
     () => registry.resolve("claude-sonnet-4-6-zdr-v1", tenantB),
@@ -1264,11 +1580,15 @@ test("OpenRouter EU presets call the EU host with their routing policy", async (
   const model = provider?.getModels()[0];
   assert.ok(provider && model);
   assert.equal(model.id, "anthropic/claude-sonnet-4.6");
-  assert.equal(model.api, "openai-responses");
-  assert.equal(model.baseUrl, "https://eu.openrouter.ai/api/v1");
+  assert.equal(model.api, "anthropic-messages");
+  assert.equal(model.baseUrl, "https://eu.openrouter.ai/api");
   assert.equal(provider.name, "OpenRouter EU (claude-sonnet-4-6-eu-v1)");
   const { sent, request } = await openRouterRequest(provider, model);
-  assert.equal(request.url, "https://eu.openrouter.ai/api/v1/responses");
+  const euUrl = new URL(request.url);
+  assert.equal(
+    `${euUrl.origin}${euUrl.pathname}`,
+    "https://eu.openrouter.ai/api/v1/messages",
+  );
   assert.deepEqual(sent.provider, { zdr: true, only: ["anthropic"] });
 
   // Live ids and saved preset references outside the pinned list still run
@@ -1543,7 +1863,12 @@ test("OpenAI project preset settings reach the Responses API payload", async () 
       summary: "auto",
     },
   });
-  assert.equal(resolved.settings?.effort, "medium");
+  assert.equal(
+    resolved.settings && "effort" in resolved.settings
+      ? resolved.settings.effort
+      : undefined,
+    "medium",
+  );
   const provider = providers[0];
   const model = provider?.getModels()[0];
   assert.ok(provider);
@@ -1855,4 +2180,427 @@ test("the live OpenRouter catalog reads list prices and never invents one", asyn
       .length,
     1,
   );
+});
+
+test("supportedPromptCacheTtls maps every provider family and OpenRouter saved preset format", () => {
+  assert.deepEqual(
+    supportedPromptCacheTtls("anthropic", "anthropic/claude-sonnet-5"),
+    ["1h"],
+  );
+  assert.deepEqual(
+    supportedPromptCacheTtls("bedrock", "bedrock/eu.anthropic.claude-sonnet-5"),
+    ["1h"],
+  );
+  assert.deepEqual(
+    supportedPromptCacheTtls(
+      "bedrock",
+      "bedrock/eu.anthropic.claude-sonnet-4-5-20250929-v1:0",
+    ),
+    ["1h"],
+  );
+  assert.deepEqual(
+    supportedPromptCacheTtls(
+      "bedrock",
+      "bedrock/anthropic.claude-haiku-4-5-20251001-v1:0",
+    ),
+    ["1h"],
+  );
+  assert.deepEqual(
+    supportedPromptCacheTtls(
+      "bedrock",
+      "bedrock/anthropic.claude-opus-4-20250514-v1:0",
+    ),
+    [],
+  );
+  assert.deepEqual(
+    supportedPromptCacheTtls(
+      "bedrock",
+      "bedrock/us.anthropic.claude-sonnet-4-20250514-v1:0",
+    ),
+    [],
+  );
+  assert.deepEqual(
+    supportedPromptCacheTtls(
+      "bedrock",
+      "bedrock/anthropic.claude-opus-4-1-20250805-v1:0",
+    ),
+    [],
+  );
+  assert.deepEqual(
+    supportedPromptCacheTtls(
+      "bedrock",
+      "bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0",
+    ),
+    [],
+  );
+  assert.deepEqual(
+    supportedPromptCacheTtls("bedrock", "bedrock/amazon.nova-pro-v1:0"),
+    [],
+  );
+  assert.deepEqual(supportedPromptCacheTtls("openai", "openai/gpt-5.6-terra"), [
+    "12h",
+  ]);
+  assert.deepEqual(supportedPromptCacheTtls("openai", "openai/gpt-6-astra"), [
+    "12h",
+  ]);
+  assert.deepEqual(supportedPromptCacheTtls("openai", "openai/gpt-5.4"), [
+    "24h",
+  ]);
+  assert.deepEqual(supportedPromptCacheTtls("openai", "openai/o3"), []);
+  assert.deepEqual(
+    supportedPromptCacheTtls(
+      "openrouter",
+      "openrouter/anthropic/claude-sonnet-4.6",
+    ),
+    ["1h"],
+  );
+  assert.deepEqual(
+    supportedPromptCacheTtls(
+      "openrouter-eu",
+      "openrouter-eu/anthropic/claude-sonnet-4.6",
+    ),
+    ["1h"],
+  );
+  assert.deepEqual(
+    supportedPromptCacheTtls("openrouter", "openrouter/openai/gpt-6.1-sol"),
+    ["12h"],
+  );
+  assert.deepEqual(
+    supportedPromptCacheTtls("openrouter", "openrouter/openai/gpt-5.6-sol-pro"),
+    ["12h"],
+  );
+  assert.deepEqual(
+    supportedPromptCacheTtls("openrouter", "openrouter/openai/gpt-6.1-sol-pro"),
+    ["12h"],
+  );
+  assert.deepEqual(
+    supportedPromptCacheTtls(
+      "openrouter",
+      "openrouter/openai/gpt-6.1-sol-pro:batch",
+    ),
+    [],
+  );
+  assert.deepEqual(
+    supportedPromptCacheTtls("openrouter", "openrouter/openai/gpt-5.1"),
+    [],
+  );
+  assert.deepEqual(
+    supportedPromptCacheTtls("openrouter", "openrouter/@preset/anthropic-byok"),
+    [],
+  );
+  assert.deepEqual(
+    supportedPromptCacheTtls(
+      "openrouter",
+      "openrouter/@preset/anthropic-byok",
+      { apiFormat: "anthropic-messages" },
+    ),
+    ["1h"],
+  );
+  assert.deepEqual(supportedPromptCacheTtls("xai", "xai/grok-4.6"), []);
+});
+
+test("configured promptCacheTtl reaches OpenRouter Claude, OpenRouter saved presets, OpenRouter OpenAI, direct Anthropic, and direct OpenAI", async () => {
+  // 1. OpenRouter Claude with 1h + stable prefix breakpoint
+  {
+    const { providers, registry } = projectRegistry();
+    const resolved = registry.activate({
+      ...tenantA,
+      key: "claude-1h-v1",
+      model: "openrouter/anthropic/claude-sonnet-4.6",
+      routing: { providerAllowlist: ["anthropic"] },
+      limits: {
+        id: "limits-1h",
+        contextWindow: null,
+        maxOutputTokens: null,
+        promptCacheTtl: "1h",
+      },
+    });
+    assert.equal(resolved.limits?.promptCacheTtl, "1h");
+    const provider = providers[0]!;
+    const model = provider.getModels()[0]!;
+    const stable = "Shared project prefix.";
+    const { sent, request } = await withModelPromptCacheScope(
+      {
+        key: "extraction:proj-1",
+        stablePrefixLength: (text) =>
+          text.startsWith(stable) ? stable.length : undefined,
+      },
+      () =>
+        openRouterRequest(
+          provider,
+          model,
+          normalizeContext({
+            systemPrompt: "System instructions.",
+            messages: [
+              {
+                role: "user",
+                content: `${stable} Dynamic email body.`,
+                timestamp: 1,
+              },
+            ],
+          }),
+        ),
+    );
+    const requestUrl = new URL(request.url);
+    assert.equal(
+      `${requestUrl.origin}${requestUrl.pathname}`,
+      "https://openrouter.ai/api/v1/messages",
+    );
+    assert.equal(request.headers.get("x-session-id"), "extraction:proj-1");
+    assert.deepEqual(sent.provider, { only: ["anthropic"] });
+    assert.deepEqual(sent.system, [
+      {
+        type: "text",
+        text: "System instructions.",
+        cache_control: { type: "ephemeral", ttl: "1h" },
+      },
+    ]);
+    assert.deepEqual(sent.messages, [
+      {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: stable,
+            cache_control: { type: "ephemeral", ttl: "1h" },
+          },
+          {
+            type: "text",
+            text: " Dynamic email body.",
+            cache_control: { type: "ephemeral", ttl: "1h" },
+          },
+        ],
+      },
+    ]);
+  }
+
+  // 2. OpenRouter saved @preset opted into Anthropic Messages with 1h
+  {
+    const { providers, registry } = projectRegistry();
+    const resolved = registry.activate({
+      ...tenantA,
+      key: "byok-claude-preset-v1",
+      model: "openrouter/@preset/anthropic-byok",
+      routing: {},
+      settings: { apiFormat: "anthropic-messages" },
+      limits: {
+        id: "limits-byok-1h",
+        contextWindow: null,
+        maxOutputTokens: null,
+        promptCacheTtl: "1h",
+      },
+    });
+    assert.equal(resolved.limits?.promptCacheTtl, "1h");
+    const provider = providers[0]!;
+    const model = provider.getModels()[0]!;
+    assert.equal(model.api, "anthropic-messages");
+    const { sent, request } = await openRouterRequest(provider, model);
+    const requestUrl = new URL(request.url);
+    assert.equal(
+      `${requestUrl.origin}${requestUrl.pathname}`,
+      "https://openrouter.ai/api/v1/messages",
+    );
+    assert.equal(sent.model, "@preset/anthropic-byok");
+    assert.deepEqual(sent.system, [
+      {
+        type: "text",
+        text: "Stable extraction instructions.",
+        cache_control: { type: "ephemeral", ttl: "1h" },
+      },
+    ]);
+  }
+
+  // 3. OpenRouter OpenAI GPT-6.1 Sol and Pro variants with 12h set ttl on Responses breakpoints
+  for (const modelRef of [
+    "openrouter/openai/gpt-6.1-sol",
+    "openrouter/openai/gpt-5.6-sol-pro",
+    "openrouter/openai/gpt-6.1-sol-pro",
+  ]) {
+    const { providers, registry } = projectRegistry();
+    registry.activate({
+      ...tenantA,
+      key: `or-12h-${modelRef.split("/").at(-1)}-v1`,
+      model: modelRef,
+      routing: {},
+      limits: {
+        id: "limits-or-12h",
+        contextWindow: null,
+        maxOutputTokens: null,
+        promptCacheTtl: "12h",
+      },
+    });
+    const provider = providers[0]!;
+    const model = provider.getModels()[0]!;
+    const { sent, request } = await openRouterRequest(provider, model);
+    assert.equal(request.url, "https://openrouter.ai/api/v1/responses");
+    assert.deepEqual(
+      (sent.input as { content: { prompt_cache_breakpoint?: unknown }[] }[])[0]
+        ?.content[0]?.prompt_cache_breakpoint,
+      { mode: "explicit", ttl: "12h" },
+      modelRef,
+    );
+  }
+
+  // 4. Direct OpenAI GPT-5.6 Terra with 12h sets prompt_cache_options.ttl = "12h"
+  {
+    const { providers, registry } = projectRegistry();
+    registry.activate({
+      ...tenantA,
+      providerType: "openai",
+      apiKey: "sk-openai-12h-test",
+      key: "openai-12h-v1",
+      model: "openai/gpt-5.6-terra",
+      routing: {},
+      settings: {
+        textFormat: "text",
+        mode: "standard",
+        effort: "medium",
+        verbosity: "medium",
+        summary: "auto",
+      },
+      limits: {
+        id: "limits-oai-12h",
+        contextWindow: null,
+        maxOutputTokens: null,
+        promptCacheTtl: "12h",
+      },
+    });
+    const provider = providers[0]!;
+    const model = provider.getModels()[0]!;
+    const { sent } = await openRouterRequest(provider, model);
+    assert.deepEqual(sent.prompt_cache_options, { ttl: "12h" });
+  }
+
+  // 5. Direct OpenAI GPT-5.4 with 24h sets prompt_cache_retention = "24h"
+  {
+    const { providers, registry } = projectRegistry();
+    registry.activate({
+      ...tenantA,
+      providerType: "openai",
+      apiKey: "sk-openai-24h-test",
+      key: "openai-24h-v1",
+      model: "openai/gpt-5.4",
+      routing: {},
+      settings: {
+        textFormat: "text",
+        mode: "standard",
+        effort: "medium",
+        verbosity: "medium",
+        summary: "auto",
+      },
+      limits: {
+        id: "limits-oai-24h",
+        contextWindow: null,
+        maxOutputTokens: null,
+        promptCacheTtl: "24h",
+      },
+    });
+    const provider = providers[0]!;
+    const model = provider.getModels()[0]!;
+    const { sent } = await openRouterRequest(provider, model);
+    assert.equal(sent.prompt_cache_retention, "24h");
+  }
+
+  // 6. Direct Anthropic with 1h sets cache_control.ttl = "1h"
+  {
+    const { providers, registry } = projectRegistry();
+    registry.activate({
+      ...tenantA,
+      providerType: "anthropic",
+      apiKey: "sk-ant-1h-test",
+      key: "anthropic-1h-v1",
+      model: "anthropic/claude-sonnet-5",
+      routing: {},
+      settings: {
+        thinking: "adaptive",
+        maxTokens: 20_000,
+        effort: "high",
+      },
+      limits: {
+        id: "limits-ant-1h",
+        contextWindow: null,
+        maxOutputTokens: null,
+        promptCacheTtl: "1h",
+      },
+    });
+    const provider = providers[0]!;
+    const model = provider.getModels()[0]!;
+    const { sent } = await openRouterRequest(provider, model);
+    assert.deepEqual(sent.system, [
+      {
+        type: "text",
+        text: "Stable extraction instructions.",
+        cache_control: { type: "ephemeral", ttl: "1h" },
+      },
+    ]);
+  }
+
+  // 7. Unsupported stored TTL falls back safely to default (null) without failing
+  {
+    const { registry } = projectRegistry();
+    const resolved = registry.activate({
+      ...tenantA,
+      key: "unsupported-ttl-v1",
+      model: "openrouter/meta-llama/llama-4-maverick",
+      routing: {},
+      limits: {
+        id: "limits-bad",
+        contextWindow: null,
+        maxOutputTokens: null,
+        promptCacheTtl: "1h",
+      },
+    });
+    assert.equal(resolved.limits?.promptCacheTtl, undefined);
+  }
+});
+
+test("OpenRouter live catalog infers suggestedApiFormat for Anthropic saved presets", async () => {
+  const fetcher = (async (input: string | URL) => {
+    const url = String(input);
+    if (url.includes("/presets")) {
+      return Response.json({
+        data: [
+          {
+            slug: "anthropic-byok",
+            name: "Anthropic BYOK",
+            version: {
+              config: { model: "anthropic/claude-sonnet-4.6" },
+            },
+          },
+          {
+            slug: "azure-sol",
+            name: "Azure Sol",
+            version: {
+              config: { model: "openai/gpt-6.1-sol" },
+            },
+          },
+        ],
+        total_count: 2,
+      });
+    }
+    return Response.json({
+      data: [
+        {
+          id: "@preset/anthropic-byok",
+          name: "Anthropic BYOK",
+          context_length: 200_000,
+          pricing: { prompt: "0.000003", completion: "0.000015" },
+        },
+      ],
+      total_count: 1,
+    });
+  }) as typeof fetch;
+  const catalog = await listOpenRouterModelCatalog({
+    apiKey: "sk-test",
+    fetcher,
+  });
+  const anthropicPreset = catalog.find(
+    (entry) => entry.catalogId === "@preset/anthropic-byok",
+  );
+  const azurePreset = catalog.find(
+    (entry) => entry.catalogId === "@preset/azure-sol",
+  );
+  assert.equal(anthropicPreset?.suggestedApiFormat, "anthropic-messages");
+  assert.equal(anthropicPreset?.listPrice?.inputUsdPerMillion, 3);
+  assert.equal(azurePreset?.suggestedApiFormat, undefined);
 });

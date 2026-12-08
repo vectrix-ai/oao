@@ -248,30 +248,39 @@ takes the rates and an optional future `validFrom`, and refuses a start in the
 past (`400`), except that one from the last five minutes counts as now. Prices
 are append-only and apply to later model calls, so past runs keep the cost they
 were given. A catalog entry carries `listPrice` where OAO knows
-the model's list price. See
-[Set a model preset's price](/models/adding-models#set-a-model-presets-price).
+the model's list price. See [Pricing](/models/pricing).
 
 A preset's limits are `contextWindow`, an integer from 1,024 to 10,000,000
 tokens; `maxOutputTokens`, an integer from 1 to 1,000,000 tokens that is not
-larger than `contextWindow`; and `maxPromptCachePrefixChars`, an integer from
-1 to 2,000,000 characters (JavaScript string length) capping
-`promptCache.prefixChars` when starting a session. Any field can be `null`,
+larger than `contextWindow`; `maxPromptCachePrefixChars`, an integer from 1 to
+2,000,000 characters (JavaScript string length) capping
+`promptCache.prefixChars` when starting a session; and `promptCacheTtl`, one of
+`"1h"`, `"12h"`, or `"24h"` when supported by the preset's provider and model
+(catalog entries and presets expose the supported values as `promptCacheTtls`;
+saved OpenRouter `@preset/<slug>` entries also expose `suggestedApiFormat` when
+inferred from `/presets`, and accept `"settings": { "apiFormat":
+"anthropic-messages" }` on `POST /model-presets` to route through OpenRouter's
+Anthropic Messages endpoint and enable `"1h"`). Any limit field can be `null`,
 which uses the model's catalog value (or 128,000 and 4,096 tokens for a model
-the catalog does not know, such as an OpenRouter saved preset) and 400,000
-characters for `maxPromptCachePrefixChars`. `POST /model-presets` accepts them
-as `limits`; each preset in the list returns the latest as `limits`
-(`{ id, presetId, contextWindow, maxOutputTokens, maxPromptCachePrefixChars,
-createdByPrincipalId, createdAt }`), or `null` when it never had any.
-`POST /model-presets/{id}/limits` takes `{ contextWindow, maxOutputTokens,
-maxPromptCachePrefixChars }` (include every limit you want to keep; a field
-left out counts as `null`), adds a row to the preset's append-only history, and
-returns it with `201`;
-out-of-range values return `400` and an unknown or archived preset `404`. New
-token limits apply from the preset's next run without a new agent version (a
-run already under way keeps its limits), and new `maxPromptCachePrefixChars`
-values apply immediately to new sessions. Each model call records its token
-limits in `debug.modelInvocations[].safeRequest.modelLimits`. See
-[Set a model preset's limits](/models/adding-models#set-a-model-presets-limits).
+the catalog does not know, such as an OpenRouter saved preset), 400,000
+characters for `maxPromptCachePrefixChars`, or the provider's default cache
+lifetime for `promptCacheTtl`. `POST /model-presets` accepts them as `limits`;
+each preset in the list returns the latest as `limits` (`{ id, presetId,
+contextWindow, maxOutputTokens, maxPromptCachePrefixChars, promptCacheTtl,
+createdByPrincipalId, createdAt }`), or `null` when it never had any, plus
+`promptCacheTtls`. `POST /model-presets/{id}/limits` takes `{ contextWindow,
+maxOutputTokens, maxPromptCachePrefixChars, promptCacheTtl }` (include every
+limit you want to keep; a field left out counts as `null`), adds a row to the
+preset's append-only history, and returns it with `201`; out-of-range values or
+a `promptCacheTtl` unsupported by that model return `400`, and an unknown or
+archived preset returns `404`. New token limits and `promptCacheTtl` apply from
+the preset's next run without a new agent version (a run already under way
+keeps its limits), and new `maxPromptCachePrefixChars` values apply immediately
+to new sessions. Each model call records its effective limits in
+`debug.modelInvocations[].safeRequest.modelLimits` and its extended cache
+lifetime (when set) as `cacheWriteTtl` in
+`debug.modelInvocations[].pricingSnapshot`. See
+[Limits, compaction & timeouts](/models/limits-and-timeouts).
 
 `DELETE /model-presets/{id}` archives a project preset and returns
 `{ "id", "key", "archived": true }`. Presets stay append-only: the row, key,
@@ -348,9 +357,9 @@ OpenRouter EU (`openrouter-eu`) connections call OpenRouter's EU host,
 shared provider endpoints in Europe (the EU/EEA, the UK, and Switzerland) or
 from your own BYOK deployments. Their catalog lists the models that host can serve as
 `openrouter-eu/<model>` and saved presets as `openrouter-eu/@preset/<slug>`.
-Their presets take the same routing policy as OpenRouter presets and reject
-`settings` with `400`. See
-[Adding models](/models/adding-models#openrouter-eu).
+Their presets take the same routing policy as OpenRouter presets (saved
+`@preset/<slug>` presets also accept `settings.apiFormat`). See
+[OpenRouter EU](/models/openrouter#openrouter-eu-in-region-routing).
 
 Bedrock catalog responses are OAO's pinned model list as `bedrock/<model-id>`;
 they do not call AWS and do not need a usable key. Bedrock presets accept any
@@ -854,8 +863,8 @@ applies only to models OAO calls through OpenRouter. A value that breaks these
 rules returns `400`, and so does a `prefixChars` above 0 on a session created
 from files alone. Without `promptCache`, a session uses a key shared by every
 session of its agent version, so sessions of one agent version still share
-their instructions and tool definitions. See [Prompt
-caching](/models/adding-models#prompt-caching) for what the provider caches.
+their instructions and tool definitions. See [Prompt caching & shared
+prefixes](/models/prompt-caching) for what the provider caches.
 
 A stable start lets the first message be longer, because the model reads that
 start from the cache. Lengths are JavaScript string lengths (UTF-16 code units):
@@ -886,9 +895,9 @@ of the session keep the 100,000-character limit. Webhooks with
   stable start included. An OpenRouter saved preset without limits assumes a
   128,000-token window, so it compacts past about 124,000 tokens; 500,000
   characters are often 115,000 to 130,000 tokens. Give such a preset a larger
-  context window, as in [Set a model preset's
-  limits](/models/adding-models#set-a-model-presets-limits), before sending
-  messages near both limits.
+  context window, as in [Limits, compaction &
+  timeouts](/models/limits-and-timeouts), before sending messages near both
+  limits.
 </Warning>
 
 In that transaction OAO also resolves every Skill and delegate the agent
@@ -955,7 +964,8 @@ orchestration](/concepts/multi-agent-orchestration#safety-checks).
 | `GET`  | `/projects/{projectId}/sessions`                          | List sessions for the console or an integration.                    |
 | `GET`  | `/projects/{projectId}/sessions/{sessionId}`              | Get transcript, runs, timing, pending work, and safe debug records. |
 | `GET`  | `/projects/{projectId}/sessions/{sessionId}/usage`        | Get tokens, cost, and time of a session and its delegates.          |
-| `GET`  | `/projects/{projectId}/usage`                             | Get the project's model usage per day, agent, or model.             |
+| `GET`  | `/projects/{projectId}/usage`                             | Get the project's model usage per hour, day, agent, or model.       |
+| `GET`  | `/projects/{projectId}/usage/dashboard`                   | Get pre-aggregated project cost and prompt cache dashboard metrics. |
 | `GET`  | `/projects/{projectId}/sessions/{sessionId}/files`        | List files in the latest persisted workspace backup.                |
 | `GET`  | `/projects/{projectId}/sessions/{sessionId}/files/{path}` | Download one persisted workspace file.                              |
 | `POST` | `/projects/{projectId}/sessions/{sessionId}/runs`         | Submit a run, or steer, queue, or interrupt an active session run.  |
@@ -1167,11 +1177,59 @@ from when the model requested it until the caller's result is committed, so it
 includes the time before the caller picked it up.
 
 `GET /usage` needs `session:read` and reports the project's model calls over a
-period. `from` and `to` are timestamps at most 366 days apart, defaulting to the
-last 30 days, and `groupBy` is `day` (UTC, the default), `agent`, or `model`. It
-returns `{ from, to, groupBy, totals, data }`, where each row in `data` has a `key`,
-a `label`, `sessionCount`, and the usage fields above. Sessions active in several
+period. `from` and `to` are timestamps at most 366 days apart (at most 31 days
+when `groupBy=hour`), defaulting to the last 30 days, and `groupBy` is `hour`
+(UTC), `day` (UTC, the default), `agent`, or `model`. It returns
+`{ from, to, groupBy, totals, data }`, where each row in `data` has a `key`, a
+`label`, `sessionCount`, and the usage fields above. Sessions active in several
 rows count once in `totals`.
+
+`GET /usage/dashboard` needs `session:read` and powers the Console **Observe →
+Usage** dashboard. It always reads from incrementally maintained sharded hourly
+and daily rollups (`oao.model_usage_hourly` / `oao.model_usage_daily`) inside a
+single `REPEATABLE READ` read-only snapshot transaction so reads stay fast and
+internally consistent even when thousands of agents run per hour.
+
+Query parameters:
+
+- `from`, `to`: ISO timestamps at most 366 days apart (default: last 7 days).
+  Aligned outward to UTC hour or day boundaries.
+- `bucket`: `hour` (default for spans ≤ 72 hours; allowed up to 31 days) or
+  `day` (default for spans > 72 hours; allowed up to 366 days).
+- `agentId` (optional UUID): filter all metrics, time series, and breakdowns to
+  one agent.
+- `model` (optional string): filter all metrics, time series, and breakdowns to
+  one `model` key (for example `anthropic/claude-sonnet-4.6`).
+
+Response shape:
+
+- `availableModels`: distinct `model` keys active in the requested period and
+  optional `agentId` filter (ignoring the `model` filter and top-50 spend cap,
+  up to 200 entries) so UI filter pickers stay scoped to the selected agent and
+  can switch models without clearing first.
+- `summary`: period totals (`runsStarted`, `modelCalls`, `failedCalls`,
+  `callsPerHour`, `averageCallMs`, `inputTokens`, `cacheReadTokens`,
+  `cacheWriteTokens`, `outputTokens`, `totalPromptTokens`, `cacheHitRate`,
+  `costMicrounits`, `costByKind`, `cachedCalls`, `cacheSavingsCalls`,
+  `estimatedCacheSavingsMicrounits`, `unpricedCalls`). `runsStarted` counts
+  first model invocation attempts (`attempt = 1`) in the period; it is
+  approximate if concurrent calls claim the first attempt, and when filtered by
+  `model` reflects runs whose first call used that model. `cacheHitRate` is
+  `cacheReadTokens / totalPromptTokens` (`null` when no prompt tokens were
+  recorded). `estimatedCacheSavingsMicrounits` is net savings compared against
+  uncached input rates after subtracting cache-write overhead (positive when
+  cache reads outweigh write premiums, negative on cold write-heavy traffic, or
+  `null` when input rates were unavailable); compare `cacheSavingsCalls` against
+  `cachedCalls` to tell whether the savings estimate covers all cached calls or
+  only a priced subset.
+- `series`: gap-filled hourly or daily UTC buckets with the same cost, token,
+  hit-rate, and savings coverage fields plus `runsStarted`.
+- `byCacheTtl`: comparison across `default`, `1h`, `12h`, and `24h` prompt
+  cache lifetimes (`modelCalls`, token counts, `cacheHitRate`, `costMicrounits`,
+  `cacheWriteCostMicrounits`, `cachedCalls`, `cacheSavingsCalls`,
+  `estimatedCacheSavingsMicrounits`).
+- `byAgent` and `byModel`: top 50 agents (with `runsStarted`) and models/presets
+  by spend.
 
 A later turn accepts either `{ "message": "..." }` or the SDK-compatible
 `{ "redactedInput": "..." }`, plus the same optional `files` array used during
@@ -1291,7 +1349,7 @@ provider failures are retried up to three times after the initial attempt,
 subject to the run deadline and model-turn budget. These progress events do not
 indicate completion; use invocation outcomes and the run state for that. The
 Console labels them **Model call started** and **Model retry scheduled**. See
-[Model timeouts and retries](/models/adding-models#model-timeouts-and-retries)
+[Model timeouts and retries](/models/limits-and-timeouts#model-timeouts-and-retries)
 for cancellation, compaction, and usage limitations.
 
 If an early start observation could not be recorded, its outcome restores the

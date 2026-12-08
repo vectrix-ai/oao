@@ -15,6 +15,7 @@ import {
 import {
   isApprovedCatalogModel,
   listApprovedModelCatalog,
+  supportedPromptCacheTtls,
 } from "@oao/models-openrouter";
 import { ProviderCredentialCipher } from "@oao/provider-credentials";
 import { createApiApp } from "../../src/app.js";
@@ -80,6 +81,7 @@ test(
         deploymentPresets: [],
         listCatalog: (input) => listApprovedModelCatalog(input?.providerType),
         isApprovedModel: isApprovedCatalogModel,
+        promptCacheTtls: supportedPromptCacheTtls,
       },
     });
     const post = (path: string, body: Record<string, unknown>) =>
@@ -412,5 +414,60 @@ test(
       }),
       "The cached start of initialMessage (promptCache.prefixChars) must be at most 400000 characters",
     );
+
+    // Prompt cache lifetime: valid for OpenRouter Claude (1h), refused for unsupported TTLs.
+    const claudePreset = await created<ModelPreset>("/model-presets", {
+      key: "claude-ttl-v1",
+      displayName: "Claude 1h",
+      providerId: provider.id,
+      model: "openrouter/anthropic/claude-sonnet-4.6",
+      limits: { promptCacheTtl: "1h" },
+    });
+    assert.equal(claudePreset.limits?.promptCacheTtl, "1h");
+    assert.deepEqual(claudePreset.promptCacheTtls, ["1h"]);
+    assert.match(
+      await refused(`/model-presets/${claudePreset.id}/limits`, {
+        promptCacheTtl: "12h",
+      }),
+      /does not support prompt cache lifetime 12h/u,
+    );
+    const clearedTtl = await created<ModelPresetLimits>(
+      `/model-presets/${claudePreset.id}/limits`,
+      { promptCacheTtl: null },
+    );
+    assert.equal(clearedTtl.promptCacheTtl, null);
+
+    // OpenRouter saved @preset can opt into Anthropic Messages API format to unlock 1h caching.
+    assert.match(
+      await refused("/model-presets", {
+        key: "bad-preset-ttl-v1",
+        displayName: "Bad preset TTL",
+        providerId: provider.id,
+        model: "openrouter/@preset/anthropic-byok",
+        limits: { promptCacheTtl: "1h" },
+      }),
+      /does not support prompt cache lifetime 1h/u,
+    );
+    assert.match(
+      await refused("/model-presets", {
+        key: "bad-nonpreset-format-v1",
+        displayName: "Bad format on model",
+        providerId: provider.id,
+        model: "openrouter/anthropic/claude-sonnet-4.6",
+        settings: { apiFormat: "anthropic-messages" },
+      }),
+      /only supported on saved @preset models/u,
+    );
+    const byokPreset = await created<ModelPreset>("/model-presets", {
+      key: "byok-claude-v1",
+      displayName: "BYOK Claude",
+      providerId: provider.id,
+      model: "openrouter/@preset/anthropic-byok",
+      settings: { apiFormat: "anthropic-messages" },
+      limits: { promptCacheTtl: "1h" },
+    });
+    assert.deepEqual(byokPreset.settings, { apiFormat: "anthropic-messages" });
+    assert.equal(byokPreset.limits?.promptCacheTtl, "1h");
+    assert.deepEqual(byokPreset.promptCacheTtls, ["1h"]);
   },
 );

@@ -1,0 +1,171 @@
+---
+title: Pricing
+description: Configure per-preset token rates, long-context tiers, scheduled price changes, and understand how OAO calculates model costs and cache savings.
+---
+
+A model price belongs to one model preset in USD per one million tokens, so
+each project maintains its own negotiated or list rates independently. Past runs
+always keep the exact cost and rate snapshot recorded when they ran.
+
+## The four token rates
+
+Providers bill each token category differently, so every price tier defines
+four rates (all in USD per 1,000,000 tokens):
+
+| Rate field                 | Console label  | What it charges                                    |
+| -------------------------- | -------------- | -------------------------------------------------- |
+| `inputUsdPerMillion`       | `Input`        | Uncached input tokens not served from prompt cache |
+| `cachedInputUsdPerMillion` | `Cached input` | Input tokens read from the provider's prompt cache |
+| `cacheWriteUsdPerMillion`  | `Cache write`  | Input tokens newly written to the provider's cache |
+| `outputUsdPerMillion`      | `Output`       | Output tokens, including model reasoning tokens    |
+
+## Long-context tiered pricing
+
+Some models charge higher rates once a single call's input crosses a token
+threshold. Turn on **Higher price for long inputs** in the console (or provide
+`longContext` in the API) to define:
+
+- `aboveInputTokens`: threshold evaluated against the call's **total input**
+  (`inputTokens + cacheReadTokens + cacheWriteTokens`).
+- Four long-context rates (`inputUsdPerMillion`, `cachedInputUsdPerMillion`,
+  `cacheWriteUsdPerMillion`, `outputUsdPerMillion`).
+
+When a call's total input exceeds `aboveInputTokens`, the long-context rates
+apply to the entire call.
+
+## Extended cache lifetime multipliers
+
+Keep **Cache write** set to the provider's **default-lifetime** write rate (for
+example, 1.25× input for 5-minute Anthropic or 30-minute OpenAI GPT-5.6+
+writes).
+
+When a preset uses an extended [Prompt cache
+lifetime](/models/prompt-caching#prompt-cache-lifetimes-promptcachettl), OAO
+automatically applies the extended write multiplier at pricing time:
+
+- `1h` cache writes: **2×** the active tier's `inputUsdPerMillion`
+- `12h` cache writes: **2.5×** the active tier's `inputUsdPerMillion`
+- `24h` (OpenAI GPT-5.5 and earlier): standard rate (writes are free)
+
+If the provider reports a split between default and 1-hour write tokens
+(`cacheWrite1h`), OAO prices only the 1-hour tokens at 2× and the remaining
+write tokens at the default write rate. Each model call records the effective
+`cacheWriteTtl` in `debug.modelInvocations[].pricingSnapshot`. Two more
+snapshot fields are recorded independently, only when the data exists:
+
+- `costByKind`: the per-kind cost split. Recorded for preset prices and
+  itemized catalog prices; a provider-reported billing total (OpenRouter)
+  carries only the total.
+- `inputUsdPerMillion`: the unrounded uncached input rate. Recorded for preset
+  prices, and for catalog prices when the call had priced uncached input
+  tokens or OAO has built-in catalog rates for the model.
+
+The [Usage dashboard](/observability/usage-dashboard) estimates net cache
+savings only for cached calls that recorded both fields. Other cached calls
+still count in `cachedCalls` but not in `cacheSavingsCalls`.
+
+If you use a regional data-residency endpoint or Fast mode with different base
+rates, enter those rates directly on the preset.
+
+## Pricing precedence and cost provenance
+
+OAO prices every completed model call using the first source that applies:
+
+1. **Preset price (`preset_price`):** The active price in the preset's price
+   history at the time the call ran.
+2. **Built-in catalog price (`catalog`):** OAO's pinned list price for the
+   model. OpenRouter saved presets (`@preset/<slug>`) and Amazon Bedrock models
+   are not covered by the built-in list, so they remain unpriced until you set
+   a preset price.
+3. **Unpriced (`none`):** Recorded as unpriced — the session's `costProvenance`
+   becomes `unpriced` (or `unavailable` if usage itself was unavailable), and
+   the console displays **no price** rather than `$0`. Calls made before a
+   preset had a price stay unpriced.
+
+For OpenRouter calls without a preset price, the recorded cost is OpenRouter's
+billed total when the response reports one, and otherwise OAO's catalog
+estimate. Both are recorded with pricing source `catalog`; a billed total has
+no itemized `costByKind` or `inputUsdPerMillion`.
+
+Cost provenance is separate from the pricing source. A session's
+`costProvenance` is derived from each call's recorded `usageSource`: it is
+`provider_observed` only when every call recorded `provider_reported` usage.
+The Flue runtime records `usageSource: "estimated"` for every call with usage,
+including calls whose cost is an OpenRouter billed total, so those sessions
+report `estimated`.
+
+## Console prefill and price history
+
+In **Add model preset**, the **Price** section prefills with the list price OAO
+knows for the selected model:
+
+- For direct OpenAI, Anthropic, and xAI models, prefill comes from OAO's pinned
+  catalog (check it against your current provider contract).
+- For OpenRouter models, prefill comes from OpenRouter's live pricing (which
+  omits long-context tiers; add them manually if the model has one).
+- For OpenRouter saved presets without OpenRouter pricing and for Amazon
+  Bedrock, the fields start empty so you can enter your own rates.
+
+Prefill only populates the form; saving a preset without entering a price
+leaves its price history empty (falling back to OAO's built-in list).
+
+### Scheduling price changes
+
+Model presets are immutable, but their prices are versioned over time:
+
+1. Open the preset in **Models** and select **Change price**.
+2. Enter the updated four rates (and optional long-context tier).
+3. Apply immediately (default) or pick a future **Effective from** timestamp
+   (`validFrom`), such as the start of a provider rate change. Past timestamps
+   are rejected.
+
+Past runs keep the cost they were originally charged because each invocation
+persists its own `pricingSnapshot`.
+
+## HTTP API
+
+### Set an initial price when creating a preset
+
+```json
+{
+  "key": "gpt-6-1-sol-v1",
+  "displayName": "GPT-6.1 Sol",
+  "providerId": "55555555-5555-4555-8555-555555555555",
+  "model": "openai/gpt-6.1-sol",
+  "routing": {},
+  "price": {
+    "inputUsdPerMillion": 2,
+    "cachedInputUsdPerMillion": 0.1,
+    "cacheWriteUsdPerMillion": 2.5,
+    "outputUsdPerMillion": 10,
+    "longContext": {
+      "aboveInputTokens": 272000,
+      "inputUsdPerMillion": 4,
+      "cachedInputUsdPerMillion": 0.2,
+      "cacheWriteUsdPerMillion": 5,
+      "outputUsdPerMillion": 15
+    }
+  }
+}
+```
+
+### Add a price update or inspect history
+
+```bash
+curl -sS -X POST "$API/v1/projects/$PROJECT_ID/model-presets/$PRESET_ID/prices" \
+  -H 'content-type: application/json' \
+  -H 'idempotency-key: model-preset-price-1' \
+  -b "$COOKIE_JAR" \
+  --data '{
+    "inputUsdPerMillion": 5,
+    "cachedInputUsdPerMillion": 0.5,
+    "cacheWriteUsdPerMillion": 6.25,
+    "outputUsdPerMillion": 30
+  }'
+```
+
+Omit `validFrom` to take effect immediately, or add a future ISO-8601
+`validFrom` timestamp to schedule a rate change in advance.
+`GET /model-presets/{presetId}/prices` lists the preset's price history newest
+first, and `GET /model-presets` exposes the currently active price as `price`
+(or `null`).

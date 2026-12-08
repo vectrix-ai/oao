@@ -1018,6 +1018,7 @@ describe("HTTP console adapter", () => {
       contextWindow: 250_000,
       maxOutputTokens: 128_000,
       maxPromptCachePrefixChars: 800_000,
+      promptCacheTtl: "1h" as const,
       createdByPrincipalId: CONTEXT.principal.id,
       createdAt: "2026-11-13T00:00:00.000Z",
     };
@@ -1050,6 +1051,7 @@ describe("HTTP console adapter", () => {
       contextWindow: 250_000,
       maxOutputTokens: null,
       maxPromptCachePrefixChars: 800_000,
+      promptCacheTtl: "1h" as const,
     };
     await api.setModelPresetLimits("preset/1", input);
     const init = fetchMock.mock.calls.at(-1)?.[1] as RequestInit;
@@ -1127,6 +1129,142 @@ describe("HTTP console adapter", () => {
     await expect(api.getSessionUsage("session/1")).resolves.toEqual(usage);
     expect(fetchMock.mock.calls.at(-1)?.[0]).toBe(
       `/v1/projects/${PROJECT_ID}/sessions/session%2F1/usage`,
+    );
+  });
+
+  it("reads the pre-aggregated project usage dashboard with period and filter params", async () => {
+    const dashboard = {
+      from: "2026-11-01T00:00:00.000Z",
+      to: "2026-11-08T00:00:00.000Z",
+      bucket: "hour",
+      filters: {
+        agentId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        model: "anthropic/claude-sonnet-4.6",
+      },
+      availableModels: ["anthropic/claude-sonnet-4.6", "openai/gpt-6.1-sol"],
+      summary: {
+        runsStarted: 400,
+        callsPerHour: 120,
+        averageCallMs: 1250,
+        totalPromptTokens: 1_000_000,
+        modelCalls: 1_200,
+        failedCalls: 2,
+        inputTokens: 100_000,
+        cacheReadTokens: 800_000,
+        cacheWriteTokens: 100_000,
+        outputTokens: 50_000,
+        cacheHitRate: 0.8,
+        costMicrounits: 1_250_000,
+        costByKind: {
+          inputMicrounits: 300_000,
+          cacheReadMicrounits: 240_000,
+          cacheWriteMicrounits: 600_000,
+          outputMicrounits: 110_000,
+        },
+        cachedCalls: 1_200,
+        cacheSavingsCalls: 1_200,
+        estimatedCacheSavingsMicrounits: 1_860_000,
+        unpricedCalls: 0,
+      },
+      series: [],
+      byCacheTtl: [],
+      byAgent: [],
+      byModel: [],
+    };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(CONTEXT))
+      .mockResolvedValueOnce(jsonResponse(dashboard));
+    vi.stubGlobal("fetch", fetchMock);
+    const api = new HttpConsoleApi();
+    await expect(
+      api.getProjectUsageDashboard({
+        from: "2026-11-01T00:00:00.000Z",
+        to: "2026-11-08T00:00:00.000Z",
+        bucket: "hour",
+        agentId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        model: "anthropic/claude-sonnet-4.6",
+      }),
+    ).resolves.toEqual(dashboard);
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toBe(
+      `/v1/projects/${PROJECT_ID}/usage/dashboard?from=2026-11-01T00%3A00%3A00.000Z&to=2026-11-08T00%3A00%3A00.000Z&bucket=hour&agentId=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa&model=anthropic%2Fclaude-sonnet-4.6`,
+    );
+
+    // Explicit projectId binds both dashboard and agent-list requests to that project
+    // instead of mutable context, and listAgents follows cursor pages past 100 agents.
+    const otherProjectId = "23232323-2323-4232-8232-232323232323";
+    const firstBatch = Array.from({ length: 100 }, (_, index) => ({
+      id: `agent-${index + 1}`,
+      key: `agent-${index + 1}`,
+      name: `Agent ${index + 1}`,
+      description: "",
+      model: "anthropic/claude-sonnet-4.6",
+      status: "active",
+      createdAt: "2026-11-01T00:00:00.000Z",
+    }));
+    const secondBatch = [
+      {
+        id: "agent-101",
+        key: "agent-101",
+        name: "Agent 101",
+        description: "",
+        model: "anthropic/claude-sonnet-4.6",
+        status: "active",
+        createdAt: "2026-11-01T00:00:00.000Z",
+      },
+    ];
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(dashboard))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          data: firstBatch,
+          pageInfo: { hasMore: true, nextCursor: "cursor-page-2" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          data: secondBatch,
+          pageInfo: { hasMore: false, nextCursor: null },
+        }),
+      );
+    await api.getProjectUsageDashboard({
+      projectId: otherProjectId,
+      bucket: "day",
+    });
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toBe(
+      `/v1/projects/${otherProjectId}/usage/dashboard?bucket=day`,
+    );
+    const pagedAgents = await api.listAgents({
+      projectId: otherProjectId,
+      page: 1,
+      pageSize: Number.POSITIVE_INFINITY,
+    });
+    expect(pagedAgents.total).toBe(101);
+    expect(pagedAgents.data).toHaveLength(101);
+    expect(fetchMock.mock.calls.at(-2)?.[0]).toBe(
+      `/v1/projects/${otherProjectId}/agents?limit=100`,
+    );
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toBe(
+      `/v1/projects/${otherProjectId}/agents?limit=100&cursor=cursor-page-2`,
+    );
+
+    // Ordinary first-page listAgents stops after the first cursor page without walking all pages.
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        data: firstBatch,
+        pageInfo: { hasMore: true, nextCursor: "cursor-page-2" },
+      }),
+    );
+    const singlePage = await api.listAgents({
+      projectId: otherProjectId,
+      page: 1,
+    });
+    expect(singlePage.data).toHaveLength(10);
+    // Only the first cursor page is loaded, so the total is a lower bound.
+    expect(singlePage.total).toBe(100);
+    expect(singlePage.hasMore).toBe(true);
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toBe(
+      `/v1/projects/${otherProjectId}/agents?limit=100`,
     );
   });
 
