@@ -11,22 +11,29 @@ dramatically.
 
 ## How prompt caching works
 
-OAO places explicit prompt cache breakpoints on every model call automatically,
-with no extra prompt engineering required:
+Prompt cache breakpoints are placed on every model call automatically, with no
+extra prompt engineering required. Where they go depends on how the preset
+reaches the model:
 
-- **OpenRouter (Responses API) and OpenAI explicit-cache models** (up to three
-  breakpoints per call):
+- **OpenRouter models on the Responses API**, including OpenAI models through
+  OpenRouter (up to three breakpoints per call, placed by OAO):
   1. After the agent's instructions (which follow its tool definitions), so
      every session of the same agent version can read both from cache.
   2. After the stable start of a session's first message, when the session is
      created with [`promptCache.prefixChars`](#shared-prompt-cache-prefixes).
   3. At the end of the latest message or tool result, so every turn in a run
      reads what the previous turn wrote.
-- **Anthropic, Amazon Bedrock Claude, and OpenRouter Claude** (including saved
-  `@preset/<slug>` presets configured with
-  `settings.apiFormat: "anthropic-messages"`, up to four `cache_control`
-  breakpoints per call): breakpoints are placed on tools, the system prompt,
-  the stable prefix (when set), and the latest message.
+- **OpenRouter Claude**, including saved `@preset/<slug>` presets configured
+  with `settings.apiFormat: "anthropic-messages"` (up to four `cache_control`
+  breakpoints per call, placed by OAO): on the tools, the system prompt, the
+  stable prefix (when set), and the latest message.
+- **Direct Anthropic and Amazon Bedrock Claude:** the provider adapter's
+  standard breakpoints on the system prompt and the latest user message
+  (direct Anthropic also marks the tool definitions), at the selected cache
+  lifetime. The stable prefix is not marked: `promptCache.prefixChars` applies
+  only to models OAO calls through OpenRouter.
+- **Direct OpenAI:** the provider's own prompt caching at the selected cache
+  lifetime; OAO adds no breakpoints of its own.
 
 OpenAI GPT-5.6 and later models read cache only at explicit breakpoints. The
 provider still decides what qualifies for caching:
@@ -106,7 +113,8 @@ curl -sS -X POST "$API/v1/projects/$PROJECT_ID/model-presets/$PRESET_ID/limits" 
 When many sessions start with the same large context — for example, a shared
 project specification, customer master data, or policy handbook — you can share
 one cached prefix across sessions by passing `promptCache` to
-`POST /v1/projects/{projectId}/sessions`:
+`POST /v1/projects/{projectId}/sessions`. Shared prefixes apply only to models
+OAO calls through OpenRouter:
 
 ```json
 {
