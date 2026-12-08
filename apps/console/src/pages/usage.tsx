@@ -39,7 +39,7 @@ const PERIOD_PRESETS: readonly PeriodPreset[] = [
 ];
 
 const TTL_LABELS: Readonly<Record<PromptCacheTtlBucket, string>> = {
-  default: "Default (5m)",
+  default: "Provider default",
   "1h": "1 hour",
   "12h": "12 hours",
   "24h": "24 hours",
@@ -402,11 +402,8 @@ export function UsageDashboardPage() {
   });
 
   const modelOptions = useMemo(() => {
-    const set = new Set<string>();
+    const set = new Set<string>(dashboard.data?.availableModels ?? []);
     if (modelFilter) set.add(modelFilter);
-    for (const row of dashboard.data?.byModel ?? []) {
-      set.add(row.model);
-    }
     return [...set].sort();
   }, [dashboard.data, modelFilter]);
 
@@ -623,7 +620,7 @@ export function UsageDashboardPage() {
               </strong>
               <p className="usage-kpi-sub">
                 {formatNumber(data.summary.modelCalls)} calls ·{" "}
-                {formatNumber(data.summary.runCount)} runs
+                {formatNumber(data.summary.runsStarted)} runs started
                 {data.summary.averageCallMs !== null
                   ? ` · avg ${formatCompactDuration(data.summary.averageCallMs)}`
                   : ""}
@@ -672,7 +669,7 @@ export function UsageDashboardPage() {
           {data.byCacheTtl.length > 0 ? (
             <Panel
               title="Prompt cache lifetime comparison"
-              description="Compare 5-minute default vs. extended cache lifetimes (1h, 12h, 24h) by hit rate, write spend, and net savings."
+              description="Compare provider default vs. extended cache lifetimes (1h, 12h, 24h) by hit rate, write spend, and net savings."
               flush
             >
               <div className="table-wrap">
@@ -772,7 +769,7 @@ export function UsageDashboardPage() {
                           </div>
                         </td>
                         <td className="num mono">
-                          {formatNumber(row.runCount)}
+                          {formatNumber(row.runsStarted)}
                         </td>
                         <td className="num mono">
                           {formatNumber(row.modelCalls)}

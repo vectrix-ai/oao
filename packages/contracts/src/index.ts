@@ -3747,8 +3747,6 @@ export const PromptCacheTtlBucketSchema = v.picklist([
 ]);
 
 const ProjectUsageDashboardMetricsEntries = {
-  runCount: v.number(),
-  activeSessions: v.number(),
   failedCalls: v.number(),
   cacheHitRate: v.nullable(v.number()),
   estimatedCacheSavingsMicrounits: v.nullable(v.number()),
@@ -3759,6 +3757,7 @@ const ProjectUsageDashboardMetricsEntries = {
 export const ProjectUsageDashboardSeriesPointSchema = v.object({
   bucketStart: TimestampSchema,
   label: v.string(),
+  runsStarted: v.number(),
   ...ProjectUsageDashboardMetricsEntries,
 });
 
@@ -3778,6 +3777,7 @@ export const ProjectUsageDashboardCacheTtlRowSchema = v.object({
 export const ProjectUsageDashboardAgentRowSchema = v.object({
   agentId: IdSchema,
   agentName: v.string(),
+  runsStarted: v.number(),
   ...ProjectUsageDashboardMetricsEntries,
 });
 
@@ -3796,7 +3796,9 @@ export const ProjectUsageDashboardSchema = v.object({
     agentId: v.nullable(IdSchema),
     model: v.nullable(v.string()),
   }),
+  availableModels: v.array(v.string()),
   summary: v.object({
+    runsStarted: v.number(),
     callsPerHour: v.number(),
     averageCallMs: v.nullable(v.number()),
     totalPromptTokens: v.number(),

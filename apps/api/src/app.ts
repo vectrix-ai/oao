@@ -8258,16 +8258,20 @@ function registerRunRoutes(
         "bad_request",
         "model must be at most 300 characters",
       );
-    return dependencies.store.transaction(actor, "session:read", async (tx) =>
-      c.json(
-        await readProjectUsageDashboard(tx, actor, {
-          from,
-          to,
-          bucket,
-          agentId,
-          model,
-        }),
-      ),
+    return dependencies.store.transaction(
+      actor,
+      "session:read",
+      async (tx) =>
+        c.json(
+          await readProjectUsageDashboard(tx, actor, {
+            from,
+            to,
+            bucket,
+            agentId,
+            model,
+          }),
+        ),
+      { snapshot: true },
     );
   });
 

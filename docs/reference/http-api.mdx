@@ -1120,16 +1120,14 @@ period. `from` and `to` are timestamps at most 366 days apart (at most 31 days
 when `groupBy=hour`), defaulting to the last 30 days, and `groupBy` is `hour`
 (UTC), `day` (UTC, the default), `agent`, or `model`. It returns
 `{ from, to, groupBy, totals, data }`, where each row in `data` has a `key`, a
-`label`, `sessionCount`, and the usage fields above. Periods aligned to UTC day
-or hour boundaries read from pre-aggregated rollups so large projects do not
-scan raw model invocations; on those rollup-backed periods, `sessionCount`
-counts distinct active sessions per UTC day (or per UTC hour for
-`groupBy=hour`).
+`label`, `sessionCount`, and the usage fields above. Sessions active in several
+rows count once in `totals`.
 
 `GET /usage/dashboard` needs `session:read` and powers the Console **Observe →
 Usage** dashboard. It always reads from incrementally maintained sharded hourly
-and daily rollups (`oao.model_usage_hourly` / `oao.model_usage_daily`) so reads
-stay fast even when thousands of agents run per hour.
+and daily rollups (`oao.model_usage_hourly` / `oao.model_usage_daily`) inside a
+single `REPEATABLE READ` read-only snapshot transaction so reads stay fast and
+internally consistent even when thousands of agents run per hour.
 
 Query parameters:
 
@@ -1144,22 +1142,27 @@ Query parameters:
 
 Response shape:
 
-- `summary`: period totals (`runCount`, `activeSessions`, `modelCalls`,
-  `failedCalls`, `callsPerHour`, `averageCallMs`, `inputTokens`,
-  `cacheReadTokens`, `cacheWriteTokens`, `outputTokens`, `totalPromptTokens`,
-  `cacheHitRate`, `costMicrounits`, `costByKind`,
-  `estimatedCacheSavingsMicrounits`, `unpricedCalls`). `cacheHitRate` is
-  `cacheReadTokens / totalPromptTokens` (`null` when no prompt tokens were
-  recorded). `estimatedCacheSavingsMicrounits` is net savings compared against
-  uncached input rates after subtracting cache-write overhead (positive when
-  cache reads outweigh write premiums, negative on cold write-heavy traffic, or
-  `null` when input rates were unavailable).
+- `availableModels`: distinct `model` keys active in the requested period
+  (ignoring the `model` filter and top-50 spend cap, up to 200 entries) so UI
+  filter pickers can switch models without clearing first.
+- `summary`: period totals (`runsStarted`, `modelCalls`, `failedCalls`,
+  `callsPerHour`, `averageCallMs`, `inputTokens`, `cacheReadTokens`,
+  `cacheWriteTokens`, `outputTokens`, `totalPromptTokens`, `cacheHitRate`,
+  `costMicrounits`, `costByKind`, `estimatedCacheSavingsMicrounits`,
+  `unpricedCalls`). `runsStarted` counts runs whose first model call started in
+  the period. `cacheHitRate` is `cacheReadTokens / totalPromptTokens` (`null`
+  when no prompt tokens were recorded). `estimatedCacheSavingsMicrounits` is
+  net savings compared against uncached input rates after subtracting
+  cache-write overhead (positive when cache reads outweigh write premiums,
+  negative on cold write-heavy traffic, or `null` when input rates were
+  unavailable).
 - `series`: gap-filled hourly or daily UTC buckets with the same cost, token,
-  hit-rate, and savings fields.
+  hit-rate, and savings fields plus `runsStarted`.
 - `byCacheTtl`: comparison across `default`, `1h`, `12h`, and `24h` prompt
   cache lifetimes (`modelCalls`, token counts, `cacheHitRate`, `costMicrounits`,
   `cacheWriteCostMicrounits`, `estimatedCacheSavingsMicrounits`).
-- `byAgent` and `byModel`: top 50 agents and models/presets by spend.
+- `byAgent` and `byModel`: top 50 agents (with `runsStarted`) and models/presets
+  by spend.
 
 A later turn accepts either `{ "message": "..." }` or the SDK-compatible
 `{ "redactedInput": "..." }`, plus the same optional `files` array used during

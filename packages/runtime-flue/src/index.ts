@@ -2697,9 +2697,14 @@ export async function modelCallPricing(
       costMicrounits,
       snapshot: { model, source: "none", ...ttlSnapshot },
     };
-  const catalogInputRate = catalogRates
-    ? priceModelCall(catalogRates, adjustedUsage).tier.inputUsdPerMillion
-    : undefined;
+  // When usage.input > 0 and usage.cost.input > 0, the SQL rollup derives the
+  // input rate from costByKind.inputMicrounits / input_tokens so it matches the
+  // exact rate source behind costByKind. Only record catalogRates when
+  // input_tokens === 0 (100% cached call) where that derivation is impossible.
+  const catalogInputRate =
+    catalogRates && (usage.input === 0 || usage.cost.input === 0)
+      ? priceModelCall(catalogRates, adjustedUsage).tier.inputUsdPerMillion
+      : undefined;
   return {
     costMicrounits,
     snapshot: {

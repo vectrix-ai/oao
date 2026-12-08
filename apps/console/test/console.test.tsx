@@ -6032,7 +6032,7 @@ describe("management console", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("1 hour")).toBeInTheDocument();
     expect(screen.getByText("12 hours")).toBeInTheDocument();
-    expect(screen.getByText("Default (5m)")).toBeInTheDocument();
+    expect(screen.getByText("Provider default")).toBeInTheDocument();
 
     // Switch chart mode to Cost
     await user.click(screen.getByRole("button", { name: "Cost" }));
@@ -6057,6 +6057,17 @@ describe("management console", () => {
     expect(screen.getByText("1 hour")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(await screen.findByText("12 hours")).toBeInTheDocument();
+
+    // Selecting one model keeps other active models selectable in the picker
+    const modelSelect = screen.getByRole("combobox", {
+      name: "Filter by model",
+    });
+    await user.selectOptions(modelSelect, "anthropic/claude-sonnet-4.6");
+    await waitFor(() => {
+      expect(screen.queryByText("12 hours")).not.toBeInTheDocument();
+    });
+    await user.selectOptions(modelSelect, "openai/gpt-6.1-sol");
     expect(await screen.findByText("12 hours")).toBeInTheDocument();
   });
 });

@@ -2980,7 +2980,7 @@ export class DemoConsoleApi implements ConsoleApi {
       ),
     );
 
-    const profiles = [
+    const allProfiles = [
       {
         agentId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         agentName: "Support operator",
@@ -2989,7 +2989,6 @@ export class DemoConsoleApi implements ConsoleApi {
         ttl: "1h" as const,
         callsPerHour: 1120,
         runsPerHour: 280,
-        sessionsPerHour: 240,
         failedRate: 0.008,
         inputPerCall: 340,
         cacheReadPerCall: 11_400,
@@ -3009,7 +3008,6 @@ export class DemoConsoleApi implements ConsoleApi {
         ttl: "default" as const,
         callsPerHour: 640,
         runsPerHour: 190,
-        sessionsPerHour: 170,
         failedRate: 0.012,
         inputPerCall: 1_150,
         cacheReadPerCall: 6_200,
@@ -3029,7 +3027,6 @@ export class DemoConsoleApi implements ConsoleApi {
         ttl: "12h" as const,
         callsPerHour: 890,
         runsPerHour: 310,
-        sessionsPerHour: 295,
         failedRate: 0.004,
         inputPerCall: 260,
         cacheReadPerCall: 8_900,
@@ -3041,7 +3038,11 @@ export class DemoConsoleApi implements ConsoleApi {
         outputUsd: 10,
         avgMs: 960,
       },
-    ].filter(
+    ];
+    const availableModels = [
+      ...new Set(allProfiles.map((profile) => profile.model)),
+    ].sort();
+    const profiles = allProfiles.filter(
       (profile) =>
         (!query.agentId || profile.agentId === query.agentId) &&
         (!query.model || profile.model === query.model),
@@ -3049,8 +3050,7 @@ export class DemoConsoleApi implements ConsoleApi {
 
     const hoursPerBucket = bucket === "hour" ? 1 : 24;
     const makeEmpty = () => ({
-      runCount: 0,
-      activeSessions: 0,
+      runsStarted: 0,
       modelCalls: 0,
       failedCalls: 0,
       inputTokens: 0,
@@ -3073,9 +3073,6 @@ export class DemoConsoleApi implements ConsoleApi {
     ) => {
       const calls = Math.round(profile.callsPerHour * hoursPerBucket * scale);
       const runs = Math.round(profile.runsPerHour * hoursPerBucket * scale);
-      const sessions = Math.round(
-        profile.sessionsPerHour * hoursPerBucket * scale,
-      );
       const failed = Math.round(calls * profile.failedRate);
       const inputTokens = calls * profile.inputPerCall;
       const cacheReadTokens = calls * profile.cacheReadPerCall;
@@ -3099,8 +3096,7 @@ export class DemoConsoleApi implements ConsoleApi {
       );
       const savings =
         uncachedPrompt - (cacheReadMicrounits + cacheWriteMicrounits);
-      target.runCount += runs;
-      target.activeSessions += sessions;
+      target.runsStarted += runs;
       target.modelCalls += calls;
       target.failedCalls += failed;
       target.inputTokens += inputTokens;
@@ -3119,8 +3115,6 @@ export class DemoConsoleApi implements ConsoleApi {
       const totalPromptTokens =
         agg.inputTokens + agg.cacheReadTokens + agg.cacheWriteTokens;
       return {
-        runCount: agg.runCount,
-        activeSessions: agg.activeSessions,
         modelCalls: agg.modelCalls,
         failedCalls: agg.failedCalls,
         inputTokens: agg.inputTokens,
@@ -3196,13 +3190,18 @@ export class DemoConsoleApi implements ConsoleApi {
           bucket === "hour"
             ? `${iso.slice(0, 13).replace("T", " ")}:00`
             : iso.slice(0, 10),
+        runsStarted: pointAgg.runsStarted,
         ...finalize(pointAgg),
       });
     }
 
+    const effectiveEndMs = Math.min(
+      alignedTo.getTime(),
+      Math.max(rawTo.getTime(), alignedFrom.getTime() + hourMs),
+    );
     const totalHours = Math.max(
       1,
-      (alignedTo.getTime() - alignedFrom.getTime()) / hourMs,
+      (effectiveEndMs - alignedFrom.getTime()) / hourMs,
     );
     const summaryMetrics = finalize(totalAgg);
     const totalPromptTokens =
@@ -3218,7 +3217,9 @@ export class DemoConsoleApi implements ConsoleApi {
         agentId: query.agentId ?? null,
         model: query.model ?? null,
       },
+      availableModels,
       summary: {
+        runsStarted: totalAgg.runsStarted,
         callsPerHour: totalAgg.modelCalls / totalHours,
         averageCallMs:
           totalAgg.modelCalls > 0
@@ -3254,6 +3255,7 @@ export class DemoConsoleApi implements ConsoleApi {
         .map((entry) => ({
           agentId: entry.agentId,
           agentName: entry.agentName,
+          runsStarted: entry.agg.runsStarted,
           ...finalize(entry.agg),
         }))
         .sort((a, b) => b.costMicrounits - a.costMicrounits),

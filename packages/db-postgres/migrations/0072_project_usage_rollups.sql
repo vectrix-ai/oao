@@ -83,8 +83,7 @@ CREATE TABLE oao.model_usage_hourly (
   shard smallint NOT NULL CHECK (shard >= 0 AND shard < 4),
   model_calls bigint NOT NULL DEFAULT 0 CHECK (model_calls >= 0),
   failed_calls bigint NOT NULL DEFAULT 0 CHECK (failed_calls >= 0),
-  run_count bigint NOT NULL DEFAULT 0 CHECK (run_count >= 0),
-  session_count bigint NOT NULL DEFAULT 0 CHECK (session_count >= 0),
+  runs_started bigint NOT NULL DEFAULT 0 CHECK (runs_started >= 0),
   input_tokens bigint NOT NULL DEFAULT 0 CHECK (input_tokens >= 0),
   cache_read_tokens bigint NOT NULL DEFAULT 0 CHECK (cache_read_tokens >= 0),
   cache_write_tokens bigint NOT NULL DEFAULT 0 CHECK (cache_write_tokens >= 0),
@@ -134,8 +133,7 @@ CREATE TABLE oao.model_usage_daily (
   shard smallint NOT NULL CHECK (shard >= 0 AND shard < 4),
   model_calls bigint NOT NULL DEFAULT 0 CHECK (model_calls >= 0),
   failed_calls bigint NOT NULL DEFAULT 0 CHECK (failed_calls >= 0),
-  run_count bigint NOT NULL DEFAULT 0 CHECK (run_count >= 0),
-  session_count bigint NOT NULL DEFAULT 0 CHECK (session_count >= 0),
+  runs_started bigint NOT NULL DEFAULT 0 CHECK (runs_started >= 0),
   input_tokens bigint NOT NULL DEFAULT 0 CHECK (input_tokens >= 0),
   cache_read_tokens bigint NOT NULL DEFAULT 0 CHECK (cache_read_tokens >= 0),
   cache_write_tokens bigint NOT NULL DEFAULT 0 CHECK (cache_write_tokens >= 0),
@@ -187,15 +185,18 @@ CREATE POLICY tenant_isolation ON oao.model_usage_daily
 
 GRANT SELECT, INSERT, UPDATE ON oao.model_usage_hourly, oao.model_usage_daily TO oao_app;
 
+REVOKE ALL ON FUNCTION oao.extract_cache_write_ttl(jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION oao.extract_invocation_cache_savings(bigint,bigint,bigint,jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION oao.extract_cache_write_ttl(jsonb) TO oao_app;
+GRANT EXECUTE ON FUNCTION oao.extract_invocation_cache_savings(bigint,bigint,bigint,jsonb) TO oao_app;
+
 CREATE FUNCTION oao.record_model_usage_rollup() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
-  v_session_id uuid;
   v_agent_id uuid;
   v_model_preset text;
   v_bucket_hour timestamptz;
   v_bucket_day date;
-  v_day_start timestamptz;
   v_shard smallint;
   v_ttl text;
   v_input bigint;
@@ -205,8 +206,6 @@ DECLARE
   v_cost bigint;
   v_failed bigint;
   v_run_delta bigint;
-  v_hour_session_delta bigint := 0;
-  v_day_session_delta bigint := 0;
   v_unpriced bigint;
   v_priced bigint;
   v_has_cost_split boolean;
@@ -222,8 +221,8 @@ DECLARE
   v_savings_calls bigint := 0;
   v_duration_ms bigint := 0;
 BEGIN
-  SELECT r.session_id, v.agent_definition_id, COALESCE(v.config->>'modelPreset', '')
-    INTO v_session_id, v_agent_id, v_model_preset
+  SELECT v.agent_definition_id, COALESCE(v.config->>'modelPreset', '')
+    INTO v_agent_id, v_model_preset
     FROM oao.runs r
     JOIN oao.agent_versions v
       ON v.organization_id = r.organization_id
@@ -239,7 +238,6 @@ BEGIN
 
   v_bucket_hour := date_trunc('hour', NEW.started_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC';
   v_bucket_day := (NEW.started_at AT TIME ZONE 'UTC')::date;
-  v_day_start := (v_bucket_day::timestamp AT TIME ZONE 'UTC');
   v_shard := (hashtext(NEW.run_id::text) & 3)::smallint;
   v_ttl := oao.extract_cache_write_ttl(NEW.pricing_snapshot);
 
@@ -250,43 +248,6 @@ BEGIN
   v_cost := COALESCE(NEW.cost_microunits, 0);
   v_failed := CASE WHEN NEW.status = 'failed' THEN 1 ELSE 0 END;
   v_run_delta := CASE WHEN NEW.attempt = 1 THEN 1 ELSE 0 END;
-
-  -- Count a session once per UTC hour / UTC day even if a run crosses an hour boundary.
-  IF NOT EXISTS (
-    SELECT 1
-      FROM oao.runs r2
-      JOIN oao.model_invocations m2
-        ON m2.organization_id = r2.organization_id
-       AND m2.project_id = r2.project_id
-       AND m2.run_id = r2.id
-     WHERE r2.organization_id = NEW.organization_id
-       AND r2.project_id = NEW.project_id
-       AND r2.session_id = v_session_id
-       AND m2.id <> NEW.id
-       AND m2.started_at >= v_bucket_hour
-       AND m2.started_at < v_bucket_hour + interval '1 hour'
-     LIMIT 1
-  ) THEN
-    v_hour_session_delta := 1;
-  END IF;
-
-  IF NOT EXISTS (
-    SELECT 1
-      FROM oao.runs r2
-      JOIN oao.model_invocations m2
-        ON m2.organization_id = r2.organization_id
-       AND m2.project_id = r2.project_id
-       AND m2.run_id = r2.id
-     WHERE r2.organization_id = NEW.organization_id
-       AND r2.project_id = NEW.project_id
-       AND r2.session_id = v_session_id
-       AND m2.id <> NEW.id
-       AND m2.started_at >= v_day_start
-       AND m2.started_at < v_day_start + interval '1 day'
-     LIMIT 1
-  ) THEN
-    v_day_session_delta := 1;
-  END IF;
 
   v_unpriced := CASE
     WHEN v_cost = 0
@@ -323,7 +284,7 @@ BEGIN
 
   INSERT INTO oao.model_usage_hourly (
     organization_id, project_id, bucket_hour, agent_id, model_preset, model_key, cache_write_ttl, shard,
-    model_calls, failed_calls, run_count, session_count,
+    model_calls, failed_calls, runs_started,
     input_tokens, cache_read_tokens, cache_write_tokens, output_tokens,
     cost_microunits, unpriced_calls, priced_calls, cost_split_calls,
     provider_reported_calls, unavailable_usage_calls,
@@ -331,7 +292,7 @@ BEGIN
     estimated_cache_savings_microunits, cache_savings_calls, duration_ms
   ) VALUES (
     NEW.organization_id, NEW.project_id, v_bucket_hour, v_agent_id, v_model_preset, NEW.model_key, v_ttl, v_shard,
-    1, v_failed, v_run_delta, v_hour_session_delta,
+    1, v_failed, v_run_delta,
     v_input, v_cache_read, v_cache_write, v_output,
     v_cost, v_unpriced, v_priced, v_cost_split_delta,
     v_provider_reported, v_unavailable,
@@ -343,8 +304,7 @@ BEGIN
   ) DO UPDATE SET
     model_calls = oao.model_usage_hourly.model_calls + EXCLUDED.model_calls,
     failed_calls = oao.model_usage_hourly.failed_calls + EXCLUDED.failed_calls,
-    run_count = oao.model_usage_hourly.run_count + EXCLUDED.run_count,
-    session_count = oao.model_usage_hourly.session_count + EXCLUDED.session_count,
+    runs_started = oao.model_usage_hourly.runs_started + EXCLUDED.runs_started,
     input_tokens = oao.model_usage_hourly.input_tokens + EXCLUDED.input_tokens,
     cache_read_tokens = oao.model_usage_hourly.cache_read_tokens + EXCLUDED.cache_read_tokens,
     cache_write_tokens = oao.model_usage_hourly.cache_write_tokens + EXCLUDED.cache_write_tokens,
@@ -365,7 +325,7 @@ BEGIN
 
   INSERT INTO oao.model_usage_daily (
     organization_id, project_id, bucket_day, agent_id, model_preset, model_key, cache_write_ttl, shard,
-    model_calls, failed_calls, run_count, session_count,
+    model_calls, failed_calls, runs_started,
     input_tokens, cache_read_tokens, cache_write_tokens, output_tokens,
     cost_microunits, unpriced_calls, priced_calls, cost_split_calls,
     provider_reported_calls, unavailable_usage_calls,
@@ -373,7 +333,7 @@ BEGIN
     estimated_cache_savings_microunits, cache_savings_calls, duration_ms
   ) VALUES (
     NEW.organization_id, NEW.project_id, v_bucket_day, v_agent_id, v_model_preset, NEW.model_key, v_ttl, v_shard,
-    1, v_failed, v_run_delta, v_day_session_delta,
+    1, v_failed, v_run_delta,
     v_input, v_cache_read, v_cache_write, v_output,
     v_cost, v_unpriced, v_priced, v_cost_split_delta,
     v_provider_reported, v_unavailable,
@@ -385,8 +345,7 @@ BEGIN
   ) DO UPDATE SET
     model_calls = oao.model_usage_daily.model_calls + EXCLUDED.model_calls,
     failed_calls = oao.model_usage_daily.failed_calls + EXCLUDED.failed_calls,
-    run_count = oao.model_usage_daily.run_count + EXCLUDED.run_count,
-    session_count = oao.model_usage_daily.session_count + EXCLUDED.session_count,
+    runs_started = oao.model_usage_daily.runs_started + EXCLUDED.runs_started,
     input_tokens = oao.model_usage_daily.input_tokens + EXCLUDED.input_tokens,
     cache_read_tokens = oao.model_usage_daily.cache_read_tokens + EXCLUDED.cache_read_tokens,
     cache_write_tokens = oao.model_usage_daily.cache_write_tokens + EXCLUDED.cache_write_tokens,
@@ -409,18 +368,29 @@ BEGIN
 END
 $$;
 
+REVOKE ALL ON FUNCTION oao.record_model_usage_rollup() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION oao.record_model_usage_rollup() TO oao_app;
+
 CREATE TRIGGER model_invocations_usage_rollup
 AFTER INSERT ON oao.model_invocations
 FOR EACH ROW EXECUTE FUNCTION oao.record_model_usage_rollup();
 
 -- Backfill existing model_invocations into both rollup tables.
+-- The backfill crosses tenants. On Cloud SQL the migration role owns these
+-- tables but is not exempt from forced row-level security, so FORCE RLS is
+-- lifted inside this transaction only and restored immediately after.
+ALTER TABLE oao.model_invocations NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE oao.runs NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE oao.agent_versions NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE oao.model_usage_hourly NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE oao.model_usage_daily NO FORCE ROW LEVEL SECURITY;
+
 WITH enriched AS (
   SELECT
     m.organization_id,
     m.project_id,
     date_trunc('hour', m.started_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS bucket_hour,
     (m.started_at AT TIME ZONE 'UTC')::date AS bucket_day,
-    r.session_id,
     v.agent_definition_id AS agent_id,
     COALESCE(v.config->>'modelPreset', '') AS model_preset,
     m.model_key,
@@ -428,18 +398,6 @@ WITH enriched AS (
     (hashtext(m.run_id::text) & 3)::smallint AS shard,
     CASE WHEN m.status = 'failed' THEN 1 ELSE 0 END AS failed,
     CASE WHEN m.attempt = 1 THEN 1 ELSE 0 END AS is_first_run_call,
-    row_number() OVER (
-      PARTITION BY m.organization_id, m.project_id,
-        date_trunc('hour', m.started_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC',
-        r.session_id
-      ORDER BY m.started_at, m.id
-    ) AS hour_session_rn,
-    row_number() OVER (
-      PARTITION BY m.organization_id, m.project_id,
-        (m.started_at AT TIME ZONE 'UTC')::date,
-        r.session_id
-      ORDER BY m.started_at, m.id
-    ) AS day_session_rn,
     COALESCE(m.input_tokens, 0) AS input_tokens,
     COALESCE(m.cache_read_tokens, 0) AS cache_read_tokens,
     COALESCE(m.cache_write_tokens, 0) AS cache_write_tokens,
@@ -509,7 +467,7 @@ WITH enriched AS (
 hourly_ins AS (
   INSERT INTO oao.model_usage_hourly (
     organization_id, project_id, bucket_hour, agent_id, model_preset, model_key, cache_write_ttl, shard,
-    model_calls, failed_calls, run_count, session_count,
+    model_calls, failed_calls, runs_started,
     input_tokens, cache_read_tokens, cache_write_tokens, output_tokens,
     cost_microunits, unpriced_calls, priced_calls, cost_split_calls,
     provider_reported_calls, unavailable_usage_calls,
@@ -521,7 +479,6 @@ hourly_ins AS (
     count(*)::bigint,
     sum(failed)::bigint,
     sum(is_first_run_call)::bigint,
-    count(*) FILTER (WHERE hour_session_rn = 1)::bigint,
     sum(input_tokens)::bigint,
     sum(cache_read_tokens)::bigint,
     sum(cache_write_tokens)::bigint,
@@ -544,7 +501,7 @@ hourly_ins AS (
 )
 INSERT INTO oao.model_usage_daily (
   organization_id, project_id, bucket_day, agent_id, model_preset, model_key, cache_write_ttl, shard,
-  model_calls, failed_calls, run_count, session_count,
+  model_calls, failed_calls, runs_started,
   input_tokens, cache_read_tokens, cache_write_tokens, output_tokens,
   cost_microunits, unpriced_calls, priced_calls, cost_split_calls,
   provider_reported_calls, unavailable_usage_calls,
@@ -556,7 +513,6 @@ SELECT
   count(*)::bigint,
   sum(failed)::bigint,
   sum(is_first_run_call)::bigint,
-  count(*) FILTER (WHERE day_session_rn = 1)::bigint,
   sum(input_tokens)::bigint,
   sum(cache_read_tokens)::bigint,
   sum(cache_write_tokens)::bigint,
@@ -576,3 +532,9 @@ SELECT
   sum(duration_ms)::bigint
 FROM enriched
 GROUP BY organization_id, project_id, bucket_day, agent_id, model_preset, model_key, cache_write_ttl, shard;
+
+ALTER TABLE oao.model_invocations FORCE ROW LEVEL SECURITY;
+ALTER TABLE oao.runs FORCE ROW LEVEL SECURITY;
+ALTER TABLE oao.agent_versions FORCE ROW LEVEL SECURITY;
+ALTER TABLE oao.model_usage_hourly FORCE ROW LEVEL SECURITY;
+ALTER TABLE oao.model_usage_daily FORCE ROW LEVEL SECURITY;

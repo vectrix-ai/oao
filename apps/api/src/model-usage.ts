@@ -355,20 +355,13 @@ export async function readSessionUsage(
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
 const DASHBOARD_BREAKDOWN_LIMIT = 50;
+const DASHBOARD_MODEL_OPTIONS_LIMIT = 200;
 const TTL_ORDER: readonly PromptCacheTtlBucket[] = [
   "default",
   "1h",
   "12h",
   "24h",
 ];
-
-function isUtcHourBoundary(date: Date): boolean {
-  return date.getTime() % HOUR_MS === 0;
-}
-
-function isUtcDayBoundary(date: Date): boolean {
-  return date.getTime() % DAY_MS === 0;
-}
 
 function floorUtcHour(date: Date): Date {
   return new Date(Math.floor(date.getTime() / HOUR_MS) * HOUR_MS);
@@ -431,15 +424,6 @@ const FROM_INVOCATIONS = `FROM oao.model_invocations m
  WHERE m.organization_id=$1 AND m.project_id=$2
    AND m.started_at>=$3 AND m.started_at<$4`;
 
-const ROLLUP_USAGE_AGGREGATES = `COALESCE(sum(u.session_count),0)::float8 AS session_count,
-  COALESCE(sum(u.model_calls),0)::float8 AS model_calls,
-  COALESCE(sum(u.input_tokens),0)::float8 AS input_tokens,
-  COALESCE(sum(u.cache_read_tokens),0)::float8 AS cache_read_tokens,
-  COALESCE(sum(u.cache_write_tokens),0)::float8 AS cache_write_tokens,
-  COALESCE(sum(u.output_tokens),0)::float8 AS output_tokens,
-  COALESCE(sum(u.cost_microunits),0)::float8 AS cost_microunits,
-  COALESCE(sum(u.unpriced_calls),0)::float8 AS unpriced_calls`;
-
 /** A project's model usage over a period, one row per hour, day, agent, or model. */
 export async function readProjectUsage(
   transaction: PgClient,
@@ -450,86 +434,6 @@ export async function readProjectUsage(
     readonly groupBy: ProjectUsageGroup;
   },
 ): Promise<ProjectUsage> {
-  const useDailyRollup =
-    input.groupBy !== "hour" &&
-    isUtcDayBoundary(input.from) &&
-    isUtcDayBoundary(input.to);
-  const useHourlyRollup =
-    !useDailyRollup &&
-    isUtcHourBoundary(input.from) &&
-    isUtcHourBoundary(input.to);
-
-  if (useDailyRollup || useHourlyRollup) {
-    const table = useDailyRollup
-      ? "oao.model_usage_daily"
-      : "oao.model_usage_hourly";
-    const timeCol = useDailyRollup ? "u.bucket_day" : "u.bucket_hour";
-    const values = useDailyRollup
-      ? [
-          tenant.organizationId,
-          tenant.projectId,
-          utcDayString(input.from),
-          utcDayString(input.to),
-        ]
-      : [tenant.organizationId, tenant.projectId, input.from, input.to];
-    const fromRollup = `FROM ${table} u
-      ${
-        input.groupBy === "agent"
-          ? `LEFT JOIN oao.agent_definitions d
-               ON d.organization_id=u.organization_id
-              AND d.project_id=u.project_id
-              AND d.id=u.agent_id`
-          : ""
-      }
-      WHERE u.organization_id=$1 AND u.project_id=$2
-        AND ${timeCol}>=${useDailyRollup ? "$3::date" : "$3"}
-        AND ${timeCol}<${useDailyRollup ? "$4::date" : "$4"}`;
-    const groupExpr =
-      input.groupBy === "hour"
-        ? {
-            key: `to_char(u.bucket_hour AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:00:00Z')`,
-            label: `to_char(u.bucket_hour AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:00:00Z')`,
-          }
-        : input.groupBy === "day"
-          ? {
-              key: useDailyRollup
-                ? `to_char(u.bucket_day,'YYYY-MM-DD')`
-                : `to_char(u.bucket_hour AT TIME ZONE 'UTC','YYYY-MM-DD')`,
-              label: useDailyRollup
-                ? `to_char(u.bucket_day,'YYYY-MM-DD')`
-                : `to_char(u.bucket_hour AT TIME ZONE 'UTC','YYYY-MM-DD')`,
-            }
-          : input.groupBy === "agent"
-            ? {
-                key: "u.agent_id::text",
-                label: "COALESCE(max(d.name), u.agent_id::text)",
-              }
-            : { key: "u.model_key", label: "u.model_key" };
-
-    const groups = await transaction.query(
-      `SELECT ${groupExpr.key} AS key,${groupExpr.label} AS label,${ROLLUP_USAGE_AGGREGATES}
-         ${fromRollup}
-        GROUP BY ${groupExpr.key}
-        ORDER BY ${
-          input.groupBy === "day" || input.groupBy === "hour"
-            ? "1 DESC"
-            : "cost_microunits DESC,1"
-        }`,
-      values,
-    );
-    const totals = await transaction.query(
-      `SELECT ${ROLLUP_USAGE_AGGREGATES} ${fromRollup}`,
-      values,
-    );
-    return {
-      from: input.from.toISOString(),
-      to: input.to.toISOString(),
-      groupBy: input.groupBy,
-      totals: publicValue(totals.rows[0]) as ProjectUsage["totals"],
-      data: groups.rows.map(publicValue) as unknown as ProjectUsage["data"],
-    };
-  }
-
   const values = [
     tenant.organizationId,
     tenant.projectId,
@@ -562,8 +466,7 @@ export async function readProjectUsage(
 }
 
 interface RollupAggregateRow {
-  readonly run_count: number;
-  readonly session_count: number;
+  readonly runs_started: number;
   readonly model_calls: number;
   readonly failed_calls: number;
   readonly input_tokens: number;
@@ -584,8 +487,7 @@ interface RollupAggregateRow {
 }
 
 const DASHBOARD_ROLLUP_COLUMNS = `
-  COALESCE(sum(u.run_count),0)::float8 AS run_count,
-  COALESCE(sum(u.session_count),0)::float8 AS session_count,
+  COALESCE(sum(u.runs_started),0)::float8 AS runs_started,
   COALESCE(sum(u.model_calls),0)::float8 AS model_calls,
   COALESCE(sum(u.failed_calls),0)::float8 AS failed_calls,
   COALESCE(sum(u.input_tokens),0)::float8 AS input_tokens,
@@ -621,8 +523,6 @@ function toDashboardMetrics(row: RollupAggregateRow) {
   const estimatedCacheSavingsMicrounits =
     row.cache_savings_calls > 0 ? row.estimated_cache_savings_microunits : null;
   return {
-    runCount: row.run_count,
-    activeSessions: row.session_count,
     modelCalls: row.model_calls,
     failedCalls: row.failed_calls,
     inputTokens: row.input_tokens,
@@ -638,8 +538,7 @@ function toDashboardMetrics(row: RollupAggregateRow) {
 }
 
 const ZERO_ROLLUP: RollupAggregateRow = {
-  run_count: 0,
-  session_count: 0,
+  runs_started: 0,
   model_calls: 0,
   failed_calls: 0,
   input_tokens: 0,
@@ -688,18 +587,20 @@ export async function readProjectUsageDashboard(
 
   const table = isHourly ? "oao.model_usage_hourly" : "oao.model_usage_daily";
   const timeCol = isHourly ? "u.bucket_hour" : "u.bucket_day";
-  const params: unknown[] = [
+  const baseParams: unknown[] = [
     tenant.organizationId,
     tenant.projectId,
     isHourly ? alignedFrom : utcDayString(alignedFrom),
     isHourly ? alignedTo : utcDayString(alignedTo),
   ];
-  const conditions = [
+  const baseConditions = [
     "u.organization_id=$1",
     "u.project_id=$2",
     `${timeCol}>=${isHourly ? "$3" : "$3::date"}`,
     `${timeCol}<${isHourly ? "$4" : "$4::date"}`,
   ];
+  const params = [...baseParams];
+  const conditions = [...baseConditions];
   const agentId = input.agentId ?? null;
   const model = input.model ?? null;
   if (agentId) {
@@ -771,6 +672,18 @@ export async function readProjectUsageDashboard(
       LIMIT ${DASHBOARD_BREAKDOWN_LIMIT}`,
     params,
   );
+  // Distinct models active in this period regardless of the active model filter
+  // or the top-50 spend breakdown limit, so filter pickers stay navigable.
+  const availableModelsResult = await transaction.query<{
+    readonly model_key: string;
+  }>(
+    `SELECT DISTINCT u.model_key
+       FROM ${table} u
+      WHERE ${baseConditions.join(" AND ")}
+      ORDER BY u.model_key ASC
+      LIMIT ${DASHBOARD_MODEL_OPTIONS_LIMIT}`,
+    baseParams,
+  );
 
   // Every rollup row has a cache_write_ttl in ('default','1h','12h','24h'), so
   // summing ttlResult yields the exact period summary with no extra DB query.
@@ -780,8 +693,7 @@ export async function readProjectUsageDashboard(
   const ttlByKey = new Map<PromptCacheTtlBucket, RollupAggregateRow>();
   for (const row of ttlResult.rows) {
     ttlByKey.set(row.cache_write_ttl, row);
-    totalAgg.run_count += row.run_count;
-    totalAgg.session_count += row.session_count;
+    totalAgg.runs_started += row.runs_started;
     totalAgg.model_calls += row.model_calls;
     totalAgg.failed_calls += row.failed_calls;
     totalAgg.input_tokens += row.input_tokens;
@@ -817,6 +729,7 @@ export async function readProjectUsageDashboard(
     series.push({
       bucketStart,
       label: isHourly ? utcHourLabel(bucketDate) : utcDayString(bucketDate),
+      runsStarted: row.runs_started,
       ...toDashboardMetrics(row),
     });
   }
@@ -857,6 +770,7 @@ export async function readProjectUsageDashboard(
     (row) => ({
       agentId: row.agent_id,
       agentName: row.agent_name,
+      runsStarted: row.runs_started,
       ...toDashboardMetrics(row),
     }),
   );
@@ -869,9 +783,15 @@ export async function readProjectUsageDashboard(
     }),
   );
 
+  // Use the non-future elapsed span so widening `to` outward to the next UTC
+  // midnight does not depress callsPerHour with unelapsed future hours.
+  const effectiveEndMs = Math.min(
+    alignedTo.getTime(),
+    Math.max(input.to.getTime(), alignedFrom.getTime() + HOUR_MS),
+  );
   const spanHours = Math.max(
     1,
-    (alignedTo.getTime() - alignedFrom.getTime()) / HOUR_MS,
+    (effectiveEndMs - alignedFrom.getTime()) / HOUR_MS,
   );
   const summaryMetrics = toDashboardMetrics(totalAgg);
   const totalPromptTokens =
@@ -884,7 +804,9 @@ export async function readProjectUsageDashboard(
     to: alignedTo.toISOString(),
     bucket: input.bucket,
     filters: { agentId, model },
+    availableModels: availableModelsResult.rows.map((row) => row.model_key),
     summary: {
+      runsStarted: totalAgg.runs_started,
       callsPerHour: totalAgg.model_calls / spanHours,
       averageCallMs:
         totalAgg.model_calls > 0 && totalAgg.duration_ms > 0

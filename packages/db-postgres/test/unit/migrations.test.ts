@@ -1323,5 +1323,25 @@ test("project usage rollups migration creates sharded hourly and daily tables wi
     sql,
     /CREATE TRIGGER model_invocations_usage_rollup\nAFTER INSERT ON oao\.model_invocations/u,
   );
-  assert.doesNotMatch(sql, /DROP TABLE|DELETE FROM/u);
+  // Every FORCE RLS relaxation for the cross-tenant backfill is undone in the same migration.
+  for (const table of [
+    "model_invocations",
+    "runs",
+    "agent_versions",
+    "model_usage_hourly",
+    "model_usage_daily",
+  ]) {
+    assert.match(
+      sql,
+      new RegExp(`ALTER TABLE oao\\.${table} NO FORCE ROW LEVEL SECURITY`, "u"),
+    );
+    assert.match(
+      sql,
+      new RegExp(
+        `ALTER TABLE oao\\.${table} NO FORCE ROW LEVEL SECURITY[\\s\\S]*ALTER TABLE oao\\.${table} FORCE ROW LEVEL SECURITY`,
+        "u",
+      ),
+    );
+  }
+  assert.doesNotMatch(sql, /DROP TABLE|DELETE FROM|BYPASSRLS/u);
 });

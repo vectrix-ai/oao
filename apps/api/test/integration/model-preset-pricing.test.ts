@@ -563,9 +563,9 @@ test(
 
     const hourlyDashboard = await get<{
       bucket: string;
+      availableModels: string[];
       summary: {
-        runCount: number;
-        activeSessions: number;
+        runsStarted: number;
         modelCalls: number;
         unpricedCalls: number;
         cacheReadTokens: number;
@@ -576,7 +576,12 @@ test(
       };
       series: { bucketStart: string; modelCalls: number }[];
       byCacheTtl: { ttl: string; modelCalls: number }[];
-      byAgent: { agentId: string; agentName: string; modelCalls: number }[];
+      byAgent: {
+        agentId: string;
+        agentName: string;
+        runsStarted: number;
+        modelCalls: number;
+      }[];
       byModel: {
         modelPreset: string | null;
         model: string;
@@ -586,8 +591,9 @@ test(
       `/usage/dashboard?from=2026-11-04T10:00:00.000Z&to=2026-11-04T13:00:00.000Z&bucket=hour`,
     );
     assert.equal(hourlyDashboard.bucket, "hour");
+    assert.deepEqual(hourlyDashboard.availableModels, ["test-model"]);
     assert.equal(hourlyDashboard.summary.modelCalls, 4);
-    assert.equal(hourlyDashboard.summary.runCount, 2);
+    assert.equal(hourlyDashboard.summary.runsStarted, 2);
     assert.equal(hourlyDashboard.summary.unpricedCalls, 1);
     assert.equal(
       hourlyDashboard.summary.costMicrounits,
