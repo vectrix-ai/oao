@@ -351,7 +351,11 @@ A URL without a project, such as `/` or an older `/sessions/<sessionId>`
 link, opens in the signed-in person's home project: the project they last
 opened. The console remembers it with `POST /auth/switch-project`, which
 verifies membership and sets an `oao_active_project` cookie; requests outside
-a project path, such as `GET /v1/context`, use that project. Every request
+a project path, such as `GET /v1/context`, use that project. A console tab
+that shows a project sends its ID in the `x-oao-project-id` header, so a
+request whose path names no project, such as deleting another project, acts
+from that tab's project instead of the shared cookie; the API checks
+membership of that project the same way and answers `403` when it fails. Every request
 re-resolves the principal, so revoked membership or a deleted project falls
 back to the session's own project, and logout clears the cookie. For WorkOS
 bearer identities provisioned into several projects, a request without a

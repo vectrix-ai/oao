@@ -168,6 +168,21 @@ test("a signed-in person acts in the project the URL addresses when they are a m
     headers: { "idempotency-key": "delete-member-project" },
   });
   assert.deepEqual(lookups, [otherProject, memberProject]);
+
+  // A console tab names the project it works in for such requests, so the
+  // delete acts from that project, not from the shared home-project cookie.
+  await app.request(`/v1/projects/${otherProject}`, {
+    method: "DELETE",
+    headers: {
+      "idempotency-key": "delete-other-project",
+      "x-oao-project-id": memberProject,
+    },
+  });
+  assert.deepEqual(lookups, [otherProject, memberProject, memberProject]);
+  const refusedTab = await app.request("/v1/context", {
+    headers: { "x-oao-project-id": otherProject },
+  });
+  assert.equal(refusedTab.status, 403);
 });
 
 test("route tenant scope refuses a project the user is not a member of", async () => {

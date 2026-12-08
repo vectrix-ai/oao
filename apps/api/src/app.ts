@@ -308,6 +308,20 @@ export function addressedProject(
     ?.toLowerCase();
 }
 
+/**
+ * The project a console tab works in, for a request whose path names none
+ * (deleting a project, organization pages). It keeps tabs on different
+ * projects from acting through the one shared home-project cookie.
+ */
+export const ACTING_PROJECT_HEADER = "x-oao-project-id";
+
+function actingProject(request: Request): string | undefined {
+  const value = request.headers.get(ACTING_PROJECT_HEADER)?.trim();
+  return value && /^[0-9a-f-]{36}$/iu.test(value)
+    ? value.toLowerCase()
+    : undefined;
+}
+
 function assertProject(c: ApiContext): Principal {
   const value = principal(c);
   if (value.projectId !== c.req.param("projectId"))
@@ -2329,9 +2343,10 @@ export function createApiApp(dependencies: ApiDependencies): Hono<{
   };
 
   /**
-   * A signed-in person acts in the project the URL addresses, so each
-   * console tab works in its own project. Outside a project path, the
-   * oao_active_project cookie picks the project they last opened.
+   * A signed-in person acts in the project the URL addresses, or the
+   * x-oao-project-id header names, so each console tab works in its own
+   * project. Otherwise the oao_active_project cookie picks the project they
+   * last opened.
    */
   const applyAddressedProject = async (
     request: Request,
@@ -2339,7 +2354,8 @@ export function createApiApp(dependencies: ApiDependencies): Hono<{
   ): Promise<Principal> => {
     if (authenticated.kind !== "human" || authenticated.projectRestricted)
       return authenticated;
-    const addressed = addressedProject(request.method, request.url);
+    const addressed =
+      addressedProject(request.method, request.url) ?? actingProject(request);
     if (!addressed) return applyActiveProjectCookie(request, authenticated);
     if (addressed === authenticated.projectId) return authenticated;
     const resolved = await dependencies.store.resolveProjectPrincipal(

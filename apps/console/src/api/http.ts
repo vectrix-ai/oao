@@ -1583,8 +1583,14 @@ export class HttpConsoleApi implements ConsoleApi {
     path: string,
     init: RequestInit = {},
     allowRefresh = true,
+    inTabProject = true,
   ): Promise<T> {
-    const response = await this.#response(path, init, allowRefresh);
+    const response = await this.#response(
+      path,
+      init,
+      allowRefresh,
+      inTabProject,
+    );
     if (response.status === 204) return undefined as T;
     return (await response.json()) as T;
   }
@@ -1593,6 +1599,7 @@ export class HttpConsoleApi implements ConsoleApi {
     path: string,
     init: RequestInit = {},
     allowRefresh = true,
+    inTabProject = true,
   ): Promise<Response> {
     const token = await this.#getAccessToken();
     const method = (init.method ?? "GET").toUpperCase();
@@ -1607,6 +1614,12 @@ export class HttpConsoleApi implements ConsoleApi {
           ? { "idempotency-key": idempotencyKey() }
           : {}),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
+        // Requests whose path names no project (deleting a project,
+        // organization pages) act in this tab's project, not in the home
+        // project another tab may have changed. Sign-in calls stay neutral.
+        ...(this.#projectId && inTabProject && !path.startsWith("/auth/")
+          ? { "x-oao-project-id": this.#projectId }
+          : {}),
         ...init.headers,
       },
     });
@@ -1630,7 +1643,7 @@ export class HttpConsoleApi implements ConsoleApi {
       if (this.#authProvider === "workos" && path !== "/auth/login") {
         if (error.status === 401 && allowRefresh && path !== "/auth/refresh") {
           if (await this.#refreshSession())
-            return this.#response(path, init, false);
+            return this.#response(path, init, false, inTabProject);
           return this.#startWorkOsLogin(error);
         }
         if (hasMismatchedWorkOsOrigin(error))
@@ -1704,6 +1717,10 @@ export class HttpConsoleApi implements ConsoleApi {
       projectId
         ? `/projects/${encodeURIComponent(projectId)}/context`
         : "/context",
+      {},
+      true,
+      // The home context is the cookie's project, whatever this tab shows.
+      false,
     );
     if (
       response.authProvider === "development" ||

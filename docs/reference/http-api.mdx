@@ -97,8 +97,10 @@ Organization and project reads expose the PostgreSQL-authoritative tenant.
 `GET /projects` lists every project of the authenticated organization,
 projects can be created and deleted through the API. A signed-in person acts
 in the project that a `/projects/{projectId}/…` path names when they are a
-member of it, and gets `403` when they are not; `POST /auth/switch-project`
-sets the home project that paths without a project use.
+member of it, and gets `403` when they are not. For a path without a project,
+the `x-oao-project-id` header names the project to act from, with the same
+membership check; without it, the home project set by
+`POST /auth/switch-project` applies. API keys ignore the header.
 
 | Method   | Path                                                            | Purpose                                                                      |
 | -------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------- |
