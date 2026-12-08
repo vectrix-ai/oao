@@ -42,6 +42,8 @@ import type {
   CreateModelPresetInput,
   ModelPresetLimits,
   ModelPresetPrice,
+  ProjectUsageDashboard,
+  ProjectUsageDashboardQuery,
   SessionUsage,
   SetModelPresetLimitsInput,
   SetModelPresetPriceInput,
@@ -2945,6 +2947,323 @@ export class DemoConsoleApi implements ConsoleApi {
         },
       ],
       byModel: [],
+    };
+  }
+
+  async getProjectUsageDashboard(
+    query: ProjectUsageDashboardQuery = {},
+  ): Promise<ProjectUsageDashboard> {
+    this.#guard();
+    const hourMs = 3_600_000;
+    const dayMs = 86_400_000;
+    const rawTo = query.to ? new Date(query.to) : new Date();
+    const rawFrom = query.from
+      ? new Date(query.from)
+      : new Date(rawTo.getTime() - 7 * dayMs);
+    const spanMs = Math.max(hourMs, rawTo.getTime() - rawFrom.getTime());
+    const bucket = query.bucket ?? (spanMs <= 72 * hourMs ? "hour" : "day");
+    const stepMs = bucket === "hour" ? hourMs : dayMs;
+    const alignedFrom = new Date(
+      Math.floor(rawFrom.getTime() / stepMs) * stepMs,
+    );
+    const alignedTo = new Date(
+      Math.max(
+        alignedFrom.getTime() + stepMs,
+        Math.ceil(rawTo.getTime() / stepMs) * stepMs,
+      ),
+    );
+    const bucketCount = Math.min(
+      744,
+      Math.max(
+        1,
+        Math.round((alignedTo.getTime() - alignedFrom.getTime()) / stepMs),
+      ),
+    );
+
+    const profiles = [
+      {
+        agentId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        agentName: "Support operator",
+        modelPreset: "claude-sonnet-4-6-zdr-v1",
+        model: "anthropic/claude-sonnet-4.6",
+        ttl: "1h" as const,
+        callsPerHour: 1120,
+        runsPerHour: 280,
+        sessionsPerHour: 240,
+        failedRate: 0.008,
+        inputPerCall: 340,
+        cacheReadPerCall: 11_400,
+        cacheWritePerCall: 950,
+        outputPerCall: 290,
+        inputUsd: 3,
+        cacheReadUsd: 0.3,
+        cacheWriteUsd: 6,
+        outputUsd: 15,
+        avgMs: 1_420,
+      },
+      {
+        agentId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        agentName: "Document analyst",
+        modelPreset: "claude-sonnet-4-6-zdr-v1",
+        model: "anthropic/claude-sonnet-4.6",
+        ttl: "default" as const,
+        callsPerHour: 640,
+        runsPerHour: 190,
+        sessionsPerHour: 170,
+        failedRate: 0.012,
+        inputPerCall: 1_150,
+        cacheReadPerCall: 6_200,
+        cacheWritePerCall: 2_800,
+        outputPerCall: 410,
+        inputUsd: 3,
+        cacheReadUsd: 0.3,
+        cacheWriteUsd: 3.75,
+        outputUsd: 15,
+        avgMs: 2_180,
+      },
+      {
+        agentId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        agentName: "Order triage",
+        modelPreset: "gpt-6-1-sol-v1",
+        model: "openai/gpt-6.1-sol",
+        ttl: "12h" as const,
+        callsPerHour: 890,
+        runsPerHour: 310,
+        sessionsPerHour: 295,
+        failedRate: 0.004,
+        inputPerCall: 260,
+        cacheReadPerCall: 8_900,
+        cacheWritePerCall: 620,
+        outputPerCall: 185,
+        inputUsd: 2,
+        cacheReadUsd: 0.2,
+        cacheWriteUsd: 5,
+        outputUsd: 10,
+        avgMs: 960,
+      },
+    ].filter(
+      (profile) =>
+        (!query.agentId || profile.agentId === query.agentId) &&
+        (!query.model || profile.model === query.model),
+    );
+
+    const hoursPerBucket = bucket === "hour" ? 1 : 24;
+    const makeEmpty = () => ({
+      runCount: 0,
+      activeSessions: 0,
+      modelCalls: 0,
+      failedCalls: 0,
+      inputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      outputTokens: 0,
+      costMicrounits: 0,
+      inputMicrounits: 0,
+      cacheReadMicrounits: 0,
+      cacheWriteMicrounits: 0,
+      outputMicrounits: 0,
+      estimatedCacheSavingsMicrounits: 0,
+      durationMs: 0,
+      unpricedCalls: 0,
+    });
+    const addSample = (
+      target: ReturnType<typeof makeEmpty>,
+      profile: (typeof profiles)[number],
+      scale: number,
+    ) => {
+      const calls = Math.round(profile.callsPerHour * hoursPerBucket * scale);
+      const runs = Math.round(profile.runsPerHour * hoursPerBucket * scale);
+      const sessions = Math.round(
+        profile.sessionsPerHour * hoursPerBucket * scale,
+      );
+      const failed = Math.round(calls * profile.failedRate);
+      const inputTokens = calls * profile.inputPerCall;
+      const cacheReadTokens = calls * profile.cacheReadPerCall;
+      const cacheWriteTokens = calls * profile.cacheWritePerCall;
+      const outputTokens = calls * profile.outputPerCall;
+      const inputMicrounits = Math.round(inputTokens * profile.inputUsd);
+      const cacheReadMicrounits = Math.round(
+        cacheReadTokens * profile.cacheReadUsd,
+      );
+      const cacheWriteMicrounits = Math.round(
+        cacheWriteTokens * profile.cacheWriteUsd,
+      );
+      const outputMicrounits = Math.round(outputTokens * profile.outputUsd);
+      const costMicrounits =
+        inputMicrounits +
+        cacheReadMicrounits +
+        cacheWriteMicrounits +
+        outputMicrounits;
+      const uncachedPrompt = Math.round(
+        (cacheReadTokens + cacheWriteTokens) * profile.inputUsd,
+      );
+      const savings =
+        uncachedPrompt - (cacheReadMicrounits + cacheWriteMicrounits);
+      target.runCount += runs;
+      target.activeSessions += sessions;
+      target.modelCalls += calls;
+      target.failedCalls += failed;
+      target.inputTokens += inputTokens;
+      target.cacheReadTokens += cacheReadTokens;
+      target.cacheWriteTokens += cacheWriteTokens;
+      target.outputTokens += outputTokens;
+      target.costMicrounits += costMicrounits;
+      target.inputMicrounits += inputMicrounits;
+      target.cacheReadMicrounits += cacheReadMicrounits;
+      target.cacheWriteMicrounits += cacheWriteMicrounits;
+      target.outputMicrounits += outputMicrounits;
+      target.estimatedCacheSavingsMicrounits += savings;
+      target.durationMs += calls * profile.avgMs;
+    };
+    const finalize = (agg: ReturnType<typeof makeEmpty>) => {
+      const totalPromptTokens =
+        agg.inputTokens + agg.cacheReadTokens + agg.cacheWriteTokens;
+      return {
+        runCount: agg.runCount,
+        activeSessions: agg.activeSessions,
+        modelCalls: agg.modelCalls,
+        failedCalls: agg.failedCalls,
+        inputTokens: agg.inputTokens,
+        cacheReadTokens: agg.cacheReadTokens,
+        cacheWriteTokens: agg.cacheWriteTokens,
+        outputTokens: agg.outputTokens,
+        cacheHitRate:
+          totalPromptTokens > 0
+            ? agg.cacheReadTokens / totalPromptTokens
+            : null,
+        costMicrounits: agg.costMicrounits,
+        costByKind: {
+          inputMicrounits: agg.inputMicrounits,
+          cacheReadMicrounits: agg.cacheReadMicrounits,
+          cacheWriteMicrounits: agg.cacheWriteMicrounits,
+          outputMicrounits: agg.outputMicrounits,
+        },
+        estimatedCacheSavingsMicrounits:
+          agg.modelCalls > 0 ? agg.estimatedCacheSavingsMicrounits : null,
+        unpricedCalls: agg.unpricedCalls,
+      };
+    };
+
+    const totalAgg = makeEmpty();
+    const byTtlMap = new Map<
+      "default" | "1h" | "12h" | "24h",
+      ReturnType<typeof makeEmpty>
+    >();
+    const byAgentMap = new Map<
+      string,
+      { agentId: string; agentName: string; agg: ReturnType<typeof makeEmpty> }
+    >();
+    const byModelMap = new Map<
+      string,
+      {
+        modelPreset: string | null;
+        model: string;
+        agg: ReturnType<typeof makeEmpty>;
+      }
+    >();
+
+    const series: ProjectUsageDashboard["series"] = [];
+    for (let i = 0; i < bucketCount; i++) {
+      const bucketDate = new Date(alignedFrom.getTime() + i * stepMs);
+      const wave = 0.72 + 0.52 * Math.abs(Math.sin((i + 1) * 0.55));
+      const pointAgg = makeEmpty();
+      for (const profile of profiles) {
+        addSample(pointAgg, profile, wave);
+        addSample(totalAgg, profile, wave);
+        const ttlAgg = byTtlMap.get(profile.ttl) ?? makeEmpty();
+        addSample(ttlAgg, profile, wave);
+        byTtlMap.set(profile.ttl, ttlAgg);
+        const agentEntry = byAgentMap.get(profile.agentId) ?? {
+          agentId: profile.agentId,
+          agentName: profile.agentName,
+          agg: makeEmpty(),
+        };
+        addSample(agentEntry.agg, profile, wave);
+        byAgentMap.set(profile.agentId, agentEntry);
+        const modelKey = `${profile.modelPreset}\u0000${profile.model}`;
+        const modelEntry = byModelMap.get(modelKey) ?? {
+          modelPreset: profile.modelPreset,
+          model: profile.model,
+          agg: makeEmpty(),
+        };
+        addSample(modelEntry.agg, profile, wave);
+        byModelMap.set(modelKey, modelEntry);
+      }
+      const iso = bucketDate.toISOString();
+      series.push({
+        bucketStart: iso,
+        label:
+          bucket === "hour"
+            ? `${iso.slice(0, 13).replace("T", " ")}:00`
+            : iso.slice(0, 10),
+        ...finalize(pointAgg),
+      });
+    }
+
+    const totalHours = Math.max(
+      1,
+      (alignedTo.getTime() - alignedFrom.getTime()) / hourMs,
+    );
+    const summaryMetrics = finalize(totalAgg);
+    const totalPromptTokens =
+      totalAgg.inputTokens +
+      totalAgg.cacheReadTokens +
+      totalAgg.cacheWriteTokens;
+
+    return {
+      from: alignedFrom.toISOString(),
+      to: alignedTo.toISOString(),
+      bucket,
+      filters: {
+        agentId: query.agentId ?? null,
+        model: query.model ?? null,
+      },
+      summary: {
+        callsPerHour: totalAgg.modelCalls / totalHours,
+        averageCallMs:
+          totalAgg.modelCalls > 0
+            ? Math.round(totalAgg.durationMs / totalAgg.modelCalls)
+            : null,
+        totalPromptTokens,
+        ...summaryMetrics,
+      },
+      series,
+      byCacheTtl: (["default", "1h", "12h", "24h"] as const).flatMap((ttl) => {
+        const agg = byTtlMap.get(ttl);
+        if (!agg || agg.modelCalls === 0) return [];
+        const promptTokens =
+          agg.inputTokens + agg.cacheReadTokens + agg.cacheWriteTokens;
+        return [
+          {
+            ttl,
+            modelCalls: agg.modelCalls,
+            inputTokens: agg.inputTokens,
+            cacheReadTokens: agg.cacheReadTokens,
+            cacheWriteTokens: agg.cacheWriteTokens,
+            outputTokens: agg.outputTokens,
+            cacheHitRate:
+              promptTokens > 0 ? agg.cacheReadTokens / promptTokens : null,
+            costMicrounits: agg.costMicrounits,
+            cacheWriteCostMicrounits: agg.cacheWriteMicrounits,
+            estimatedCacheSavingsMicrounits:
+              agg.estimatedCacheSavingsMicrounits,
+          },
+        ];
+      }),
+      byAgent: [...byAgentMap.values()]
+        .map((entry) => ({
+          agentId: entry.agentId,
+          agentName: entry.agentName,
+          ...finalize(entry.agg),
+        }))
+        .sort((a, b) => b.costMicrounits - a.costMicrounits),
+      byModel: [...byModelMap.values()]
+        .map((entry) => ({
+          modelPreset: entry.modelPreset,
+          model: entry.model,
+          ...finalize(entry.agg),
+        }))
+        .sort((a, b) => b.costMicrounits - a.costMicrounits),
     };
   }
 

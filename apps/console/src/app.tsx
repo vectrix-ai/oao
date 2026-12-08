@@ -13,6 +13,7 @@ import { SkillDetailPage, SkillsPage } from "./pages/skills";
 import { SettingsPage } from "./pages/settings";
 import { StorageBrowserPage } from "./pages/storage-browser";
 import { McpPage } from "./pages/mcp";
+import { UsageDashboardPage } from "./pages/usage";
 
 export function ConsoleApp({
   api,
@@ -37,6 +38,7 @@ export function ConsoleApp({
         <Route path="skills" element={<SkillsPage />} />
         <Route path="skills/:skillId" element={<SkillDetailPage />} />
         <Route path="models" element={<ModelsPage />} />
+        <Route path="usage" element={<UsageDashboardPage />} />
         <Route path="sessions" element={<SessionsPage />} />
         <Route path="sessions/:sessionId" element={<SessionDetailPage />} />
         <Route path="pending-work" element={<PendingWorkPage />} />

@@ -1,5 +1,6 @@
 import {
   Activity,
+  BarChart3,
   Box,
   BookOpen,
   Bot,
@@ -55,6 +56,7 @@ const navGroups: readonly {
   {
     label: "Observe",
     items: [
+      { to: "/usage", label: "Usage", icon: BarChart3 },
       { to: "/sessions", label: "Sessions", icon: Clock3 },
       {
         to: "/pending-work",

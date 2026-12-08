@@ -515,6 +515,147 @@ test(
     );
     assert.equal(badPeriod.status, 400);
 
+    // Insert one 1-hour-TTL invocation with inputUsdPerMillion to verify
+    // cache-savings and cache-TTL rollup dimensions alongside the default calls.
+    await pool.query(
+      `INSERT INTO oao.model_invocations (
+         organization_id,project_id,id,run_id,attempt,provider_key,model_key,status,
+         input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,
+         cost_microunits,safe_request,safe_response,started_at,completed_at,
+         usage_source,pricing_snapshot,provider_route
+       ) VALUES ($1,$2,$3,$4,3,'provider','test-model','completed',
+                 10,100,10000,1000,7020,'{}','{}',
+                 '2026-11-04T12:15:00.000Z','2026-11-04T12:15:02.000Z',
+                 'estimated',$5,'{}')`,
+      [
+        principal.organizationId,
+        principal.projectId,
+        randomUUID(),
+        first.run.id,
+        {
+          model: "test-model",
+          source: "preset_price",
+          inputUsdPerMillion: 2,
+          cacheWriteTtl: "1h",
+          costByKind: {
+            inputMicrounits: 20,
+            cacheReadMicrounits: 2_000,
+            cacheWriteMicrounits: 4_000,
+            outputMicrounits: 1_000,
+          },
+        },
+      ],
+    );
+
+    const byHour = await get<{
+      totals: { modelCalls: number };
+      data: { key: string; modelCalls: number }[];
+    }>(`/usage?${period}&groupBy=hour`);
+    assert.equal(byHour.totals.modelCalls, 4);
+    assert.deepEqual(
+      byHour.data.map((row) => [row.key, row.modelCalls]),
+      [
+        ["2026-11-04T12:00:00Z", 1],
+        ["2026-11-04T11:00:00Z", 1],
+        ["2026-11-04T10:00:00Z", 2],
+      ],
+    );
+
+    const hourlyDashboard = await get<{
+      bucket: string;
+      summary: {
+        runCount: number;
+        activeSessions: number;
+        modelCalls: number;
+        unpricedCalls: number;
+        cacheReadTokens: number;
+        cacheWriteTokens: number;
+        cacheHitRate: number | null;
+        costMicrounits: number;
+        estimatedCacheSavingsMicrounits: number | null;
+      };
+      series: { bucketStart: string; modelCalls: number }[];
+      byCacheTtl: { ttl: string; modelCalls: number }[];
+      byAgent: { agentId: string; agentName: string; modelCalls: number }[];
+      byModel: {
+        modelPreset: string | null;
+        model: string;
+        modelCalls: number;
+      }[];
+    }>(
+      `/usage/dashboard?from=2026-11-04T10:00:00.000Z&to=2026-11-04T13:00:00.000Z&bucket=hour`,
+    );
+    assert.equal(hourlyDashboard.bucket, "hour");
+    assert.equal(hourlyDashboard.summary.modelCalls, 4);
+    assert.equal(hourlyDashboard.summary.runCount, 2);
+    assert.equal(hourlyDashboard.summary.unpricedCalls, 1);
+    assert.equal(
+      hourlyDashboard.summary.costMicrounits,
+      2 * costMicrounits + 7_020,
+    );
+    assert.ok(
+      hourlyDashboard.summary.cacheHitRate !== null &&
+        hourlyDashboard.summary.cacheHitRate > 0.7,
+    );
+    // 11,000 cached+written tokens * $2/M = 22,000 microunits uncached vs 6,000 actual = 16,000 saved
+    // plus the two earlier preset_price calls (each: 111,985 * 2 - 74,155 = 149,815).
+    assert.equal(
+      hourlyDashboard.summary.estimatedCacheSavingsMicrounits,
+      16_000 + 2 * 149_815,
+    );
+    assert.equal(hourlyDashboard.series.length, 3);
+    assert.deepEqual(
+      hourlyDashboard.series.map((point) => [
+        point.bucketStart,
+        point.modelCalls,
+      ]),
+      [
+        ["2026-11-04T10:00:00.000Z", 2],
+        ["2026-11-04T11:00:00.000Z", 1],
+        ["2026-11-04T12:00:00.000Z", 1],
+      ],
+    );
+    assert.deepEqual(
+      hourlyDashboard.byCacheTtl.map((row) => [row.ttl, row.modelCalls]),
+      [
+        ["default", 3],
+        ["1h", 1],
+      ],
+    );
+    assert.deepEqual(
+      hourlyDashboard.byAgent.map((row) => [row.agentName, row.modelCalls]),
+      [
+        ["priced-agent", 3],
+        ["unpriced-agent", 1],
+      ],
+    );
+    const pricedAgentId = hourlyDashboard.byAgent[0]!.agentId;
+    const filteredDashboard = await get<{
+      filters: { agentId: string | null; model: string | null };
+      summary: { modelCalls: number; unpricedCalls: number };
+      series: { bucketStart: string; modelCalls: number }[];
+    }>(
+      `/usage/dashboard?from=2026-11-04T00:00:00.000Z&to=2026-11-05T00:00:00.000Z&bucket=day&agentId=${pricedAgentId}&model=test-model`,
+    );
+    assert.equal(filteredDashboard.filters.agentId, pricedAgentId);
+    assert.equal(filteredDashboard.filters.model, "test-model");
+    assert.equal(filteredDashboard.summary.modelCalls, 3);
+    assert.equal(filteredDashboard.summary.unpricedCalls, 0);
+    assert.equal(filteredDashboard.series.length, 1);
+
+    const badBucket = await app.request(
+      `${projectPath}/usage/dashboard?bucket=week`,
+    );
+    assert.equal(badBucket.status, 400);
+    const badHourlySpan = await app.request(
+      `${projectPath}/usage/dashboard?from=2026-09-01T00:00:00.000Z&to=2026-11-04T00:00:00.000Z&bucket=hour`,
+    );
+    assert.equal(badHourlySpan.status, 400);
+    const badAgentFilter = await app.request(
+      `${projectPath}/usage/dashboard?agentId=not-a-uuid`,
+    );
+    assert.equal(badAgentFilter.status, 400);
+
     // A project with prices can still be deleted: they go with its presets.
     const createdProject = await app.request(
       "/v1/projects",

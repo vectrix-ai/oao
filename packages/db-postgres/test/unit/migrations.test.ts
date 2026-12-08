@@ -1295,3 +1295,33 @@ test("prompt cache ttl migration adds the ttl column and allows OpenRouter API f
   assert.match(sql, /IN \('responses', 'anthropic-messages'\)/u);
   assert.doesNotMatch(sql, /DROP TABLE|DELETE FROM|UPDATE oao\./u);
 });
+
+test("project usage rollups migration creates sharded hourly and daily tables with RLS and backfill", async () => {
+  const sql = await readFile(
+    new URL("../../migrations/0072_project_usage_rollups.sql", import.meta.url),
+    "utf8",
+  );
+  assert.match(sql, /CREATE TABLE oao\.model_usage_hourly/u);
+  assert.match(sql, /CREATE TABLE oao\.model_usage_daily/u);
+  assert.match(
+    sql,
+    /shard smallint NOT NULL CHECK \(shard >= 0 AND shard < 4\)/u,
+  );
+  assert.match(
+    sql,
+    /CREATE POLICY tenant_isolation ON oao\.model_usage_hourly/u,
+  );
+  assert.match(
+    sql,
+    /CREATE POLICY tenant_isolation ON oao\.model_usage_daily/u,
+  );
+  assert.match(
+    sql,
+    /GRANT SELECT, INSERT, UPDATE ON oao\.model_usage_hourly, oao\.model_usage_daily TO oao_app/u,
+  );
+  assert.match(
+    sql,
+    /CREATE TRIGGER model_invocations_usage_rollup\nAFTER INSERT ON oao\.model_invocations/u,
+  );
+  assert.doesNotMatch(sql, /DROP TABLE|DELETE FROM/u);
+});

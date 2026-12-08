@@ -965,7 +965,8 @@ orchestration](/concepts/multi-agent-orchestration#safety-checks).
 | `GET`  | `/projects/{projectId}/sessions`                          | List sessions for the console or an integration.                    |
 | `GET`  | `/projects/{projectId}/sessions/{sessionId}`              | Get transcript, runs, timing, pending work, and safe debug records. |
 | `GET`  | `/projects/{projectId}/sessions/{sessionId}/usage`        | Get tokens, cost, and time of a session and its delegates.          |
-| `GET`  | `/projects/{projectId}/usage`                             | Get the project's model usage per day, agent, or model.             |
+| `GET`  | `/projects/{projectId}/usage`                             | Get the project's model usage per hour, day, agent, or model.       |
+| `GET`  | `/projects/{projectId}/usage/dashboard`                   | Get pre-aggregated project cost and prompt cache dashboard metrics. |
 | `GET`  | `/projects/{projectId}/sessions/{sessionId}/files`        | List files in the latest persisted workspace backup.                |
 | `GET`  | `/projects/{projectId}/sessions/{sessionId}/files/{path}` | Download one persisted workspace file.                              |
 | `POST` | `/projects/{projectId}/sessions/{sessionId}/runs`         | Submit a later message after the latest run settles.                |
@@ -1115,11 +1116,50 @@ from when the model requested it until the caller's result is committed, so it
 includes the time before the caller picked it up.
 
 `GET /usage` needs `session:read` and reports the project's model calls over a
-period. `from` and `to` are timestamps at most 366 days apart, defaulting to the
-last 30 days, and `groupBy` is `day` (UTC, the default), `agent`, or `model`. It
-returns `{ from, to, groupBy, totals, data }`, where each row in `data` has a `key`,
-a `label`, `sessionCount`, and the usage fields above. Sessions active in several
-rows count once in `totals`.
+period. `from` and `to` are timestamps at most 366 days apart (at most 31 days
+when `groupBy=hour`), defaulting to the last 30 days, and `groupBy` is `hour`
+(UTC), `day` (UTC, the default), `agent`, or `model`. It returns
+`{ from, to, groupBy, totals, data }`, where each row in `data` has a `key`, a
+`label`, `sessionCount`, and the usage fields above. Periods aligned to UTC day
+or hour boundaries read from pre-aggregated rollups so large projects do not
+scan raw model invocations; on those rollup-backed periods, `sessionCount`
+counts distinct active sessions per UTC day (or per UTC hour for
+`groupBy=hour`).
+
+`GET /usage/dashboard` needs `session:read` and powers the Console **Observe →
+Usage** dashboard. It always reads from incrementally maintained sharded hourly
+and daily rollups (`oao.model_usage_hourly` / `oao.model_usage_daily`) so reads
+stay fast even when thousands of agents run per hour.
+
+Query parameters:
+
+- `from`, `to`: ISO timestamps at most 366 days apart (default: last 7 days).
+  Aligned outward to UTC hour or day boundaries.
+- `bucket`: `hour` (default for spans ≤ 72 hours; allowed up to 31 days) or
+  `day` (default for spans > 72 hours; allowed up to 366 days).
+- `agentId` (optional UUID): filter all metrics, time series, and breakdowns to
+  one agent.
+- `model` (optional string): filter all metrics, time series, and breakdowns to
+  one `model` key (for example `anthropic/claude-sonnet-4.6`).
+
+Response shape:
+
+- `summary`: period totals (`runCount`, `activeSessions`, `modelCalls`,
+  `failedCalls`, `callsPerHour`, `averageCallMs`, `inputTokens`,
+  `cacheReadTokens`, `cacheWriteTokens`, `outputTokens`, `totalPromptTokens`,
+  `cacheHitRate`, `costMicrounits`, `costByKind`,
+  `estimatedCacheSavingsMicrounits`, `unpricedCalls`). `cacheHitRate` is
+  `cacheReadTokens / totalPromptTokens` (`null` when no prompt tokens were
+  recorded). `estimatedCacheSavingsMicrounits` is net savings compared against
+  uncached input rates after subtracting cache-write overhead (positive when
+  cache reads outweigh write premiums, negative on cold write-heavy traffic, or
+  `null` when input rates were unavailable).
+- `series`: gap-filled hourly or daily UTC buckets with the same cost, token,
+  hit-rate, and savings fields.
+- `byCacheTtl`: comparison across `default`, `1h`, `12h`, and `24h` prompt
+  cache lifetimes (`modelCalls`, token counts, `cacheHitRate`, `costMicrounits`,
+  `cacheWriteCostMicrounits`, `estimatedCacheSavingsMicrounits`).
+- `byAgent` and `byModel`: top 50 agents and models/presets by spend.
 
 A later turn accepts either `{ "message": "..." }` or the SDK-compatible
 `{ "redactedInput": "..." }`, plus the same optional `files` array used during

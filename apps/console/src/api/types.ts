@@ -11,7 +11,14 @@ import type {
   OpenRouterApiFormat,
   OpenRouterModelGenerationSettings,
   ProjectModelProvider,
+  ProjectUsageBucket,
+  ProjectUsageDashboard,
+  ProjectUsageDashboardAgentRow,
+  ProjectUsageDashboardCacheTtlRow,
+  ProjectUsageDashboardModelRow,
+  ProjectUsageDashboardSeriesPoint,
   PromptCacheTtl,
+  PromptCacheTtlBucket,
   ProjectSandboxProvider,
   ProjectStorageProvider,
   SandboxSnapshotEntry,
@@ -62,7 +69,14 @@ export type {
   OpenRouterApiFormat,
   OpenRouterModelGenerationSettings,
   ProjectModelProvider,
+  ProjectUsageBucket,
+  ProjectUsageDashboard,
+  ProjectUsageDashboardAgentRow,
+  ProjectUsageDashboardCacheTtlRow,
+  ProjectUsageDashboardModelRow,
+  ProjectUsageDashboardSeriesPoint,
   PromptCacheTtl,
+  PromptCacheTtlBucket,
   ProjectSandboxProvider,
   ProjectStorageProvider,
   SandboxSnapshotEntry,
@@ -91,6 +105,14 @@ export type {
   ConfigurationRestoreResult,
   SessionVersionResolution,
 };
+
+export interface ProjectUsageDashboardQuery {
+  readonly from?: string;
+  readonly to?: string;
+  readonly bucket?: ProjectUsageBucket;
+  readonly agentId?: string;
+  readonly model?: string;
+}
 
 export interface McpServerList {
   readonly data: readonly McpServer[];
@@ -976,6 +998,9 @@ export interface ConsoleApi {
     presetId: string,
     input: SetModelPresetLimitsInput,
   ): Promise<ModelPresetLimits>;
+  getProjectUsageDashboard(
+    query?: ProjectUsageDashboardQuery,
+  ): Promise<ProjectUsageDashboard>;
   getSettings(): Promise<SettingsData>;
   addMember(
     input:

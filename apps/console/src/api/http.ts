@@ -13,6 +13,8 @@ import type {
   CreateModelPresetInput,
   ModelPresetLimits,
   ModelPresetPrice,
+  ProjectUsageDashboard,
+  ProjectUsageDashboardQuery,
   SessionUsage,
   SetModelPresetLimitsInput,
   SetModelPresetPriceInput,
@@ -2051,6 +2053,21 @@ export class HttpConsoleApi implements ConsoleApi {
     this.#projectRequest<SessionUsage>(
       `/sessions/${encodeURIComponent(id)}/usage`,
     );
+
+  getProjectUsageDashboard = async (
+    query: ProjectUsageDashboardQuery = {},
+  ): Promise<ProjectUsageDashboard> => {
+    const params = new URLSearchParams();
+    if (query.from) params.set("from", query.from);
+    if (query.to) params.set("to", query.to);
+    if (query.bucket) params.set("bucket", query.bucket);
+    if (query.agentId) params.set("agentId", query.agentId);
+    if (query.model) params.set("model", query.model);
+    const qs = params.toString();
+    return this.#projectRequest<ProjectUsageDashboard>(
+      `/usage/dashboard${qs ? `?${qs}` : ""}`,
+    );
+  };
 
   getSessionFile = async (
     sessionId: string,

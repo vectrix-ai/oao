@@ -1,7 +1,14 @@
 import type {
   CostProvenance,
   ProjectUsage,
+  ProjectUsageBucket,
+  ProjectUsageDashboard,
+  ProjectUsageDashboardAgentRow,
+  ProjectUsageDashboardCacheTtlRow,
+  ProjectUsageDashboardModelRow,
+  ProjectUsageDashboardSeriesPoint,
   ProjectUsageGroup,
+  PromptCacheTtlBucket,
   SessionUsage,
 } from "@oao/contracts";
 import type { PgClient } from "@oao/db-postgres";
@@ -345,9 +352,55 @@ export async function readSessionUsage(
   };
 }
 
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+const DASHBOARD_BREAKDOWN_LIMIT = 50;
+const TTL_ORDER: readonly PromptCacheTtlBucket[] = [
+  "default",
+  "1h",
+  "12h",
+  "24h",
+];
+
+function isUtcHourBoundary(date: Date): boolean {
+  return date.getTime() % HOUR_MS === 0;
+}
+
+function isUtcDayBoundary(date: Date): boolean {
+  return date.getTime() % DAY_MS === 0;
+}
+
+function floorUtcHour(date: Date): Date {
+  return new Date(Math.floor(date.getTime() / HOUR_MS) * HOUR_MS);
+}
+
+function ceilUtcHour(date: Date): Date {
+  return new Date(Math.ceil(date.getTime() / HOUR_MS) * HOUR_MS);
+}
+
+function floorUtcDay(date: Date): Date {
+  return new Date(Math.floor(date.getTime() / DAY_MS) * DAY_MS);
+}
+
+function ceilUtcDay(date: Date): Date {
+  return new Date(Math.ceil(date.getTime() / DAY_MS) * DAY_MS);
+}
+
+function utcDayString(date: Date): string {
+  return date.toISOString().slice(0, 10);
+}
+
+function utcHourLabel(date: Date): string {
+  return `${date.toISOString().slice(0, 13).replace("T", " ")}:00`;
+}
+
 const GROUPS: Readonly<
   Record<ProjectUsageGroup, { readonly key: string; readonly label: string }>
 > = {
+  hour: {
+    key: `to_char(m.started_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:00:00Z')`,
+    label: `to_char(m.started_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:00:00Z')`,
+  },
   day: {
     key: `to_char(m.started_at AT TIME ZONE 'UTC','YYYY-MM-DD')`,
     label: `to_char(m.started_at AT TIME ZONE 'UTC','YYYY-MM-DD')`,
@@ -378,7 +431,16 @@ const FROM_INVOCATIONS = `FROM oao.model_invocations m
  WHERE m.organization_id=$1 AND m.project_id=$2
    AND m.started_at>=$3 AND m.started_at<$4`;
 
-/** A project's model usage over a period, one row per day, agent, or model. */
+const ROLLUP_USAGE_AGGREGATES = `COALESCE(sum(u.session_count),0)::float8 AS session_count,
+  COALESCE(sum(u.model_calls),0)::float8 AS model_calls,
+  COALESCE(sum(u.input_tokens),0)::float8 AS input_tokens,
+  COALESCE(sum(u.cache_read_tokens),0)::float8 AS cache_read_tokens,
+  COALESCE(sum(u.cache_write_tokens),0)::float8 AS cache_write_tokens,
+  COALESCE(sum(u.output_tokens),0)::float8 AS output_tokens,
+  COALESCE(sum(u.cost_microunits),0)::float8 AS cost_microunits,
+  COALESCE(sum(u.unpriced_calls),0)::float8 AS unpriced_calls`;
+
+/** A project's model usage over a period, one row per hour, day, agent, or model. */
 export async function readProjectUsage(
   transaction: PgClient,
   tenant: Tenant,
@@ -388,6 +450,86 @@ export async function readProjectUsage(
     readonly groupBy: ProjectUsageGroup;
   },
 ): Promise<ProjectUsage> {
+  const useDailyRollup =
+    input.groupBy !== "hour" &&
+    isUtcDayBoundary(input.from) &&
+    isUtcDayBoundary(input.to);
+  const useHourlyRollup =
+    !useDailyRollup &&
+    isUtcHourBoundary(input.from) &&
+    isUtcHourBoundary(input.to);
+
+  if (useDailyRollup || useHourlyRollup) {
+    const table = useDailyRollup
+      ? "oao.model_usage_daily"
+      : "oao.model_usage_hourly";
+    const timeCol = useDailyRollup ? "u.bucket_day" : "u.bucket_hour";
+    const values = useDailyRollup
+      ? [
+          tenant.organizationId,
+          tenant.projectId,
+          utcDayString(input.from),
+          utcDayString(input.to),
+        ]
+      : [tenant.organizationId, tenant.projectId, input.from, input.to];
+    const fromRollup = `FROM ${table} u
+      ${
+        input.groupBy === "agent"
+          ? `LEFT JOIN oao.agent_definitions d
+               ON d.organization_id=u.organization_id
+              AND d.project_id=u.project_id
+              AND d.id=u.agent_id`
+          : ""
+      }
+      WHERE u.organization_id=$1 AND u.project_id=$2
+        AND ${timeCol}>=${useDailyRollup ? "$3::date" : "$3"}
+        AND ${timeCol}<${useDailyRollup ? "$4::date" : "$4"}`;
+    const groupExpr =
+      input.groupBy === "hour"
+        ? {
+            key: `to_char(u.bucket_hour AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:00:00Z')`,
+            label: `to_char(u.bucket_hour AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:00:00Z')`,
+          }
+        : input.groupBy === "day"
+          ? {
+              key: useDailyRollup
+                ? `to_char(u.bucket_day,'YYYY-MM-DD')`
+                : `to_char(u.bucket_hour AT TIME ZONE 'UTC','YYYY-MM-DD')`,
+              label: useDailyRollup
+                ? `to_char(u.bucket_day,'YYYY-MM-DD')`
+                : `to_char(u.bucket_hour AT TIME ZONE 'UTC','YYYY-MM-DD')`,
+            }
+          : input.groupBy === "agent"
+            ? {
+                key: "u.agent_id::text",
+                label: "COALESCE(max(d.name), u.agent_id::text)",
+              }
+            : { key: "u.model_key", label: "u.model_key" };
+
+    const groups = await transaction.query(
+      `SELECT ${groupExpr.key} AS key,${groupExpr.label} AS label,${ROLLUP_USAGE_AGGREGATES}
+         ${fromRollup}
+        GROUP BY ${groupExpr.key}
+        ORDER BY ${
+          input.groupBy === "day" || input.groupBy === "hour"
+            ? "1 DESC"
+            : "cost_microunits DESC,1"
+        }`,
+      values,
+    );
+    const totals = await transaction.query(
+      `SELECT ${ROLLUP_USAGE_AGGREGATES} ${fromRollup}`,
+      values,
+    );
+    return {
+      from: input.from.toISOString(),
+      to: input.to.toISOString(),
+      groupBy: input.groupBy,
+      totals: publicValue(totals.rows[0]) as ProjectUsage["totals"],
+      data: groups.rows.map(publicValue) as unknown as ProjectUsage["data"],
+    };
+  }
+
   const values = [
     tenant.organizationId,
     tenant.projectId,
@@ -399,7 +541,11 @@ export async function readProjectUsage(
     `SELECT ${group.key} AS key,${group.label} AS label,${AGGREGATES}
        ${FROM_INVOCATIONS}
       GROUP BY ${group.key}
-      ORDER BY ${input.groupBy === "day" ? "1 DESC" : "cost_microunits DESC,1"}`,
+      ORDER BY ${
+        input.groupBy === "day" || input.groupBy === "hour"
+          ? "1 DESC"
+          : "cost_microunits DESC,1"
+      }`,
     values,
   );
   const totals = await transaction.query(
@@ -412,5 +558,344 @@ export async function readProjectUsage(
     groupBy: input.groupBy,
     totals: publicValue(totals.rows[0]) as ProjectUsage["totals"],
     data: groups.rows.map(publicValue) as unknown as ProjectUsage["data"],
+  };
+}
+
+interface RollupAggregateRow {
+  readonly run_count: number;
+  readonly session_count: number;
+  readonly model_calls: number;
+  readonly failed_calls: number;
+  readonly input_tokens: number;
+  readonly cache_read_tokens: number;
+  readonly cache_write_tokens: number;
+  readonly output_tokens: number;
+  readonly cost_microunits: number;
+  readonly unpriced_calls: number;
+  readonly priced_calls: number;
+  readonly cost_split_calls: number;
+  readonly input_cost_microunits: number;
+  readonly cache_read_cost_microunits: number;
+  readonly cache_write_cost_microunits: number;
+  readonly output_cost_microunits: number;
+  readonly estimated_cache_savings_microunits: number;
+  readonly cache_savings_calls: number;
+  readonly duration_ms: number;
+}
+
+const DASHBOARD_ROLLUP_COLUMNS = `
+  COALESCE(sum(u.run_count),0)::float8 AS run_count,
+  COALESCE(sum(u.session_count),0)::float8 AS session_count,
+  COALESCE(sum(u.model_calls),0)::float8 AS model_calls,
+  COALESCE(sum(u.failed_calls),0)::float8 AS failed_calls,
+  COALESCE(sum(u.input_tokens),0)::float8 AS input_tokens,
+  COALESCE(sum(u.cache_read_tokens),0)::float8 AS cache_read_tokens,
+  COALESCE(sum(u.cache_write_tokens),0)::float8 AS cache_write_tokens,
+  COALESCE(sum(u.output_tokens),0)::float8 AS output_tokens,
+  COALESCE(sum(u.cost_microunits),0)::float8 AS cost_microunits,
+  COALESCE(sum(u.unpriced_calls),0)::float8 AS unpriced_calls,
+  COALESCE(sum(u.priced_calls),0)::float8 AS priced_calls,
+  COALESCE(sum(u.cost_split_calls),0)::float8 AS cost_split_calls,
+  COALESCE(sum(u.input_cost_microunits),0)::float8 AS input_cost_microunits,
+  COALESCE(sum(u.cache_read_cost_microunits),0)::float8 AS cache_read_cost_microunits,
+  COALESCE(sum(u.cache_write_cost_microunits),0)::float8 AS cache_write_cost_microunits,
+  COALESCE(sum(u.output_cost_microunits),0)::float8 AS output_cost_microunits,
+  COALESCE(sum(u.estimated_cache_savings_microunits),0)::float8 AS estimated_cache_savings_microunits,
+  COALESCE(sum(u.cache_savings_calls),0)::float8 AS cache_savings_calls,
+  COALESCE(sum(u.duration_ms),0)::float8 AS duration_ms`;
+
+function toDashboardMetrics(row: RollupAggregateRow) {
+  const totalPromptTokens =
+    row.input_tokens + row.cache_read_tokens + row.cache_write_tokens;
+  const cacheHitRate =
+    totalPromptTokens > 0 ? row.cache_read_tokens / totalPromptTokens : null;
+  const costByKind: CostByKind | null =
+    row.priced_calls === row.cost_split_calls
+      ? {
+          inputMicrounits: row.input_cost_microunits,
+          cacheReadMicrounits: row.cache_read_cost_microunits,
+          cacheWriteMicrounits: row.cache_write_cost_microunits,
+          outputMicrounits: row.output_cost_microunits,
+        }
+      : null;
+  const estimatedCacheSavingsMicrounits =
+    row.cache_savings_calls > 0 ? row.estimated_cache_savings_microunits : null;
+  return {
+    runCount: row.run_count,
+    activeSessions: row.session_count,
+    modelCalls: row.model_calls,
+    failedCalls: row.failed_calls,
+    inputTokens: row.input_tokens,
+    cacheReadTokens: row.cache_read_tokens,
+    cacheWriteTokens: row.cache_write_tokens,
+    outputTokens: row.output_tokens,
+    cacheHitRate,
+    costMicrounits: row.cost_microunits,
+    costByKind,
+    estimatedCacheSavingsMicrounits,
+    unpricedCalls: row.unpriced_calls,
+  };
+}
+
+const ZERO_ROLLUP: RollupAggregateRow = {
+  run_count: 0,
+  session_count: 0,
+  model_calls: 0,
+  failed_calls: 0,
+  input_tokens: 0,
+  cache_read_tokens: 0,
+  cache_write_tokens: 0,
+  output_tokens: 0,
+  cost_microunits: 0,
+  unpriced_calls: 0,
+  priced_calls: 0,
+  cost_split_calls: 0,
+  input_cost_microunits: 0,
+  cache_read_cost_microunits: 0,
+  cache_write_cost_microunits: 0,
+  output_cost_microunits: 0,
+  estimated_cache_savings_microunits: 0,
+  cache_savings_calls: 0,
+  duration_ms: 0,
+};
+
+/**
+ * Reads pre-aggregated project cost and prompt cache metrics directly from
+ * `oao.model_usage_hourly` or `oao.model_usage_daily` (never scanning raw
+ * `oao.model_invocations`), scaling cleanly to thousands of agents per hour.
+ */
+export async function readProjectUsageDashboard(
+  transaction: PgClient,
+  tenant: Tenant,
+  input: {
+    readonly from: Date;
+    readonly to: Date;
+    readonly bucket: ProjectUsageBucket;
+    readonly agentId?: string | null;
+    readonly model?: string | null;
+  },
+): Promise<ProjectUsageDashboard> {
+  const isHourly = input.bucket === "hour";
+  const alignedFrom = isHourly
+    ? floorUtcHour(input.from)
+    : floorUtcDay(input.from);
+  const rawAlignedTo = isHourly ? ceilUtcHour(input.to) : ceilUtcDay(input.to);
+  const stepMs = isHourly ? HOUR_MS : DAY_MS;
+  const alignedTo =
+    rawAlignedTo.getTime() <= alignedFrom.getTime()
+      ? new Date(alignedFrom.getTime() + stepMs)
+      : rawAlignedTo;
+
+  const table = isHourly ? "oao.model_usage_hourly" : "oao.model_usage_daily";
+  const timeCol = isHourly ? "u.bucket_hour" : "u.bucket_day";
+  const params: unknown[] = [
+    tenant.organizationId,
+    tenant.projectId,
+    isHourly ? alignedFrom : utcDayString(alignedFrom),
+    isHourly ? alignedTo : utcDayString(alignedTo),
+  ];
+  const conditions = [
+    "u.organization_id=$1",
+    "u.project_id=$2",
+    `${timeCol}>=${isHourly ? "$3" : "$3::date"}`,
+    `${timeCol}<${isHourly ? "$4" : "$4::date"}`,
+  ];
+  const agentId = input.agentId ?? null;
+  const model = input.model ?? null;
+  if (agentId) {
+    params.push(agentId);
+    conditions.push(`u.agent_id=$${params.length}`);
+  }
+  if (model) {
+    params.push(model);
+    conditions.push(`u.model_key=$${params.length}`);
+  }
+  const where = `WHERE ${conditions.join(" AND ")}`;
+
+  const seriesResult = await transaction.query<
+    RollupAggregateRow & { readonly bucket_start: string }
+  >(
+    `SELECT ${
+      isHourly
+        ? `to_char(u.bucket_hour AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:00:00.000Z')`
+        : `to_char(u.bucket_day,'YYYY-MM-DD') || 'T00:00:00.000Z'`
+    } AS bucket_start,${DASHBOARD_ROLLUP_COLUMNS}
+       FROM ${table} u
+       ${where}
+      GROUP BY ${timeCol}
+      ORDER BY ${timeCol} ASC`,
+    params,
+  );
+  const ttlResult = await transaction.query<
+    RollupAggregateRow & { readonly cache_write_ttl: PromptCacheTtlBucket }
+  >(
+    `SELECT u.cache_write_ttl,${DASHBOARD_ROLLUP_COLUMNS}
+       FROM ${table} u
+       ${where}
+      GROUP BY u.cache_write_ttl`,
+    params,
+  );
+  const agentResult = await transaction.query<
+    RollupAggregateRow & {
+      readonly agent_id: string;
+      readonly agent_name: string;
+    }
+  >(
+    `SELECT u.agent_id,
+            COALESCE(max(d.name), u.agent_id::text) AS agent_name,
+            ${DASHBOARD_ROLLUP_COLUMNS}
+       FROM ${table} u
+       LEFT JOIN oao.agent_definitions d
+         ON d.organization_id=u.organization_id
+        AND d.project_id=u.project_id
+        AND d.id=u.agent_id
+       ${where}
+      GROUP BY u.agent_id
+      ORDER BY cost_microunits DESC, model_calls DESC, u.agent_id ASC
+      LIMIT ${DASHBOARD_BREAKDOWN_LIMIT}`,
+    params,
+  );
+  const modelResult = await transaction.query<
+    RollupAggregateRow & {
+      readonly model_preset: string | null;
+      readonly model_key: string;
+    }
+  >(
+    `SELECT NULLIF(u.model_preset, '') AS model_preset,
+            u.model_key,
+            ${DASHBOARD_ROLLUP_COLUMNS}
+       FROM ${table} u
+       ${where}
+      GROUP BY u.model_preset, u.model_key
+      ORDER BY cost_microunits DESC, model_calls DESC, u.model_key ASC
+      LIMIT ${DASHBOARD_BREAKDOWN_LIMIT}`,
+    params,
+  );
+
+  // Every rollup row has a cache_write_ttl in ('default','1h','12h','24h'), so
+  // summing ttlResult yields the exact period summary with no extra DB query.
+  const totalAgg: {
+    -readonly [K in keyof RollupAggregateRow]: number;
+  } = { ...ZERO_ROLLUP };
+  const ttlByKey = new Map<PromptCacheTtlBucket, RollupAggregateRow>();
+  for (const row of ttlResult.rows) {
+    ttlByKey.set(row.cache_write_ttl, row);
+    totalAgg.run_count += row.run_count;
+    totalAgg.session_count += row.session_count;
+    totalAgg.model_calls += row.model_calls;
+    totalAgg.failed_calls += row.failed_calls;
+    totalAgg.input_tokens += row.input_tokens;
+    totalAgg.cache_read_tokens += row.cache_read_tokens;
+    totalAgg.cache_write_tokens += row.cache_write_tokens;
+    totalAgg.output_tokens += row.output_tokens;
+    totalAgg.cost_microunits += row.cost_microunits;
+    totalAgg.unpriced_calls += row.unpriced_calls;
+    totalAgg.priced_calls += row.priced_calls;
+    totalAgg.cost_split_calls += row.cost_split_calls;
+    totalAgg.input_cost_microunits += row.input_cost_microunits;
+    totalAgg.cache_read_cost_microunits += row.cache_read_cost_microunits;
+    totalAgg.cache_write_cost_microunits += row.cache_write_cost_microunits;
+    totalAgg.output_cost_microunits += row.output_cost_microunits;
+    totalAgg.estimated_cache_savings_microunits +=
+      row.estimated_cache_savings_microunits;
+    totalAgg.cache_savings_calls += row.cache_savings_calls;
+    totalAgg.duration_ms += row.duration_ms;
+  }
+
+  const seriesByStart = new Map(
+    seriesResult.rows.map((row) => [row.bucket_start, row]),
+  );
+  const series: ProjectUsageDashboardSeriesPoint[] = [];
+  for (
+    let cursor = alignedFrom.getTime();
+    cursor < alignedTo.getTime();
+    cursor += stepMs
+  ) {
+    const bucketDate = new Date(cursor);
+    const bucketStart = bucketDate.toISOString();
+    const row = seriesByStart.get(bucketStart) ?? ZERO_ROLLUP;
+    series.push({
+      bucketStart,
+      label: isHourly ? utcHourLabel(bucketDate) : utcDayString(bucketDate),
+      ...toDashboardMetrics(row),
+    });
+  }
+
+  const byCacheTtl: ProjectUsageDashboardCacheTtlRow[] = TTL_ORDER.flatMap(
+    (ttl) => {
+      const row = ttlByKey.get(ttl);
+      if (!row || row.model_calls === 0) return [];
+      const totalPromptTokens =
+        row.input_tokens + row.cache_read_tokens + row.cache_write_tokens;
+      return [
+        {
+          ttl,
+          modelCalls: row.model_calls,
+          inputTokens: row.input_tokens,
+          cacheReadTokens: row.cache_read_tokens,
+          cacheWriteTokens: row.cache_write_tokens,
+          outputTokens: row.output_tokens,
+          cacheHitRate:
+            totalPromptTokens > 0
+              ? row.cache_read_tokens / totalPromptTokens
+              : null,
+          costMicrounits: row.cost_microunits,
+          cacheWriteCostMicrounits:
+            row.priced_calls === row.cost_split_calls
+              ? row.cache_write_cost_microunits
+              : null,
+          estimatedCacheSavingsMicrounits:
+            row.cache_savings_calls > 0
+              ? row.estimated_cache_savings_microunits
+              : null,
+        },
+      ];
+    },
+  );
+
+  const byAgent: ProjectUsageDashboardAgentRow[] = agentResult.rows.map(
+    (row) => ({
+      agentId: row.agent_id,
+      agentName: row.agent_name,
+      ...toDashboardMetrics(row),
+    }),
+  );
+
+  const byModel: ProjectUsageDashboardModelRow[] = modelResult.rows.map(
+    (row) => ({
+      modelPreset: row.model_preset,
+      model: row.model_key,
+      ...toDashboardMetrics(row),
+    }),
+  );
+
+  const spanHours = Math.max(
+    1,
+    (alignedTo.getTime() - alignedFrom.getTime()) / HOUR_MS,
+  );
+  const summaryMetrics = toDashboardMetrics(totalAgg);
+  const totalPromptTokens =
+    totalAgg.input_tokens +
+    totalAgg.cache_read_tokens +
+    totalAgg.cache_write_tokens;
+
+  return {
+    from: alignedFrom.toISOString(),
+    to: alignedTo.toISOString(),
+    bucket: input.bucket,
+    filters: { agentId, model },
+    summary: {
+      callsPerHour: totalAgg.model_calls / spanHours,
+      averageCallMs:
+        totalAgg.model_calls > 0 && totalAgg.duration_ms > 0
+          ? Math.round(totalAgg.duration_ms / totalAgg.model_calls)
+          : null,
+      totalPromptTokens,
+      ...summaryMetrics,
+    },
+    series,
+    byCacheTtl,
+    byAgent,
+    byModel,
   };
 }

@@ -24,7 +24,14 @@ import type {
   ProjectMember,
   ProjectMemberRole,
   ProjectUsage,
+  ProjectUsageBucket,
+  ProjectUsageDashboard,
+  ProjectUsageDashboardAgentRow,
+  ProjectUsageDashboardCacheTtlRow,
+  ProjectUsageDashboardModelRow,
+  ProjectUsageDashboardSeriesPoint,
   ProjectUsageGroup,
+  PromptCacheTtlBucket,
   SessionUsage,
   CreateProjectInput,
   CreateProjectMemberInput,
@@ -97,7 +104,14 @@ export type {
   ProjectMember,
   ProjectMemberRole,
   ProjectUsage,
+  ProjectUsageBucket,
+  ProjectUsageDashboard,
+  ProjectUsageDashboardAgentRow,
+  ProjectUsageDashboardCacheTtlRow,
+  ProjectUsageDashboardModelRow,
+  ProjectUsageDashboardSeriesPoint,
   ProjectUsageGroup,
+  PromptCacheTtlBucket,
   SessionUsage,
   CreateProjectInput,
   CreateProjectMemberInput,
@@ -530,6 +544,19 @@ export interface ProjectUsageOptions {
   /** End of the period. Defaults to now. */
   readonly to?: string;
   readonly groupBy?: ProjectUsageGroup;
+}
+
+export interface ProjectUsageDashboardOptions {
+  /** Start of the period. Defaults to 7 days before `to`. */
+  readonly from?: string;
+  /** End of the period. Defaults to now. */
+  readonly to?: string;
+  /** Bucket size: `"hour"` (up to 31 days) or `"day"` (up to 366 days). */
+  readonly bucket?: ProjectUsageBucket;
+  /** Optional agent definition ID to filter metrics to a single agent. */
+  readonly agentId?: string;
+  /** Optional model key to filter metrics to a single model. */
+  readonly model?: string;
 }
 
 export interface ModelPresetPage extends Page<ModelPreset> {

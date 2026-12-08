@@ -275,7 +275,11 @@ test("prices and usage reach their API routes", async () => {
     name: "get_project_usage",
     arguments: { groupBy: "model" },
   });
-  const [set, list, session, project] = api.requests;
+  await client.callTool({
+    name: "get_project_usage_dashboard",
+    arguments: { bucket: "hour" },
+  });
+  const [set, list, session, project, dashboard] = api.requests;
   assert.equal(set?.method, "POST");
   assert.equal(
     set?.path,
@@ -295,6 +299,7 @@ test("prices and usage reach their API routes", async () => {
     project?.path ?? "",
     new RegExp(`/v1/projects/${PROJECT}/usage`, "u"),
   );
+  assert.equal(dashboard?.path, `/v1/projects/${PROJECT}/usage/dashboard`);
   await client.close();
 });
 

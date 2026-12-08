@@ -2659,7 +2659,7 @@ export async function modelCallPricing(
     };
   }
   if ((needs1hAdjustment || needs12hAdjustment) && catalogRates) {
-    const { costMicrounits, costByKind } = priceModelCall(
+    const { costMicrounits, costByKind, tier } = priceModelCall(
       catalogRates,
       adjustedUsage,
     );
@@ -2674,6 +2674,7 @@ export async function modelCallPricing(
         model,
         source: "catalog",
         costByKind: { ...costByKind },
+        inputUsdPerMillion: tier.inputUsdPerMillion,
         ...ttlSnapshot,
       },
     };
@@ -2696,6 +2697,9 @@ export async function modelCallPricing(
       costMicrounits,
       snapshot: { model, source: "none", ...ttlSnapshot },
     };
+  const catalogInputRate = catalogRates
+    ? priceModelCall(catalogRates, adjustedUsage).tier.inputUsdPerMillion
+    : undefined;
   return {
     costMicrounits,
     snapshot: {
@@ -2708,6 +2712,9 @@ export async function modelCallPricing(
         cacheWriteMicrounits: Math.round(adjustedCacheWriteCost * 1_000_000),
         outputMicrounits: Math.round(usage.cost.output * 1_000_000),
       },
+      ...(catalogInputRate !== undefined
+        ? { inputUsdPerMillion: catalogInputRate }
+        : {}),
       ...ttlSnapshot,
     },
   };

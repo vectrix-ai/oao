@@ -3036,6 +3036,181 @@ code.mcp-connection-card-subtitle {
   }
 }
 
+/* ---------- Project usage dashboard ---------- */
+.usage-dashboard-stack {
+  display: grid;
+  gap: var(--sp-5);
+}
+.usage-filter-selects {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-left: auto;
+}
+.usage-filter-selects .select {
+  width: auto;
+  min-width: 170px;
+}
+.usage-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--sp-4);
+}
+.usage-kpi-card {
+  display: grid;
+  gap: var(--sp-2);
+  align-content: start;
+  padding: var(--sp-4);
+  border: var(--bw-control) solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow-2);
+}
+.usage-kpi-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+.usage-kpi-value-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+.usage-kpi-value {
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--text);
+}
+.usage-kpi-meter {
+  height: 8px;
+  border: var(--bw) solid var(--line);
+  background: var(--surface-2);
+}
+.usage-kpi-meter-fill {
+  height: 100%;
+  background: var(--highlight);
+  border-right: var(--bw) solid var(--line);
+}
+.usage-kpi-sub {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+.usage-chart-wrap {
+  display: grid;
+  gap: var(--sp-3);
+}
+.usage-chart-readout {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-4);
+  padding: var(--sp-2) var(--sp-3);
+  border: var(--bw) solid var(--line);
+  background: var(--surface-2);
+  font-size: 12px;
+  color: var(--text-2);
+}
+.usage-chart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.usage-chart-tick {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  fill: #6f6f6a;
+}
+.usage-chart-col {
+  cursor: crosshair;
+}
+.usage-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-3) var(--sp-5);
+  font-size: 12px;
+  color: var(--text-2);
+}
+.usage-chart-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.usage-chart-legend i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--line);
+}
+.usage-hit-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 110px;
+}
+.usage-hit-track {
+  display: inline-block;
+  width: 56px;
+  height: 8px;
+  border: var(--bw) solid var(--line);
+  background: var(--surface-2);
+}
+.usage-hit-fill {
+  display: block;
+  height: 100%;
+  background: var(--highlight);
+}
+.usage-breakdown-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-4);
+  align-items: start;
+}
+.usage-entity-cell {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+.usage-sub-key {
+  font-size: 11px;
+  color: var(--text-3);
+}
+.usage-inline-filter {
+  padding: 2px 6px;
+  border: var(--bw) solid var(--line);
+  background: var(--surface-2);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.usage-inline-filter:hover {
+  background: var(--selected);
+  color: var(--text);
+}
+@media (max-width: 1180px) {
+  .usage-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .usage-breakdown-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 680px) {
+  .usage-kpis {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .usage-filter-selects {
+    margin-left: 0;
+  }
+}
+
 /* The mobile drawer is only a layout affordance; hide it from wide viewports. */
 @media (min-width: 961px) {
   .sidenav-head {

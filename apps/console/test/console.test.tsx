@@ -6013,4 +6013,50 @@ describe("management console", () => {
       from: "now",
     });
   });
+
+  it("renders the project usage and prompt cache dashboard with period, chart mode, and filters", async () => {
+    const user = userEvent.setup();
+    const api = new DemoConsoleApi({ eventDelayMs: 60_000 });
+    renderConsole("/usage", api);
+
+    expect(
+      await screen.findByRole("heading", { name: "Usage & prompt cache" }),
+    ).toBeInTheDocument();
+    const kpis = await screen.findByRole("region", { name: "Key metrics" });
+    expect(within(kpis).getByText("Total cost")).toBeInTheDocument();
+    expect(within(kpis).getByText("Cache hit rate")).toBeInTheDocument();
+    expect(within(kpis).getByText("Net cache savings")).toBeInTheDocument();
+    expect(within(kpis).getByText("Throughput")).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Prompt cache lifetime comparison" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("1 hour")).toBeInTheDocument();
+    expect(screen.getByText("12 hours")).toBeInTheDocument();
+    expect(screen.getByText("Default (5m)")).toBeInTheDocument();
+
+    // Switch chart mode to Cost
+    await user.click(screen.getByRole("button", { name: "Cost" }));
+    expect(
+      screen.getByRole("img", { name: "Project model cost over time" }),
+    ).toBeInTheDocument();
+
+    // Switch period to 30 days (daily buckets)
+    await user.click(screen.getByRole("button", { name: "30 days" }));
+    expect(
+      await screen.findByText(/Cost over time \(daily UTC\)/u),
+    ).toBeInTheDocument();
+
+    // Filter to a single agent and confirm only that agent remains
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Filter by agent" }),
+      "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    );
+    await waitFor(() => {
+      expect(screen.queryByText("12 hours")).not.toBeInTheDocument();
+    });
+    expect(screen.getByText("1 hour")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(await screen.findByText("12 hours")).toBeInTheDocument();
+  });
 });

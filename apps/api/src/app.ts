@@ -46,6 +46,7 @@ import {
   type CreateProjectSandboxProviderInput,
   type CreateProjectStorageProviderInput,
   type CreateModelPresetInput,
+  type ProjectUsageBucket,
   type ProjectUsageGroup,
   type SetModelPresetPriceInput,
   type SetModelPresetLimitsInput,
@@ -110,6 +111,7 @@ import {
 } from "./model-preset-limits.js";
 import {
   readProjectUsage,
+  readProjectUsageDashboard,
   readSessionUsage,
   UNPRICED_INVOCATION_SQL,
 } from "./model-usage.js";
@@ -369,6 +371,11 @@ function rethrowProjectLifecycleError(error: unknown): never {
 const PRICE_START_LEEWAY_MS = 5 * 60_000;
 const USAGE_DEFAULT_PERIOD_MS = 30 * 24 * 60 * 60_000;
 const USAGE_MAX_PERIOD_MS = 366 * 24 * 60 * 60_000;
+const USAGE_DASHBOARD_DEFAULT_PERIOD_MS = 7 * 24 * 60 * 60_000;
+const USAGE_DASHBOARD_HOURLY_DEFAULT_THRESHOLD_MS = 72 * 60 * 60_000;
+const USAGE_DASHBOARD_HOURLY_MAX_PERIOD_MS = 31 * 24 * 60 * 60_000;
+const USAGE_FILTER_UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 function pagination<T>(items: T[], limit: number, dateKey: string) {
   const hasMore = items.length > limit;
@@ -8179,10 +8186,10 @@ function registerRunRoutes(
   app.get("/v1/projects/:projectId/usage", async (c) => {
     const actor = assertProject(c);
     const groupBy = (c.req.query("groupBy") ?? "day") as ProjectUsageGroup;
-    if (!["day", "agent", "model"].includes(groupBy))
+    if (!["hour", "day", "agent", "model"].includes(groupBy))
       throw new HttpApiError(
         "bad_request",
-        "groupBy must be day, agent, or model",
+        "groupBy must be hour, day, agent, or model",
       );
     const to = new Date(c.req.query("to") ?? Date.now());
     const from = new Date(
@@ -8198,8 +8205,69 @@ function registerRunRoutes(
         "bad_request",
         "from and to must be timestamps at most 366 days apart, with from before to",
       );
+    if (
+      groupBy === "hour" &&
+      to.getTime() - from.getTime() > USAGE_DASHBOARD_HOURLY_MAX_PERIOD_MS
+    )
+      throw new HttpApiError(
+        "bad_request",
+        "hourly usage requires from and to to be at most 31 days apart",
+      );
     return dependencies.store.transaction(actor, "session:read", async (tx) =>
       c.json(await readProjectUsage(tx, actor, { from, to, groupBy })),
+    );
+  });
+
+  app.get("/v1/projects/:projectId/usage/dashboard", async (c) => {
+    const actor = assertProject(c);
+    const to = new Date(c.req.query("to") ?? Date.now());
+    const from = new Date(
+      c.req.query("from") ?? to.getTime() - USAGE_DASHBOARD_DEFAULT_PERIOD_MS,
+    );
+    if (
+      !Number.isFinite(from.getTime()) ||
+      !Number.isFinite(to.getTime()) ||
+      from >= to ||
+      to.getTime() - from.getTime() > USAGE_MAX_PERIOD_MS
+    )
+      throw new HttpApiError(
+        "bad_request",
+        "from and to must be timestamps at most 366 days apart, with from before to",
+      );
+    const spanMs = to.getTime() - from.getTime();
+    const rawBucket = c.req.query("bucket");
+    const bucket: ProjectUsageBucket =
+      rawBucket === undefined
+        ? spanMs <= USAGE_DASHBOARD_HOURLY_DEFAULT_THRESHOLD_MS
+          ? "hour"
+          : "day"
+        : (rawBucket as ProjectUsageBucket);
+    if (bucket !== "hour" && bucket !== "day")
+      throw new HttpApiError("bad_request", "bucket must be hour or day");
+    if (bucket === "hour" && spanMs > USAGE_DASHBOARD_HOURLY_MAX_PERIOD_MS)
+      throw new HttpApiError(
+        "bad_request",
+        "hourly dashboard requires from and to to be at most 31 days apart",
+      );
+    const agentId = c.req.query("agentId") || null;
+    if (agentId && !USAGE_FILTER_UUID_PATTERN.test(agentId))
+      throw new HttpApiError("bad_request", "agentId must be a valid UUID");
+    const model = c.req.query("model") || null;
+    if (model && model.length > 300)
+      throw new HttpApiError(
+        "bad_request",
+        "model must be at most 300 characters",
+      );
+    return dependencies.store.transaction(actor, "session:read", async (tx) =>
+      c.json(
+        await readProjectUsageDashboard(tx, actor, {
+          from,
+          to,
+          bucket,
+          agentId,
+          model,
+        }),
+      ),
     );
   });
 

@@ -1626,7 +1626,15 @@ export const OAO_MCP_TOOL_CATALOG: readonly OaoMcpToolDescriptor[] = [
     name: "get_project_usage",
     title: "Get project usage",
     description:
-      "Reads the project's model usage and cost over a period, per day, agent, or model.",
+      "Reads the project's model usage and cost over a period, per hour, day, agent, or model.",
+    scopes: ["session:read"],
+    readOnly: true,
+  },
+  {
+    name: "get_project_usage_dashboard",
+    title: "Get project usage dashboard",
+    description:
+      "Reads pre-aggregated project cost and prompt cache metrics over a period, including hourly or daily time series, cache lifetime breakdown, and top agents and models.",
     scopes: ["session:read"],
     readOnly: true,
   },
@@ -3707,9 +3715,14 @@ export const SessionUsageSchema = v.object({
   ),
 });
 
-export const ProjectUsageGroupSchema = v.picklist(["day", "agent", "model"]);
+export const ProjectUsageGroupSchema = v.picklist([
+  "hour",
+  "day",
+  "agent",
+  "model",
+]);
 
-/** A project's model usage over a period, one row per day, agent, or model. */
+/** A project's model usage over a period, one row per hour, day, agent, or model. */
 export const ProjectUsageSchema = v.object({
   from: TimestampSchema,
   to: TimestampSchema,
@@ -3723,6 +3736,76 @@ export const ProjectUsageSchema = v.object({
       ...UsageTotalsEntries,
     }),
   ),
+});
+
+export const ProjectUsageBucketSchema = v.picklist(["hour", "day"]);
+export const PromptCacheTtlBucketSchema = v.picklist([
+  "default",
+  "1h",
+  "12h",
+  "24h",
+]);
+
+const ProjectUsageDashboardMetricsEntries = {
+  runCount: v.number(),
+  activeSessions: v.number(),
+  failedCalls: v.number(),
+  cacheHitRate: v.nullable(v.number()),
+  estimatedCacheSavingsMicrounits: v.nullable(v.number()),
+  ...UsageTotalsEntries,
+  ...CostByKindEntries,
+};
+
+export const ProjectUsageDashboardSeriesPointSchema = v.object({
+  bucketStart: TimestampSchema,
+  label: v.string(),
+  ...ProjectUsageDashboardMetricsEntries,
+});
+
+export const ProjectUsageDashboardCacheTtlRowSchema = v.object({
+  ttl: PromptCacheTtlBucketSchema,
+  modelCalls: v.number(),
+  inputTokens: v.number(),
+  cacheReadTokens: v.number(),
+  cacheWriteTokens: v.number(),
+  outputTokens: v.number(),
+  cacheHitRate: v.nullable(v.number()),
+  costMicrounits: v.number(),
+  cacheWriteCostMicrounits: v.nullable(v.number()),
+  estimatedCacheSavingsMicrounits: v.nullable(v.number()),
+});
+
+export const ProjectUsageDashboardAgentRowSchema = v.object({
+  agentId: IdSchema,
+  agentName: v.string(),
+  ...ProjectUsageDashboardMetricsEntries,
+});
+
+export const ProjectUsageDashboardModelRowSchema = v.object({
+  modelPreset: v.nullable(v.string()),
+  model: v.string(),
+  ...ProjectUsageDashboardMetricsEntries,
+});
+
+/** Pre-aggregated project cost and prompt cache dashboard over a period. */
+export const ProjectUsageDashboardSchema = v.object({
+  from: TimestampSchema,
+  to: TimestampSchema,
+  bucket: ProjectUsageBucketSchema,
+  filters: v.object({
+    agentId: v.nullable(IdSchema),
+    model: v.nullable(v.string()),
+  }),
+  summary: v.object({
+    callsPerHour: v.number(),
+    averageCallMs: v.nullable(v.number()),
+    totalPromptTokens: v.number(),
+    ...ProjectUsageDashboardMetricsEntries,
+  }),
+  series: v.array(ProjectUsageDashboardSeriesPointSchema),
+  byCacheTtl: v.array(ProjectUsageDashboardCacheTtlRowSchema),
+  byAgent: v.array(ProjectUsageDashboardAgentRowSchema),
+  byModel: v.array(ProjectUsageDashboardModelRowSchema),
 });
 
 export const ModelPresetSchema = v.object({
@@ -4095,6 +4178,25 @@ export type CostProvenance = v.InferOutput<typeof CostProvenanceSchema>;
 export type SessionUsage = v.InferOutput<typeof SessionUsageSchema>;
 export type ProjectUsageGroup = v.InferOutput<typeof ProjectUsageGroupSchema>;
 export type ProjectUsage = v.InferOutput<typeof ProjectUsageSchema>;
+export type ProjectUsageBucket = v.InferOutput<typeof ProjectUsageBucketSchema>;
+export type PromptCacheTtlBucket = v.InferOutput<
+  typeof PromptCacheTtlBucketSchema
+>;
+export type ProjectUsageDashboardSeriesPoint = v.InferOutput<
+  typeof ProjectUsageDashboardSeriesPointSchema
+>;
+export type ProjectUsageDashboardCacheTtlRow = v.InferOutput<
+  typeof ProjectUsageDashboardCacheTtlRowSchema
+>;
+export type ProjectUsageDashboardAgentRow = v.InferOutput<
+  typeof ProjectUsageDashboardAgentRowSchema
+>;
+export type ProjectUsageDashboardModelRow = v.InferOutput<
+  typeof ProjectUsageDashboardModelRowSchema
+>;
+export type ProjectUsageDashboard = v.InferOutput<
+  typeof ProjectUsageDashboardSchema
+>;
 
 // ---------------------------------------------------------------------------
 // Organization configuration backups

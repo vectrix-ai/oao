@@ -426,6 +426,11 @@ OpenRouter Claude models (and saved `@preset/<slug>` presets configured with
 breakpoints on the system prompt, tools, stable prefix, and latest message (at
 most four breakpoints).
 
+Track project-wide cache hit rates, net cache savings, and 5-minute vs.
+extended TTL spend in **Observe → Usage** or through
+`GET /v1/projects/{projectId}/usage/dashboard` (see
+[Read usage and cost](/reference/http-api#read-usage-and-cost)).
+
 By default, every preset uses its provider's default cache lifetime (5 minutes
 for Anthropic and Bedrock Claude, 30 minutes for OpenAI GPT-5.6+). You can
 select a longer **Prompt cache lifetime** per model preset — in **Add model

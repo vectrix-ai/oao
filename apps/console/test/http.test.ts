@@ -1132,6 +1132,63 @@ describe("HTTP console adapter", () => {
     );
   });
 
+  it("reads the pre-aggregated project usage dashboard with period and filter params", async () => {
+    const dashboard = {
+      from: "2026-11-01T00:00:00.000Z",
+      to: "2026-11-08T00:00:00.000Z",
+      bucket: "hour",
+      filters: {
+        agentId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        model: "anthropic/claude-sonnet-4.6",
+      },
+      summary: {
+        callsPerHour: 120,
+        averageCallMs: 1250,
+        totalPromptTokens: 1_000_000,
+        runCount: 400,
+        activeSessions: 350,
+        modelCalls: 1_200,
+        failedCalls: 2,
+        inputTokens: 100_000,
+        cacheReadTokens: 800_000,
+        cacheWriteTokens: 100_000,
+        outputTokens: 50_000,
+        cacheHitRate: 0.8,
+        costMicrounits: 1_250_000,
+        costByKind: {
+          inputMicrounits: 300_000,
+          cacheReadMicrounits: 240_000,
+          cacheWriteMicrounits: 600_000,
+          outputMicrounits: 110_000,
+        },
+        estimatedCacheSavingsMicrounits: 1_860_000,
+        unpricedCalls: 0,
+      },
+      series: [],
+      byCacheTtl: [],
+      byAgent: [],
+      byModel: [],
+    };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(CONTEXT))
+      .mockResolvedValueOnce(jsonResponse(dashboard));
+    vi.stubGlobal("fetch", fetchMock);
+    const api = new HttpConsoleApi();
+    await expect(
+      api.getProjectUsageDashboard({
+        from: "2026-11-01T00:00:00.000Z",
+        to: "2026-11-08T00:00:00.000Z",
+        bucket: "hour",
+        agentId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        model: "anthropic/claude-sonnet-4.6",
+      }),
+    ).resolves.toEqual(dashboard);
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toBe(
+      `/v1/projects/${PROJECT_ID}/usage/dashboard?from=2026-11-01T00%3A00%3A00.000Z&to=2026-11-08T00%3A00%3A00.000Z&bucket=hour&agentId=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa&model=anthropic%2Fclaude-sonnet-4.6`,
+    );
+  });
+
   it("reads and creates project model presets through the public API", async () => {
     const preset = {
       id: "44444444-4444-4444-8444-444444444444",
