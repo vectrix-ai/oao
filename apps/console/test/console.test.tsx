@@ -6114,7 +6114,16 @@ describe("management console", () => {
         cacheSavingsCalls: 4,
       },
       byCacheTtl: base.byCacheTtl.map((row, index) =>
-        index === 0 ? { ...row, cachedCalls: 10, cacheSavingsCalls: 4 } : row,
+        index === 0
+          ? { ...row, cachedCalls: 10, cacheSavingsCalls: 4 }
+          : index === 1
+            ? {
+                ...row,
+                cachedCalls: 6,
+                cacheSavingsCalls: 0,
+                estimatedCacheSavingsMicrounits: null,
+              }
+            : row,
       ),
     });
     renderConsole("/usage", api);
@@ -6126,5 +6135,25 @@ describe("management console", () => {
       ),
     ).toBeInTheDocument();
     expect(screen.getByText("4/10 calls")).toBeInTheDocument();
+    expect(screen.getByText("0/6 calls")).toBeInTheDocument();
+
+    // Demo throughput does not inflate when `to` extends into future buckets
+    const now = Date.now();
+    const fromIso = new Date(now - 6 * 3_600_000).toISOString();
+    const demoApi = new DemoConsoleApi({ eventDelayMs: 60_000 });
+    const toNow = await demoApi.getProjectUsageDashboard({
+      from: fromIso,
+      to: new Date(now).toISOString(),
+      bucket: "hour",
+    });
+    const toFuture = await demoApi.getProjectUsageDashboard({
+      from: fromIso,
+      to: new Date(now + 12 * 3_600_000).toISOString(),
+      bucket: "hour",
+    });
+    expect(toFuture.summary.modelCalls).toBe(toNow.summary.modelCalls);
+    expect(
+      Math.abs(toFuture.summary.callsPerHour - toNow.summary.callsPerHour),
+    ).toBeLessThan(0.5);
   });
 });

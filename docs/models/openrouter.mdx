@@ -1,0 +1,139 @@
+---
+title: OpenRouter settings
+description: Configure OpenRouter routing policies, zero-data retention, EU in-region routing, saved presets, and Anthropic Messages vs. Responses API format.
+---
+
+OpenRouter (**OpenRouter** and **OpenRouter EU**) connections give a single API
+key access to hundreds of upstream models and saved OpenRouter presets
+(`@preset/<slug>`), with fine-grained routing, privacy, and price guardrails
+pinned on every OAO model preset.
+
+## Routing and data policy (`routing`)
+
+In **Add model preset**, open **Routing and data policy** (or pass `routing`
+in `POST /v1/projects/{projectId}/model-presets`). All fields are optional and
+only accepted on OpenRouter and OpenRouter EU presets (direct providers require
+`routing: {}`):
+
+| Field                             | Type / values                              | What it controls                                                                 |
+| --------------------------------- | ------------------------------------------ | -------------------------------------------------------------------------------- |
+| `allowFallbacks`                  | `boolean`                                  | Allow OpenRouter to fall back to backup providers when the primary fails         |
+| `requireParameters`               | `boolean`                                  | Restrict routing to providers that honor every request parameter                 |
+| `dataCollection`                  | `"deny"` \| `"allow"`                      | Exclude (`"deny"`) or permit (`"allow"`) providers that may log/train on prompts |
+| `zeroDataRetention`               | `boolean`                                  | Require Zero Data Retention (ZDR) endpoints only                                 |
+| `providerOrder`                   | `string[]` (provider slugs)                | Ordered list of preferred upstream providers to try first                        |
+| `providerAllowlist`               | `string[]` (provider slugs)                | Restrict routing exclusively to these upstream providers                         |
+| `providerDenylist`                | `string[]` (provider slugs)                | Never route to these upstream providers                                          |
+| `sort`                            | `"price"` \| `"throughput"` \| `"latency"` | Prioritize cheapest, fastest-streaming, or lowest-latency upstream endpoint      |
+| `maxPromptPriceUsdPerMillion`     | `number` (USD / 1M tokens)                 | Reject upstream providers whose prompt price exceeds this ceiling                |
+| `maxCompletionPriceUsdPerMillion` | `number` (USD / 1M tokens)                 | Reject upstream providers whose completion price exceeds this ceiling            |
+
+Every field is forwarded inside OpenRouter's `provider` routing object on both
+`/api/v1/responses` and `/api/v1/messages`.
+
+```json
+{
+  "key": "support-model-v1",
+  "displayName": "Support model (ZDR)",
+  "providerId": "55555555-5555-4555-8555-555555555555",
+  "model": "openrouter/anthropic/claude-sonnet-4.6",
+  "routing": {
+    "dataCollection": "deny",
+    "zeroDataRetention": true,
+    "allowFallbacks": false,
+    "sort": "latency"
+  }
+}
+```
+
+## Endpoint selection and `apiFormat`
+
+OAO automatically selects the best OpenRouter wire protocol for each model:
+
+- **OpenRouter Claude models** (`anthropic/claude-*` and
+  `~anthropic/claude-*`, excluding `:batch` variants) route through
+  OpenRouter's **Anthropic Messages API** (`/api/v1/messages`). This preserves
+  native Anthropic `cache_control` breakpoints (including 1-hour caching),
+  native thinking blocks, and exact `cache_creation.ephemeral_1h_input_tokens`
+  usage reporting without protocol translation.
+- **All other OpenRouter models** route through OpenRouter's **Responses API**
+  (`/api/v1/responses`), stateless (`store: false`), with `strict: false` on
+  tool definitions so optional properties stay optional and free-form objects
+  accept arbitrary keys. OpenAI reasoning models receive instructions in the
+  `developer` role; all other Responses models receive `system`.
+
+Both endpoints carry your preset's `routing` policy, prompt cache breakpoints,
+and sticky-routing headers (`prompt_cache_key` and `x-session-id`) so repeated
+calls hit the same upstream provider cache.
+
+### API format for saved presets (`@preset/<slug>`)
+
+Saved OpenRouter presets (`openrouter/@preset/<slug>` or
+`openrouter-eu/@preset/<slug>`) hide their upstream model behind a slug. By
+default, OAO calls them through the Responses API (`"responses"`).
+
+If your saved preset routes to Anthropic Claude (for example, a BYOK Anthropic
+preset), set `settings.apiFormat` to `"anthropic-messages"` when creating the
+preset. The console pre-selects this automatically when OpenRouter's `/presets`
+metadata names an Anthropic model.
+
+- Setting `apiFormat: "anthropic-messages"` routes the preset through
+  `/api/v1/messages` and unlocks `limits.promptCacheTtl: "1h"`.
+- Because OAO does not know the underlying model's context or output limits for
+  a saved preset — and Anthropic's Messages API requires `max_tokens` — also
+  set `limits.contextWindow` and `limits.maxOutputTokens` so calls are not
+  capped at the default 128,000 / 4,096 placeholder limits.
+
+```json
+{
+  "key": "anthropic-byok-1h-v1",
+  "displayName": "Anthropic BYOK (1h cache)",
+  "providerId": "55555555-5555-4555-8555-555555555555",
+  "model": "openrouter/@preset/anthropic-byok",
+  "settings": { "apiFormat": "anthropic-messages" },
+  "limits": {
+    "contextWindow": 200000,
+    "maxOutputTokens": 64000,
+    "promptCacheTtl": "1h"
+  }
+}
+```
+
+## OpenRouter EU (in-region routing)
+
+Use the **OpenRouter EU** provider type when prompts and completions must stay
+inside Europe (EU/EEA, the UK, and Switzerland). OAO sends every catalog and
+model call to `https://eu.openrouter.ai/api/v1`, where OpenRouter routes only
+to shared European endpoints and fails the call rather than routing outside
+Europe when none are available.
+
+1. Confirm your OpenRouter account is on a plan that includes EU in-region
+   routing (Business or Enterprise; see
+   [OpenRouter's in-region routing guide](https://openrouter.ai/docs/guides/features/in-region-routing)).
+2. Create an OpenRouter API key (the same key works on both global and EU
+   hosts). To enforce Europe-only usage at the key level, restrict allowed data
+   regions in an OpenRouter guardrail.
+3. Add a provider connection of type **OpenRouter EU (Europe in-region
+   routing)**.
+
+Presets created on an OpenRouter EU connection store `openrouter-eu/<model>` or
+`openrouter-eu/@preset/<slug>` and support the exact same routing policies,
+prompt caching, `apiFormat`, and session affinity as global OpenRouter.
+
+### OpenRouter EU caveats
+
+- **BYOK deployments:** OpenRouter's regional guarantee covers its shared
+  endpoints. Bring-your-own-key deployments (such as Azure OpenAI or AWS
+  Bedrock attached to your OpenRouter account) run in whichever region you
+  provisioned them; see
+  [BYOK with in-region routing](https://openrouter.ai/docs/guides/features/in-region-routing#byok-with-in-region-routing).
+- **Immutable host prefix:** Presets never move between `openrouter/` and
+  `openrouter-eu/`. To migrate an agent, create a new preset on an OpenRouter
+  EU connection and publish a new agent version.
+- **Provider slugs:** Naming only non-European providers in `providerAllowlist`
+  or `providerOrder` causes calls to fail. OAO accepts plain provider slugs
+  (such as `amazon-bedrock`), not regional slugs like
+  `amazon-bedrock/eu-west-1`.
+- **Server-side tools:** OpenRouter EU does not offer OpenRouter server-side
+  web search or file tools; OAO's own versioned agent tools do not depend on
+  them.

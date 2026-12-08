@@ -366,18 +366,21 @@ function SavingsCell({
   readonly cacheSavingsCalls: number;
 }) {
   const isPartial = cacheSavingsCalls > 0 && cacheSavingsCalls < cachedCalls;
+  const isUnavailable = cacheSavingsCalls === 0 && cachedCalls > 0;
   return (
     <div
       title={
         isPartial
           ? `Estimated from ${formatNumber(cacheSavingsCalls)} of ${formatNumber(cachedCalls)} cached calls with itemized pricing`
-          : undefined
+          : isUnavailable
+            ? `Unavailable for ${formatNumber(cachedCalls)} cached calls without itemized input/cache rates`
+            : undefined
       }
     >
       <span className="mono">
         {formatSignedUsdMicrounits(savingsMicrounits)}
       </span>
-      {isPartial ? (
+      {isPartial || isUnavailable ? (
         <div className="usage-sub-key mono">
           {formatNumber(cacheSavingsCalls)}/{formatNumber(cachedCalls)} calls
         </div>
@@ -428,7 +431,14 @@ export function UsageDashboardPage() {
 
   const agents = useQuery({
     queryKey: ["agents", "usage-filter", projectId],
-    queryFn: () => listAllPages((page) => api.listAgents({ page })),
+    queryFn: () =>
+      listAllPages((page) =>
+        api.listAgents({
+          page,
+          pageSize: 5000,
+          ...(projectId ? { projectId } : {}),
+        }),
+      ),
     enabled: contextReady,
   });
 
@@ -444,6 +454,7 @@ export function UsageDashboardPage() {
     ],
     queryFn: () =>
       api.getProjectUsageDashboard({
+        ...(projectId ? { projectId } : {}),
         from: range.from,
         to: range.to,
         bucket: range.bucket,

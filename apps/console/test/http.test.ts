@@ -1189,6 +1189,64 @@ describe("HTTP console adapter", () => {
     expect(fetchMock.mock.calls.at(-1)?.[0]).toBe(
       `/v1/projects/${PROJECT_ID}/usage/dashboard?from=2026-11-01T00%3A00%3A00.000Z&to=2026-11-08T00%3A00%3A00.000Z&bucket=hour&agentId=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa&model=anthropic%2Fclaude-sonnet-4.6`,
     );
+
+    // Explicit projectId binds both dashboard and agent-list requests to that project
+    // instead of mutable context, and listAgents follows cursor pages past 100 agents.
+    const otherProjectId = "23232323-2323-4232-8232-232323232323";
+    const firstBatch = Array.from({ length: 100 }, (_, index) => ({
+      id: `agent-${index + 1}`,
+      key: `agent-${index + 1}`,
+      name: `Agent ${index + 1}`,
+      description: "",
+      model: "anthropic/claude-sonnet-4.6",
+      status: "active",
+      createdAt: "2026-11-01T00:00:00.000Z",
+    }));
+    const secondBatch = [
+      {
+        id: "agent-101",
+        key: "agent-101",
+        name: "Agent 101",
+        description: "",
+        model: "anthropic/claude-sonnet-4.6",
+        status: "active",
+        createdAt: "2026-11-01T00:00:00.000Z",
+      },
+    ];
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(dashboard))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          data: firstBatch,
+          pageInfo: { hasMore: true, nextCursor: "cursor-page-2" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          data: secondBatch,
+          pageInfo: { hasMore: false, nextCursor: null },
+        }),
+      );
+    await api.getProjectUsageDashboard({
+      projectId: otherProjectId,
+      bucket: "day",
+    });
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toBe(
+      `/v1/projects/${otherProjectId}/usage/dashboard?bucket=day`,
+    );
+    const pagedAgents = await api.listAgents({
+      projectId: otherProjectId,
+      page: 1,
+      pageSize: 5000,
+    });
+    expect(pagedAgents.total).toBe(101);
+    expect(pagedAgents.data).toHaveLength(101);
+    expect(fetchMock.mock.calls.at(-2)?.[0]).toBe(
+      `/v1/projects/${otherProjectId}/agents?limit=100`,
+    );
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toBe(
+      `/v1/projects/${otherProjectId}/agents?limit=100&cursor=cursor-page-2`,
+    );
   });
 
   it("reads and creates project model presets through the public API", async () => {

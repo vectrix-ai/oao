@@ -55,9 +55,26 @@
           "concepts/harness-operations",
           "concepts/multi-agent-orchestration",
           "concepts/skills",
-          "models/adding-models",
           "sandboxes/daytona",
           "storage/workspace-backups"
+        ]
+      },
+      {
+        "group": "Models",
+        "pages": [
+          "models/adding-models",
+          "models/model-settings",
+          "models/openrouter",
+          "models/prompt-caching",
+          "models/pricing",
+          "models/limits-and-timeouts"
+        ]
+      },
+      {
+        "group": "Dashboards & metrics",
+        "pages": [
+          "observability/usage-dashboard",
+          "observability/session-and-run-metrics"
         ]
       },
       {

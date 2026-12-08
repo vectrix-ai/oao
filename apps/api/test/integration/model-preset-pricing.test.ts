@@ -303,6 +303,7 @@ test(
             source: input.source,
             ...(input.source === "preset_price"
               ? {
+                  inputUsdPerMillion: 2,
                   costByKind: {
                     inputMicrounits: 28,
                     cacheReadMicrounits: 8_575,

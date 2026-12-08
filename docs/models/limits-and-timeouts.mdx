@@ -1,0 +1,109 @@
+---
+title: Limits, compaction & timeouts
+description: Configure context window, output ceiling, prompt cache limits, automatic context compaction, and model call deadlines and retries.
+---
+
+Operational limits on a model preset control how large a conversation can grow
+before compaction, how many tokens a single response can produce, how long a
+shared prompt cache prefix may be, and which prompt cache lifetime is
+requested. Unlike immutable generation `settings`, limits have a mutable
+history so you can tune them without publishing new agent versions.
+
+## Preset limits
+
+A model preset accepts four optional limits:
+
+| Limit field                 | Console label               | Default when omitted / `null`                                                  | What it controls                                                                                                                          |
+| --------------------------- | --------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `contextWindow`             | `Context window`            | Model catalog value (`128,000` for OpenRouter saved presets or unknown models) | Maximum input + output tokens per call; also sets the compaction threshold (`contextWindow - min(20,000, maxOutputTokens)`).              |
+| `maxOutputTokens`           | `Output limit`              | Model catalog value (`4,096` for OpenRouter saved presets or unknown models)   | Maximum tokens (including reasoning) requested per call, capped by remaining context room. Must not exceed `contextWindow`.               |
+| `maxPromptCachePrefixChars` | `Prompt cache prefix limit` | `400,000` characters (UTF-16 string length)                                    | Maximum `promptCache.prefixChars` accepted when starting a session on this preset (`1` to `2,000,000`).                                   |
+| `promptCacheTtl`            | `Prompt cache lifetime`     | `null` (provider default)                                                      | Extended cache lifetime (`"1h"`, `"12h"`, or `"24h"`) when supported by the provider/model. See [Prompt caching](/models/prompt-caching). |
+
+### Console prefill and defaults
+
+In **Add model preset**, **Context window** and **Output limit** prefill from
+OAO's model catalog for known models. For an OpenRouter saved preset
+(`@preset/<slug>`) or an unrecognized OpenRouter model, OAO does not know the
+underlying model, so both fields start empty and fall back to **128,000
+context / 4,096 output** until you enter the target model's real limits.
+
+For direct Anthropic presets, `settings.maxTokens` also caps output: each call
+requests `min(settings.maxTokens, maxOutputTokens, remainingContext)`.
+
+### Changing limits later
+
+Open a preset in **Models** and select **Change limits** (or call
+`POST /v1/projects/{projectId}/model-presets/{presetId}/limits`).
+
+- Each write replaces all four limits on the preset, so resend every limit you
+  want to keep; omitting a field or passing `null` restores its default.
+- `contextWindow`, `maxOutputTokens`, and `promptCacheTtl` take effect on the
+  preset's **next run** (a run already underway keeps the limits it started
+  with).
+- `maxPromptCachePrefixChars` takes effect immediately for **new sessions**.
+- Every invocation records the active limits it ran with in
+  `debug.modelInvocations[].safeRequest.modelLimits`.
+
+```bash
+curl -sS -X POST "$API/v1/projects/$PROJECT_ID/model-presets/$PRESET_ID/limits" \
+  -H 'content-type: application/json' \
+  -H 'idempotency-key: model-preset-limits-1' \
+  -b "$COOKIE_JAR" \
+  --data '{
+    "contextWindow": 250000,
+    "maxOutputTokens": 64000,
+    "maxPromptCachePrefixChars": 800000,
+    "promptCacheTtl": "1h"
+  }'
+```
+
+`GET /model-presets/{presetId}/limits` returns the limit history newest first,
+and `GET /model-presets` returns the active limits as `limits` (or `null` if
+never set).
+
+## Automatic context compaction
+
+Lowering `contextWindow` lets you cap per-call input cost and latency on
+1M-token models — for example, setting `contextWindow: 250000` makes runs
+compact past ~230,000 tokens instead of resending a massive history on every
+turn.
+
+OAO triggers compaction automatically when:
+
+1. A conversation exceeds `contextWindow - min(20,000, maxOutputTokens)`.
+2. Tool results inside a run leave fewer than **2,000 output tokens** of
+   estimated room (checked via pi's character-based token estimate when earlier
+   history exists to compact).
+3. A model call stops with reason `length` without emitting text or a tool call
+   — OAO compacts the conversation and retries that turn once.
+
+If compaction cannot free enough room or the retry overflows again, the run
+fails explicitly instead of completing with an empty reply. A response that
+hits `length` after producing text or tool calls is preserved as returned.
+
+## Model timeouts and retries
+
+Each model attempt has a fixed **five-minute deadline** covering connection
+setup and the entire response stream. Partial output does not reset the clock.
+There is no per-preset timeout setting.
+
+- **Aborted attempts:** Expired requests are aborted and late results (including
+  late tool calls) are discarded.
+- **Retry budget:** Transient provider failures and timeouts use Flue's durable
+  retry loop — **up to three retries after the initial attempt** (four attempts
+  total) with ~2s, 4s, and 8s jittered backoff. Provider SDK retries are
+  disabled so they cannot multiply this budget.
+- **Idempotent tools:** Completed tool calls stay committed and are never
+  re-executed on a model retry.
+- **Non-retryable errors:** Cancellation, authentication failures, and the
+  agent's durable model-turn limit stop immediately without retrying.
+- **Budget and worst-case duration:** Four consecutive five-minute timeouts can
+  take ~20 minutes plus backoff, and retry attempts consume the agent's
+  model-turn budget. Reduce reasoning effort or `maxOutputTokens` if a model
+  repeatedly hits the five-minute deadline. Internal compaction calls share the
+  five-minute deadline without the agent-turn retry loop.
+- **Observability:** The session event inspector records **Model call started**
+  and **Model retry scheduled** entries with safe timing metadata. Timed-out
+  attempts may still incur provider charges even when final usage is
+  unavailable.

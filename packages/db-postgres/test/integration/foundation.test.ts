@@ -190,7 +190,7 @@ test(
     try {
       await t.test("migration applies cleanly and is idempotent", async () => {
         const first = await migrate(pool);
-        assert.equal(first.applied.length + first.alreadyApplied.length, 71);
+        assert.equal(first.applied.length + first.alreadyApplied.length, 72);
         const second = await migrate(pool);
         assert.deepEqual(second.alreadyApplied, [
           "0001_foundation.sql",
@@ -264,6 +264,7 @@ test(
           "0070_model_preset_prompt_cache_prefix_limit.sql",
           "0071_model_preset_prompt_cache_ttl.sql",
           "0072_project_usage_rollups.sql",
+          "0073_project_usage_rollups_backfill.sql",
         ]);
         await seed(pool);
       });

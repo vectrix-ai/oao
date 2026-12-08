@@ -1,16 +1,51 @@
 ---
-title: Adding models and providers
-description: Configure organization-shared OpenRouter, OpenRouter EU, OpenAI, Anthropic, xAI, or Amazon Bedrock credentials and link approved models to agents.
+title: Providers & model presets
+description: Configure organization-shared OpenRouter, OpenRouter EU, OpenAI, Anthropic, xAI, or Amazon Bedrock credentials and link approved model presets to agents.
 ---
 
 OAO stores hosted model configuration in PostgreSQL. Provider connections are
 organization-shared — every project uses the same pool — while model presets
-stay per project. The MVP supports six provider types: **OpenRouter**,
-**OpenRouter EU**, **OpenAI**, **Anthropic**, **xAI (Grok)**, and
-**Amazon Bedrock**.
+stay per project. OAO supports six provider types: **OpenRouter**,
+**OpenRouter EU**, **OpenAI**, **Anthropic**, **xAI (Grok)**, and **Amazon
+Bedrock**.
+
 An agent version never contains a raw model identifier or credential. It names
 an immutable model preset, and that preset references a provider connection in
 the same organization.
+
+<CardGroup cols={2}>
+  <Card title="Model settings" icon="sliders" href="/models/model-settings">
+    Per-provider thinking, reasoning effort, verbosity, and output controls.
+  </Card>
+  <Card title="OpenRouter settings" icon="route" href="/models/openrouter">
+    Routing policies, ZDR, EU in-region routing, saved presets, and API format.
+  </Card>
+  <Card
+    title="Prompt caching & prefixes"
+    icon="bolt"
+    href="/models/prompt-caching"
+  >
+    Breakpoints, 1h/12h/24h cache lifetimes, and cross-session shared prefixes.
+  </Card>
+  <Card title="Pricing" icon="dollar-sign" href="/models/pricing">
+    Four-rate pricing, long-context tiers, scheduled changes, and cost rules.
+  </Card>
+  <Card
+    title="Limits & timeouts"
+    icon="gauge"
+    href="/models/limits-and-timeouts"
+  >
+    Context window, output ceiling, automatic compaction, deadlines, and
+    retries.
+  </Card>
+  <Card
+    title="Usage & cache dashboard"
+    icon="chart-column"
+    href="/observability/usage-dashboard"
+  >
+    Track project cost, cache hit rates, net savings, and throughput at scale.
+  </Card>
+</CardGroup>
 
 ## Security model
 
@@ -37,454 +72,107 @@ openssl rand -base64 32
 OAO_CREDENTIAL_ENCRYPTION_KEY=replace-with-the-generated-base64-value
 ```
 
-Do not put `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or
-`XAI_API_KEY`, or `AWS_BEARER_TOKEN_BEDROCK` in `.env`. Those keys are entered through the project UI or API
-and stored as tenant-scoped ciphertext.
-Without `OAO_CREDENTIAL_ENCRYPTION_KEY`, provider creation, preset publication,
-and runtime execution are unavailable. OAO does not fall back to a local fake
+Do not put `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+`XAI_API_KEY`, or `AWS_BEARER_TOKEN_BEDROCK` in `.env`. Those keys are entered
+through the project UI or API and stored as tenant-scoped ciphertext. Without
+`OAO_CREDENTIAL_ENCRYPTION_KEY`, provider creation, preset publication, and
+runtime execution are unavailable. OAO does not fall back to a local fake
 model.
 
 ## Add a provider in the console
 
 1. Open **Models**.
 2. Select **Add provider**.
-3. Choose **OpenRouter**, **OpenRouter EU (Europe in-region routing)**, **OpenAI**,
-   **Anthropic**, **xAI (Grok)**, or **Amazon Bedrock**.
-4. Enter a stable project-local key, display name, and API key.
+3. Choose **OpenRouter**, **OpenRouter EU (Europe in-region routing)**,
+   **OpenAI**, **Anthropic**, **xAI (Grok)**, or **Amazon Bedrock**.
+4. Enter a stable key, display name, and API key.
 5. Select **Add provider**.
 
-The console clears the submitted secret when the dialog closes. It can display
-the provider type, credential fingerprint, and version, but it cannot retrieve
-the key.
+The console clears the submitted secret when the dialog closes. It displays the
+provider type, credential fingerprint, and version, and never retrieves the
+key.
 
-To replace a key, select **Rotate key** next to the provider. Rotation writes a
-new nonce, authentication tag, ciphertext, fingerprint, and incremented
-credential version. Existing presets continue to reference the same provider.
-The runtime replaces its in-memory provider on the next activation.
-
-To remove a connection, select **Remove** next to the provider and confirm.
-Removal is refused while any model preset still routes through the connection;
-archive those presets first. Removing wipes the encrypted key, releases the
-provider key for a new connection, and makes runs of agents pinned to its
-archived presets fail with a provider-removed error.
+- **Rotate key:** Select **Rotate key** next to a provider to write a new
+  nonce, authentication tag, ciphertext, fingerprint, and incremented
+  credential version. Existing presets keep referencing the same provider, and
+  the runtime swaps credentials on the next activation.
+- **Remove:** Removal is refused while any live preset routes through the
+  connection; archive those presets first. Removal wipes the encrypted key,
+  releases the provider key, and causes runs pinned to archived presets on that
+  connection to fail with a provider-removed error.
 
 ## Add a model preset
 
 1. Select **Add model preset**.
 2. Choose a provider connection.
-3. In **Model**, type to search the live catalog available to that connection
-   and pick a model or OpenRouter saved preset. OAO uses each connection's
-   authenticated live catalog. xAI connections use `GET /v1/language-models`
-   so image-generation, video, voice, and embedding-only IDs are not offered.
-   Amazon Bedrock connections list OAO's pinned model list, because Bedrock's
-   model listing API needs AWS request signing rather than an API key.
-   The picker shows the first
-   matches with their model identifier, context window, and reasoning support,
-   and reports how many further matches the search is hiding.
-4. Check the suggested preset key and display name. Both are derived from the
-   chosen model — for example `claude-sonnet-4-6-v1` — with the version suffix
-   moved forward past keys this project already uses. Editing either field
-   stops the suggestion from overwriting it.
-5. For OpenRouter and OpenRouter EU, open **Routing and data policy** to set routing and
-   data-handling constraints. It stays folded away while it is unset, and the
-   summary next to it always shows the policy that will be stored.
-6. For OpenAI, review **Model settings**. New presets default to plain text,
-   standard reasoning mode, medium reasoning effort, medium verbosity, and an
-   automatic reasoning summary. GPT-5.6 presets can select standard or pro
-   mode and reasoning effort from none through max. GPT-6 Astra supports low,
-   medium, high, xhigh, and max; reasoning cannot be disabled.
-7. For Anthropic, review **Claude settings**. Thinking can be disabled or set
-   to adaptive when the model advertises that capability. `maxTokens` is the
-   total output ceiling shared by thinking and the visible answer. Effort is
-   limited to the levels advertised by the selected model; new adaptive
-   presets use 20,000 tokens and high effort when supported.
-8. For a supported xAI reasoning model, review **Grok settings**. The response
-   format is text and reasoning effort defaults to high. Grok 4.6 offers low,
-   medium, high, and xhigh; the picker only offers levels OAO has verified for
-   the selected model. Tools and the system prompt stay on the agent version,
-   where their schemas and instructions are immutable together.
-9. Select **Add model preset**.
+3. In **Model**, search the live catalog available to that connection and pick
+   a model or OpenRouter saved preset.
+   - OpenRouter / OpenRouter EU fetch live `/models` and `/presets`.
+   - OpenAI and Anthropic fetch live `/v1/models` intersected with supported
+     runtime models.
+   - xAI fetches `/v1/language-models` (excluding image, video, voice, and
+     embedding-only models).
+   - Amazon Bedrock lists OAO's pinned catalog because AWS model listing
+     requires SigV4 rather than a Bedrock API key.
+4. Review the suggested preset key and display name (derived from the model
+   with an auto-incrementing `-v1` suffix).
+5. Configure provider parameters as needed:
+   - **OpenRouter / OpenRouter EU:** [Routing & data policy and saved-preset
+     `apiFormat`](/models/openrouter).
+   - **OpenAI / Anthropic / xAI:** [Provider generation
+     settings](/models/model-settings).
+   - **Price:** [Four-rate and long-context pricing](/models/pricing).
+   - **Limits:** [Context window, output ceiling, prompt cache prefix limit,
+     and prompt cache lifetime](/models/limits-and-timeouts).
+6. Select **Add model preset**.
 
-The dialog lists what is still missing under **Validation** and keeps the
-submit button disabled until nothing is.
+Preset rows are append-only so every published agent version stays pinned to
+the exact model, routing policy, and generation settings it was reviewed with.
 
-Preset rows are append-only. A published agent version keeps referring to the
-same reviewed model, routing policy, and generation settings. To change any of
-them, create a new preset key and publish a new agent version.
+### Inspect, duplicate, or archive a preset
 
-OpenRouter presets may use live OpenRouter models or saved OpenRouter presets
-(`@preset/<slug>`), plus routing controls including fallbacks, zero-data
-retention, data collection, upstream allow/deny lists, preference order, sort,
-and price caps. OAO routes OpenRouter Claude models (`anthropic/claude-*` and
-`~anthropic/claude-*`, excluding `:batch` variants) through OpenRouter's
-Anthropic Messages API (`/api/v1/messages`) so Anthropic cache breakpoints
-(including 1-hour caching), native thinking, and exact 1-hour cache-write usage
-work without protocol translation. Every other OpenRouter model runs through
-OpenRouter's Responses API (`/api/v1/responses`), stateless (`store: false`)
-with `strict: false` on every tool so optional properties stay optional and
-free-form objects take any keys. Saved OpenRouter presets (`@preset/<slug>`)
-default to the Responses API, or can opt into Anthropic Messages with
-`"settings": { "apiFormat": "anthropic-messages" }` (pre-selected in the
-console when OpenRouter's `/presets` metadata names an Anthropic model) so
-Claude BYOK presets use `/api/v1/messages` and unlock 1-hour caching. Both
-endpoints carry OpenRouter's `provider` routing controls and sticky-routing
-`x-session-id` header. OpenRouter EU presets work the same way on
-`eu.openrouter.ai`. OpenAI, Anthropic, xAI, and Amazon Bedrock are direct
-provider connections, so OpenRouter routing controls must be empty.
+Select a preset in the **Model presets** table to inspect its key, model,
+provider connection, price and limits history, routing/settings JSON, and
+dependent agents.
 
-For direct OpenAI presets, OAO maps the stored controls to the Responses API as
-`text.format`, `text.verbosity`, `reasoning.mode`, `reasoning.effort`, and
-`reasoning.summary`. Reasoning effort is also the Flue default for the agent;
-an explicitly configured Harness Operation may still override its own effort.
-
-For direct Anthropic presets, OAO maps the stored controls to the Messages API
-as `thinking.type`, `max_tokens`, and `output_config.effort`. Anthropic counts
-thinking tokens against `max_tokens`, so this setting is the hard ceiling for
-the combined thinking and visible response. Adaptive thinking and the available
-effort values are model capabilities rather than assumptions made by OAO.
-Manual `thinking.type: "enabled"` and `budget_tokens` are not part of this
-preset contract; use adaptive thinking for supported current models or disable
-thinking.
-
-For direct xAI presets, OAO stores the exact `xai/<catalog-id>` returned by the
-live language-model catalog and calls `https://api.x.ai/v1`. Newly available
-text-output Grok IDs can be selected without an OAO catalog release. Known Pi
-models retain their pinned context/output metadata; a newly discovered ID uses
-conservative runtime limits until the pinned Pi catalog adds richer metadata.
-For documented xAI reasoning models, OAO stores `textFormat` and `effort`, then
-maps them to `text.format` and `reasoning.effort` on the Responses API. xAI
-documents high as the default, with low, medium, and high on Grok 4.5 and xhigh
-from Grok 4.6 onward. OAO also offers low, medium, and high on Grok 4.3, even
-though Pi's catalog lists xhigh for Grok 4.3 and 4.5. Reasoning cannot be
-disabled on these models. Structured JSON schemas are operation-specific rather
-than a fixed model default. xAI server-side tools are not part of this preset
-contract; OAO's versioned agent tools remain available.
-
-### OpenRouter EU
-
-Use OpenRouter EU when prompts and completions must be processed inside Europe.
-It is OpenRouter's API on its EU host, `https://eu.openrouter.ai/api/v1`, where
-Europe means the EU/EEA, the UK, and Switzerland. OpenRouter sends each request
-only to its shared provider endpoints in that region and fails the request
-rather than send it elsewhere when none of them can serve it. A plain
-**OpenRouter** connection uses the global host, which may route a request to
-any region.
-
-The guarantee covers OpenRouter's shared endpoints. A request served by your
-own bring-your-own-key (BYOK) deployment, such as an Azure OpenAI resource
-added to your OpenRouter account, runs wherever you provisioned that
-deployment. Keep those deployments in a European region; OpenRouter cannot move
-them. See
-[BYOK with in-region routing](https://openrouter.ai/docs/guides/features/in-region-routing#byok-with-in-region-routing).
-
-1. Make sure your OpenRouter account is on a plan that includes EU in-region
-   routing. OpenRouter offers it on its Business and Enterprise plans; see
-   [OpenRouter's in-region routing guide](https://openrouter.ai/docs/guides/features/in-region-routing).
-2. Create an OpenRouter API key, or reuse an existing one: the same key works
-   on both hosts.
-3. Add a provider of type **OpenRouter EU (Europe in-region routing)** and paste the
-   key as the API key.
-
-OAO reads the catalog from the EU host's `/models` and `/presets`, so the
-**Model** picker offers only the models OpenRouter can serve in Europe.
-Presets store the model as `openrouter-eu/<model>`, for example
-`openrouter-eu/mistralai/mistral-medium-3.1`, and saved OpenRouter presets as
-`openrouter-eu/@preset/<slug>`. Every model call goes to the EU host, with the
-preset's routing and data policy, prompt caching, and session affinity exactly
-as for OpenRouter.
-
-- The prefix is part of the immutable preset, so a preset never moves between
-  hosts. To move an agent from OpenRouter to OpenRouter EU, add an
-  OpenRouter EU connection, create a new preset from it, and publish a new
-  agent version.
-- An upstream allowlist or preference order that names only providers without
-  a European endpoint makes every request fail. OAO's routing policy accepts
-  plain provider slugs such as `amazon-bedrock`, which do not pin one of a
-  provider's regional endpoints; OpenRouter's regional slugs, such as
-  `amazon-bedrock/eu-west-1`, cannot be saved in a preset yet.
-- OpenRouter documents features that the EU host does not offer, such as
-  server-side web search and file tools. OAO's agent tools do not depend on
-  them.
-- To make sure a key can only be used in Europe, restrict its allowed data
-  regions to Europe in an OpenRouter guardrail. Requests to the global host
-  with that key are then refused.
+- **Duplicate as new preset** prefills **Add model preset** with the next free
+  version suffix so you can evolve immutable settings safely.
+- **Archive preset** hides the preset from the table and agent editor. Existing
+  published versions keep running on it, while new agent versions must pick an
+  active preset. Its key remains reserved.
 
 ### Amazon Bedrock
 
 Use Amazon Bedrock when model traffic must stay inside your AWS account and
-region, or when billing and access control should follow your existing AWS
-setup.
+region:
 
-1. In the AWS console, open Amazon Bedrock in the region that serves your
-   models and create an
-   [Amazon Bedrock API key](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html).
-   The key is bound to that region.
-2. Make sure model access is enabled in that region for the models you plan to
-   use, and that the key's IAM principal may invoke them.
-3. Add a provider of type **Amazon Bedrock** and paste the key as the API key.
-   No other credential is needed. Access keys, session tokens, and IAM roles
-   are not accepted.
-4. Set `AWS_REGION` on the runtime worker to the region the key was created in.
-   OAO calls `https://bedrock-runtime.<region>.amazonaws.com` and defaults to
-   `eu-central-1` when `AWS_REGION` is unset. A key used against another region
-   fails with an authorization error from Bedrock.
+1. In the AWS console, open Amazon Bedrock in your target region and create an
+   [Amazon Bedrock API
+   key](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html).
+2. Enable model access in that region and grant the key's IAM principal invoke
+   permissions.
+3. Add a provider of type **Amazon Bedrock** and paste the API key (access
+   keys, session tokens, and IAM roles are not accepted).
+4. Set `AWS_REGION` on the runtime worker to match the key's region (defaults
+   to `eu-central-1`).
 
-OAO stores the exact `bedrock/<model-id>` and calls the Bedrock Converse
-Streaming API. The model ID is the Bedrock model or inference profile ID, for
-example `bedrock/eu.anthropic.claude-sonnet-5`. Pick an inference profile
-prefix (`eu.`, `us.`, `au.`, or `global.`) that matches your data residency
-requirements.
-
-Limitations:
-
-- The catalog is the model list pinned in OAO's Pi dependency. Any other
-  well-formed Bedrock model ID can still be saved in a preset through the
-  [HTTP API](#create-a-preset). The console picker lists catalog models only.
-  Such an ID runs with conservative defaults: text input only, no reasoning, a
-  128,000-token context window, a 32,768-token output limit, and zero reported
-  cost.
-- Presets do not accept generation settings, and OpenRouter routing must be
-  empty. Bedrock presets use the model's default temperature, thinking, and
-  effort behavior.
-- Cost reporting uses the pinned catalog's prices, which may differ from your
-  AWS pricing.
-- Only API keys are supported, not SigV4 credentials.
-
-### Inspect, duplicate, or archive a preset
-
-Select a preset in the **Model presets** table to open it. The dialog shows the
-key, model, provider connection, price and price history, routing policy or
-generation settings as JSON, and the agents that currently pin the key.
-
-- **Duplicate as new preset** opens the add dialog prefilled with the same
-  provider, model, policy, settings, and price under the next free key. This is how
-  you "change" a preset: the original stays exactly as published agent versions
-  reviewed it.
-- **Archive preset** removes it from the table and from the agent editor's
-  preset picker. Agents that pin the key keep running on it, but must move to
-  another preset before they can publish a new version. The key stays reserved.
-
-## Set a model preset's price
-
-A price belongs to one preset, in USD per one million tokens, so each project
-keeps its own. It has four rates, because providers charge each kind of token
-differently:
-
-| Rate           | What it charges                                     |
-| -------------- | --------------------------------------------------- |
-| `Input`        | Input tokens the provider did not find in its cache |
-| `Cached input` | Input tokens read from the provider's prompt cache  |
-| `Cache write`  | Input tokens newly written to that cache            |
-| `Output`       | Output tokens, including any reasoning tokens       |
-
-Some models charge more once one call's input passes a size. Turn on **Higher
-price for long inputs** to add that threshold, counted over the call's cached
-and uncached input, with its own four rates. They then apply to the whole call.
-
-In **Add model preset**, the **Price** section is prefilled with the list price
-OAO knows for the chosen model. Check it against the provider's current price,
-since OAO's own list changes only with an OAO release. For OpenRouter models and
-saved presets, the prefill is OpenRouter's current price, so it leaves out any
-higher price for long inputs: add that yourself where the model has one. A saved
-preset that OpenRouter does not price, and Amazon Bedrock, start empty, so enter
-those by hand. For a saved preset, use the price of the model it runs.
-
-The prefill only fills the form. A preset saved without a price uses OAO's
-built-in list when a model call is priced, and that list does not cover OpenRouter
-saved presets or Amazon Bedrock, so their runs show **no price** until you set one.
-
-To change a price later, open the preset and select **Change price**. A preset
-stays immutable, but its price does not have to: the new price is added to the
-preset's history and applies to later model calls, from now or from a later
-time you pick, such as the day a promotion ends. A start in the past is
-refused. Past runs keep the cost they were given, because each model call
-records what it was charged in `debug.modelInvocations[].pricingSnapshot`.
-
-OAO prices each model call from the first of these that applies:
-
-1. The price set on the run's preset.
-2. OAO's built-in list price for the model.
-3. Nothing. The call counts as unpriced: its session's `costProvenance` is
-   `unpriced` and the console shows **no price**, not $0. Calls made before a
-   preset had a price stay unpriced.
-
-These rates cover standard processing. Keep **Cache write** at the provider's
-default-lifetime rate (for example 1.25× input for 5-minute Anthropic or
-30-minute OpenAI GPT-5.6+ writes). When a preset uses an extended **Prompt
-cache lifetime**, OAO automatically prices 1-hour cache writes at 2× the input
-rate and 12-hour cache writes at 2.5× the input rate, and records
-`cacheWriteTtl` in `debug.modelInvocations[].pricingSnapshot`. If you use a
-data residency endpoint or Fast mode, enter the provider's rates for those.
-
-## Set a model preset's limits
-
-A preset can carry four limits:
-
-| Limit                     | What it decides                                                                                                                                                                                         |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Context window            | How many tokens one model call may hold, input and output together. A run compacts its conversation once a call passes it minus an output reserve of `min(20,000, output limit)`.                       |
-| Output limit              | The most tokens, reasoning included, one model call may write. Each call asks the provider for it, or for what the context window leaves when that is less.                                             |
-| Prompt cache prefix limit | The most characters (JavaScript string length) allowed in `promptCache.prefixChars` when starting a session on this preset, from 1 to 2,000,000. Leave empty for the 400,000-character default.         |
-| Prompt cache lifetime     | Extended cache lifetime requested from the model's provider (`1h`, `12h`, or `24h`, depending on what the provider and model support). Leave on **Provider default** (`null`) for the default lifetime. |
-
-A token limit you leave empty uses the model's own value from OAO's model catalog.
-OAO does not know which model sits behind an OpenRouter saved preset, or an
-OpenRouter model outside its catalog, so for those it uses a context window of
-128,000 and an output limit of 4,096 tokens. Such a preset's calls stop at 4,096
-output tokens and compact past 123,904 tokens until you set its limits.
-Leaving **Prompt cache prefix limit** empty uses the 400,000-character default.
-
-The context window is also how you choose when long conversations compact. A
-model that accepts 1,050,000 tokens can still get a context window of 250,000:
-its runs then compact past 230,000 tokens instead of sending their whole history
-on every call. With an output limit of 128,000, each call may write up to that.
-If tool results inside a run leave fewer than 2,000 output tokens in the context
-window—or a call stops on `length` without producing text or a tool call—OAO
-triggers context compaction and retries that turn once. The pre-call output-room
-check uses pi's character-based context-token estimate and runs only when the
-conversation has earlier history that compaction can cut; if compaction cannot
-free enough room or the retry overflows again, the run fails instead of
-completing with an empty reply. A response that hits `length` after writing text
-or requesting tools is kept as returned.
-
-In **Add model preset**, the **Limits** section is prefilled with the context
-window and output limit the catalog lists for the chosen model; overwrite them
-as you need. For an OpenRouter saved preset the catalog knows neither, so the
-fields start empty. Use the limits of the model the preset runs.
-
-To change limits later, open the preset and select **Change limits** (or
-**Set limits**). Like a price, the new limits are added to the preset's history
-without a new agent version or a new preset key. Context, output, and prompt
-cache lifetime apply from the preset's next run (a run already under way keeps
-the limits it started with, because a run resolves its model once), and prompt
-cache prefix limits apply to new sessions. Clear a field (or choose **Provider
-default**) to go back to its default. Each model call records the token limits
-and cache lifetime it ran with in `debug.modelInvocations[].safeRequest.modelLimits`.
-
-An Anthropic preset also has a **Max tokens** generation setting. Each of its
-calls asks for that setting, or for the output limit when that is smaller, and,
-like every call, for no more than the context window leaves. An Anthropic preset
-without an output limit keeps its setting as the most a call asks for.
-
-## Model timeouts and retries
-
-Each model attempt has a **five-minute deadline**, including connection setup
-and the entire response stream. Partial output does not reset the clock. OAO
-aborts an expired request and discards late results, including late tool calls.
-This deadline applies to all hosted providers and is fixed by the runtime;
-there is no per-preset timeout setting.
-
-The deadline bounds receiving the provider response. Database admission before
-that request, processing buffered output, and recording run progress are separate
-work, so elapsed run time can exceed a single attempt's deadline. A model-start
-event records the requested turn; it does not prove that the provider has received
-the request.
-
-OAO checks the durable model-turn budget once per model operation, including new
-retry and recovery operations. Reading additional response chunks does not repeat
-that database transaction or consume extra turns. The public progress recorder
-filters unused text, reasoning, and tool-argument deltas before database access;
-model outcomes, retries, tool results, and recovery events remain recorded.
-
-For agent model turns, timeouts and other transient provider failures use Flue's
-durable retry budget: **up to three retries after the initial attempt**, or four
-attempts total. Retries back off for approximately 2, 4, and 8 seconds with
-jitter. Provider SDK retries are disabled so they cannot multiply this budget.
-Completed tools remain committed and are not executed again by a model retry.
-Cancellation, authentication failures, and the platform model-turn guard do not
-trigger these retries. Retry attempts still consume the agent's model-turn
-budget, and a run or Harness Operation deadline can stop execution sooner.
-
-Four consecutive five-minute timeouts can therefore take about **20 minutes
-plus retry delays**. Reduce reasoning effort or requested output size when a
-model repeatedly exceeds the deadline; retrying the same large generation can
-time out again. Internal context-compaction requests share the five-minute
-deadline but do not use the agent-turn retry loop.
-
-The session event inspector shows **Model call started** and **Model retry
-scheduled** entries while an agent turn is pending. These events contain safe
-timing and retry metadata, never provider credentials or raw error bodies.
-Timed-out attempts may still incur provider charges; without final provider
-usage, OAO cannot report their complete token usage or cost.
-
-## Prompt caching
-
-For OpenRouter models, OAO marks prompt cache breakpoints on every model call,
-at most three per call:
-
-- after the agent's instructions, which come after its tool definitions, so
-  every session of the agent can read both from the cache;
-- after the stable start of a session's first message, when the session was
-  created with `promptCache.prefixChars` (see [Share the prompt cache across
-  sessions](/reference/http-api#share-the-prompt-cache-across-sessions));
-- at the end of the latest message or tool result, so each call of a run reads
-  what the previous call wrote.
-
-OpenAI GPT-5.6 and later models read cache only at explicit breakpoints. For
-OpenRouter Claude models (and saved `@preset/<slug>` presets configured with
-`apiFormat: "anthropic-messages"`), OAO sends Anthropic `cache_control`
-breakpoints on the system prompt, tools, stable prefix, and latest message (at
-most four breakpoints).
-
-Track project-wide cache hit rates, net cache savings, and provider default vs.
-extended TTL spend in **Observe → Usage** or through
-`GET /v1/projects/{projectId}/usage/dashboard` (see
-[Read usage and cost](/reference/http-api#read-usage-and-cost)).
-
-By default, every preset uses its provider's default cache lifetime (5 minutes
-for Anthropic and Bedrock Claude, 30 minutes for OpenAI GPT-5.6+). You can
-select a longer **Prompt cache lifetime** per model preset — in **Add model
-preset**, under **Change limits**, or through `limits.promptCacheTtl`:
-
-| Provider connection                | Models                                         | Supported `promptCacheTtl` | Cache write rate |
-| ---------------------------------- | ---------------------------------------------- | -------------------------- | ---------------- |
-| Anthropic                          | Any Claude model                               | `1h`                       | 2× input         |
-| Amazon Bedrock                     | Claude 4.5 and later                           | `1h`                       | 2× input         |
-| OpenAI                             | GPT-5.6 and later explicit-cache models        | `12h`                      | 2.5× input       |
-| OpenAI                             | GPT-5.5, 5.5-pro, 5.4, 5.2, 5.1, 5, 4.1        | `24h`                      | Default (free)   |
-| OpenRouter / OpenRouter EU         | `anthropic/claude-*` (and Anthropic `@preset`) | `1h`                       | 2× input         |
-| OpenRouter / OpenRouter EU         | `openai/gpt-5.6*` and later explicit-cache     | `12h`                      | 2.5× input       |
-| xAI, other models, default presets | —                                              | None (provider default)    | Default          |
-
-The API rejects values a model does not support (`400`), and the console
-disables the dropdown when a model has no longer lifetime to choose. Presets
-left on **Provider default** (`null`) send the exact default cache behavior.
-
-Every call also carries a cache key, which OpenRouter receives as
-`prompt_cache_key` and as the `x-session-id` sticky-routing header, so calls
-with the same key reach the same provider endpoint and its cache. The key is
-the session's `promptCache.key` when its creator gave one. Otherwise it is
-shared by every session of the same agent version, delegated child sessions
-included, each under its own agent version.
-
-Run IDs, the session ID, and the snapshot hash come after a session's stable
-start: OAO opens such a first message with `<oao-run type="oao.run.v1">` and
-the stable text, and names the delivery IDs in an `<oao-run-delivery>` element
-at its end. A message without a stable start keeps the delivery IDs in the
-opening `<oao-run>` tag.
-
-A first request that writes a prefix reports `cacheWriteTokens`; a later
-request that reads it reports `cacheReadTokens`. OAO records both separately
-for each model call and prices them with the preset's cache write and cached
-input rates. The provider decides what it caches: a prefix shorter than its
-minimum (1,024 tokens for OpenAI models) is not cached, an entry expires after
-the provider's cache lifetime, and some providers report no writes because
-writing is free. Changing an agent's instructions or tools, or the stable start
-of the message, starts a new cache entry.
+OAO stores `bedrock/<model-id>` and calls the Bedrock Converse Streaming API.
+Choose an inference profile prefix (`eu.`, `us.`, `au.`, or `global.`) matching
+your residency requirements. Any well-formed Bedrock model ID can also be saved
+via the HTTP API (non-catalog IDs run with conservative 128k / 32k limits and
+zero built-in cost until you set a preset price and limits).
 
 ## Link a model to an agent
 
-Open **Agents**, create or edit an agent, and choose an available model preset.
-Publishing validates the preset inside the same tenant-scoped transaction. A
-project preset is available only when it references a provider connection in
-that project and platform credential encryption is configured.
+Open **Agents**, create or edit an agent, and select an active model preset.
+Publishing validates the preset inside the same tenant-scoped transaction.
 
-## HTTP API
+## HTTP API quickstart
 
 All routes are scoped to `/v1/projects/{projectId}`. Reads require
 `agent:read`; writes require `project:admin`.
 
-### Create a provider connection
+### Create, list, and rotate provider connections
 
 ```bash
 curl -sS -X POST "$API/v1/projects/$PROJECT_ID/model-providers" \
@@ -499,18 +187,10 @@ curl -sS -X POST "$API/v1/projects/$PROJECT_ID/model-providers" \
   }'
 ```
 
-The response contains `credentialConfigured: true`, a 12-character
-`credentialFingerprint`, and `credentialVersion: 1`. It never contains
-`apiKey`, ciphertext, nonce, or authentication tag.
-
-### List providers
-
 ```bash
 curl -sS -b "$COOKIE_JAR" \
   "$API/v1/projects/$PROJECT_ID/model-providers?limit=200"
 ```
-
-### Rotate a provider key
 
 ```bash
 curl -sS -X PUT \
@@ -521,40 +201,18 @@ curl -sS -X PUT \
   --data '{"apiKey":"replace-with-rotated-key"}'
 ```
 
-### Search the matching catalog
+### Search the provider catalog
 
 ```bash
 curl -sS -b "$COOKIE_JAR" \
-  "$API/v1/projects/$PROJECT_ID/model-catalog?providerId=$PROVIDER_ID&search=gpt&limit=200"
+  "$API/v1/projects/$PROJECT_ID/model-catalog?providerId=$PROVIDER_ID&search=claude&limit=200"
 ```
 
-The provider ID is required. OAO reads its type from PostgreSQL and returns only
-the matching provider catalog. For OpenRouter connections, OAO decrypts the
-project provider key server-side and fetches OpenRouter's live `/models` catalog
-plus saved `/presets`, exposing saved presets as `openrouter/@preset/<slug>`
-options. OpenRouter EU connections read the same two lists from
-`https://eu.openrouter.ai/api/v1`, which lists only the models OpenRouter can
-serve in Europe, as `openrouter-eu/<model>` and
-`openrouter-eu/@preset/<slug>`. For direct OpenAI and Anthropic connections, OAO decrypts the selected
-project key server-side and fetches the provider's live `/v1/models` catalog.
-For xAI, OAO fetches `/v1/language-models` and exposes text-output entries as
-`xai/<catalog-id>` without relying on a hard-coded Grok list. For Amazon
-Bedrock, OAO returns its pinned model list as `bedrock/<model-id>` and does not
-call AWS, so the key is not used. OpenAI uses the
-live list for account membership and discovers new GPT-4.1, GPT-5-and-later, and
-o3-and-later family IDs without a pinned catalog update. Known
-non-Responses models and specialized audio, realtime, transcription, search,
-image, embedding, moderation, and deep-research variants are excluded.
-Models without verified runtime capabilities and pricing appear with
-`runtimeSupported: false`. The console shows them disabled with an explanation;
-the CLI setup only offers supported models. Preset creation rejects unsupported
-entries, so naming patterns cannot authorize execution or produce zero-cost usage.
-Anthropic responses are intersected with OAO's pinned runtime models.
-Anthropic entries also expose
-the model's adaptive-thinking, thinking-disable, and effort capabilities.
-Claude models whose live capabilities do not support effort are not offered,
-because every OAO Anthropic preset pins that setting.
-Catalog responses contain public metadata only; no provider key is returned.
+Catalog entries include `providerType`, prefixed `model`, `catalogId`, display
+name, context window, output limit, reasoning capabilities, `listPrice` (when
+known), `promptCacheTtls`, and `suggestedApiFormat` (for OpenRouter saved
+presets). Entries with `runtimeSupported: false` cannot be saved into presets
+(`400`).
 
 ### Create a preset
 
@@ -564,300 +222,86 @@ curl -sS -X POST "$API/v1/projects/$PROJECT_ID/model-presets" \
   -H 'idempotency-key: model-preset-1' \
   -b "$COOKIE_JAR" \
   --data "{
-    \"key\": \"support-model-v1\",
-    \"displayName\": \"Support model\",
+    \"key\": \"claude-sonnet-4-6-1h-v1\",
+    \"displayName\": \"Claude Sonnet 4.6 (1h cache)\",
     \"providerId\": \"$PROVIDER_ID\",
     \"model\": \"openrouter/anthropic/claude-sonnet-4.6\",
     \"routing\": {
       \"dataCollection\": \"deny\",
       \"zeroDataRetention\": true,
       \"allowFallbacks\": false
+    },
+    \"limits\": {
+      \"contextWindow\": 200000,
+      \"maxOutputTokens\": 64000,
+      \"promptCacheTtl\": \"1h\"
     }
   }"
 ```
 
-For a direct OpenAI connection, use an `openai/<catalog-id>` model returned by
-the catalog, send an empty `routing` object, and include the immutable model
-settings:
-
-```json
-{
-  "key": "gpt-5-6-terra-v1",
-  "displayName": "GPT-5.6 Terra",
-  "providerId": "55555555-5555-4555-8555-555555555555",
-  "model": "openai/gpt-5.6-terra",
-  "routing": {},
-  "settings": {
-    "textFormat": "text",
-    "mode": "standard",
-    "effort": "medium",
-    "verbosity": "medium",
-    "summary": "auto"
-  }
-}
-```
-
-For a direct Anthropic connection, use an `anthropic/<catalog-id>` model
-returned by the catalog, send an empty `routing` object, and include the
-immutable Claude settings:
-
-```json
-{
-  "key": "claude-sonnet-5-v1",
-  "displayName": "Claude Sonnet 5",
-  "providerId": "55555555-5555-4555-8555-555555555555",
-  "model": "anthropic/claude-sonnet-5",
-  "routing": {},
-  "settings": {
-    "thinking": "adaptive",
-    "maxTokens": 20000,
-    "effort": "high"
-  }
-}
-```
-
-For a direct xAI connection, use an `xai/<catalog-id>` returned by the live
-language-model catalog. Routing must be empty. Supported reasoning models
-accept immutable text-format and effort settings:
-
-```json
-{
-  "key": "grok-4-6-v1",
-  "displayName": "Grok 4.6",
-  "providerId": "55555555-5555-4555-8555-555555555555",
-  "model": "xai/grok-4.6",
-  "routing": {},
-  "settings": {
-    "textFormat": "text",
-    "effort": "low"
-  }
-}
-```
-
-To create the preset with its first price, add `price`:
-
-```json
-{
-  "key": "gpt-6-1-sol-v1",
-  "displayName": "GPT-6.1 Sol",
-  "providerId": "55555555-5555-4555-8555-555555555555",
-  "model": "openai/gpt-6.1-sol",
-  "routing": {},
-  "price": {
-    "inputUsdPerMillion": 2,
-    "cachedInputUsdPerMillion": 0.1,
-    "cacheWriteUsdPerMillion": 2.5,
-    "outputUsdPerMillion": 10,
-    "longContext": {
-      "aboveInputTokens": 272000,
-      "inputUsdPerMillion": 4,
-      "cachedInputUsdPerMillion": 0.2,
-      "cacheWriteUsdPerMillion": 5,
-      "outputUsdPerMillion": 15
-    }
-  }
-}
-```
-
-### Change a preset's price
-
-```bash
-curl -sS -X POST "$API/v1/projects/$PROJECT_ID/model-presets/$PRESET_ID/prices" \
-  -H 'content-type: application/json' \
-  -H 'idempotency-key: model-preset-price-1' \
-  -b "$COOKIE_JAR" \
-  --data '{
-    "inputUsdPerMillion": 5,
-    "cachedInputUsdPerMillion": 0.5,
-    "cacheWriteUsdPerMillion": 6.25,
-    "outputUsdPerMillion": 30,
-    "validFrom": "2026-11-22T00:00:00.000Z"
-  }'
-```
-
-Leave out `validFrom` to start now. `GET` on the same path lists the history,
-newest first. Each preset in `GET /model-presets` carries the price in effect
-now as `price`, or `null`.
-
-### Set a preset's limits
-
-Create the preset with its first limits by adding `limits`:
-
-```json
-{
-  "key": "claude-sonnet-4-6-1h-v1",
-  "displayName": "Claude Sonnet 4.6 (1h cache)",
-  "providerId": "55555555-5555-4555-8555-555555555555",
-  "model": "openrouter/anthropic/claude-sonnet-4.6",
-  "limits": {
-    "contextWindow": 250000,
-    "maxOutputTokens": 64000,
-    "maxPromptCachePrefixChars": 800000,
-    "promptCacheTtl": "1h"
-  }
-}
-```
-
-For an OpenRouter saved preset (`@preset/<slug>`) that routes to Claude via
-BYOK, set `"settings": { "apiFormat": "anthropic-messages" }` at creation so
-OAO uses OpenRouter's Anthropic Messages endpoint and enables `promptCacheTtl:
-"1h"`. Because OAO does not know the limits of an OpenRouter saved preset and
-Anthropic's Messages endpoint requires `max_tokens`, also set `limits.contextWindow`
-and `limits.maxOutputTokens` so calls are not capped at the 4,096-token
-placeholder:
-
-```json
-{
-  "key": "anthropic-byok-1h-v1",
-  "displayName": "Anthropic BYOK (1h cache)",
-  "providerId": "55555555-5555-4555-8555-555555555555",
-  "model": "openrouter/@preset/anthropic-byok",
-  "settings": { "apiFormat": "anthropic-messages" },
-  "limits": {
-    "contextWindow": 200000,
-    "maxOutputTokens": 64000,
-    "promptCacheTtl": "1h"
-  }
-}
-```
-
-Change them later on the preset itself:
-
-```bash
-curl -sS -X POST "$API/v1/projects/$PROJECT_ID/model-presets/$PRESET_ID/limits" \
-  -H 'content-type: application/json' \
-  -H 'idempotency-key: model-preset-limits-1' \
-  -b "$COOKIE_JAR" \
-  --data '{ "contextWindow": 250000, "maxOutputTokens": 64000, "maxPromptCachePrefixChars": 800000, "promptCacheTtl": "1h" }'
-```
-
-Each request replaces all limits on the preset, so resend every limit you want
-to keep: a field left out or `null` uses the model's own value (400,000
-characters for `maxPromptCachePrefixChars`, or the provider's default cache
-lifetime for `promptCacheTtl`). `GET` on the same path lists the history, newest
-first, and each preset in `GET /model-presets` carries the limits in effect now
-as `limits` (or `null` when it never had any) and its supported lifetimes as
-`promptCacheTtls`.
+See [Model settings](/models/model-settings), [OpenRouter
+settings](/models/openrouter), [Prompt caching](/models/prompt-caching),
+[Pricing](/models/pricing), and [Limits &
+timeouts](/models/limits-and-timeouts) for full request examples for every
+provider and parameter family.
 
 ## Tenant and lifecycle guarantees
 
-- Provider and preset primary keys include organization and project identity.
-- Composite foreign keys prevent cross-project provider references.
-- Row-level security is enabled and forced on both relations.
-- Provider identity and type are immutable; only encrypted credential material
-  may rotate, and its version must increase.
-- Model presets are immutable and cannot be updated or deleted.
-- Existing presets created before provider connections were introduced remain
-  visible as unavailable legacy history. Recreate them with a new versioned key
-  linked to a provider connection.
+- Provider connections carry organization identity; model presets carry
+  organization and project identity with composite foreign keys.
+- Row-level security is enabled and forced on both tables.
+- Provider identity and type are immutable; only encrypted credentials rotate
+  with strictly increasing versions.
+- Model presets are append-only and never updated or deleted in place.
 
 ## Troubleshooting
 
 ### Provider creation says encryption is not configured
 
-Set the same canonical base64 32-byte `OAO_CREDENTIAL_ENCRYPTION_KEY` for the
-API and runtime worker, then restart both processes. Do not replace it while
-ciphertext encrypted with the old key still exists; key-ring rotation is not
-part of this MVP.
+Set the same canonical base64 32-byte `OAO_CREDENTIAL_ENCRYPTION_KEY` on both
+the API and runtime worker and restart both processes. Do not rotate this key
+while existing ciphertext depends on it.
 
 ### A provider key cannot be decrypted
 
-Confirm the API and runtime use the same platform encryption key and that the
-database row was not copied between tenants or providers. Tenant/provider
-identity is authenticated, so copied ciphertext intentionally fails.
+Confirm the API and runtime worker share the same `OAO_CREDENTIAL_ENCRYPTION_KEY`
+and that database rows were not copied across tenants or providers (tenant and
+provider identity are authenticated in AES-256-GCM AAD).
 
 ### A model is not in the catalog
 
-Search `/model-catalog` with the intended provider connection. OpenRouter,
-OpenRouter EU, OpenAI, Anthropic, xAI, and Amazon Bedrock use separate catalogs
-and prefixes. If an OpenRouter model or saved preset is missing, confirm the
-provider API key can read the OpenRouter catalog. If a model is missing from an
-OpenRouter EU connection, OpenRouter has no provider that serves it inside
-Europe; check
-[OpenRouter's EU model list](https://openrouter.ai/models?region=eu). If every
-OpenRouter EU call fails while the same key works on OpenRouter, confirm the
-account's plan includes EU in-region routing. If a direct OpenAI model is missing, confirm the selected key can list
-it through OpenAI's `/v1/models` endpoint and belongs to a supported text/reasoning
-family. Each catalog request fetches the current account list; OAO does not
-cache it or require a library release to discover new family members.
+Search `/model-catalog` with the intended provider connection:
 
-Known OpenAI models retain the runtime metadata from OAO's pinned model
-catalog. GPT-6 Astra is in that catalog with a 272,000-token context window
-(where OpenAI's long-context pricing starts), a 128,000-token output limit,
-image input, pricing, and reasoning levels, so it can be selected immediately
-when the connected key lists it. Models without verified metadata show unknown
-context/output limits and remain disabled until runtime support is added.
-Discovery is automatic; enabling a new model still requires verified endpoint,
-tool, reasoning, limit, and pricing metadata. This prevents failed runs and
-incorrect cost reporting.
-
-If a direct Anthropic model is missing, confirm the selected key can list it
-through Anthropic's `/v1/models` endpoint. OAO must also have matching native
-Anthropic runtime metadata. The model catalog controls whether adaptive
-thinking can be enabled or disabled and which effort levels can be saved.
-
-If a Grok model is missing, confirm the selected xAI key can list it through
-xAI's `/v1/language-models` endpoint and that the entry has text output. Image,
-video, voice, and embedding-only models are intentionally excluded from agent
-presets.
-
-If a Bedrock model is missing from the list, create the preset through the
-[HTTP API](#create-a-preset) with `"model": "bedrock/<model-id>"` and an empty
-`routing` object. The console picker shows catalog models only. If a Bedrock run
-fails with an authorization error, confirm the key's region matches `AWS_REGION`
-and that model access is enabled for that region.
+- **OpenRouter / OpenRouter EU:** Confirm the key can read `/models` and
+  `/presets`. On OpenRouter EU, check
+  [OpenRouter's EU model list](https://openrouter.ai/models?region=eu) and
+  confirm your plan includes EU in-region routing.
+- **OpenAI:** Confirm the key lists the model on `/v1/models` and that it is a
+  supported Responses text/reasoning family (models without verified runtime
+  metadata appear with `runtimeSupported: false`).
+- **Anthropic:** Confirm the key lists the model on `/v1/models` and that the
+  model advertises effort support.
+- **xAI:** Confirm the model appears on `/v1/language-models` with text output.
+- **Amazon Bedrock:** The console lists OAO's pinned catalog only; create other
+  well-formed `bedrock/<model-id>` presets via the HTTP API and verify
+  `AWS_REGION` and regional model access.
 
 ### A preset is unavailable
 
-Confirm it has a non-null provider connection, the connection belongs to the
-same organization, and the runtime has the platform encryption key. Legacy
-unbound presets are history only.
+Confirm the preset has a non-null provider connection in the same organization
+and that `OAO_CREDENTIAL_ENCRYPTION_KEY` is configured on the runtime worker.
 
 ## Bundled model catalog
 
-The runtime uses pi-ai 1.8.0. Provider fixes preserve reasoning signatures,
-retry Google malformed responses and gateway stream failures, and narrow
-OpenRouter empty-stop retries to malformed responses. Upstream image APIs now
-distinguish `openrouter-chat-images` (Chat Completions) from `openrouter-images`
-(the images endpoint); OAO's chat routing is unchanged. The catalog adds decision
-and image models, which are not chat choices. Image usage and pricing now account
-for image output and reasoning tokens when reported by the provider.
-OpenRouter routing continues to use the Responses API. Its catalog adds GPT-6.2 Astra and GPT-6.2 Sol
-(272,000-token context window, 128,000-token output limit) to the OpenAI and
-Bedrock catalogs, and newer OpenRouter chat models. Several existing OpenRouter
-entries changed their catalog context window or output limit; a preset without
-its own limits follows the new catalog values, so set preset limits when a run
-depends on a specific size. In 1.8.0, OpenRouter's `deepseek/deepseek-r1-0528`
-context grows from 128,000 to 163,840 tokens, while `z-ai/glm-4.7` shrinks from
-204,800 to 202,752. Output limits also change, including
-`meta-llama/llama-3.3-70b-instruct` from 115,200 to 32,768 tokens.
-OpenAI-compatible requests without tools omit the
-empty tools array even with tool history; older proxies that require it need
-`compat.requiresToolsWithToolHistory`. The catalog excludes realtime and
-image-only models from chat choices.
+The runtime uses pi-ai 1.8.0 and Flue 2.3.1:
 
-Native Anthropic presets use Anthropic message threads. A model call whose
-earlier messages and settings match what Anthropic already holds for the
-session continues that thread and sends only the new messages; any other call
-starts a new thread. Thread state lives in the worker process, so a restarted
-or different worker starts a new thread, and an endpoint that rejects threads
-gets ordinary requests.
-
-Upstream lists OpenRouter models for Chat Completions or, for Claude, Anthropic
-Messages. OAO sends OpenRouter Claude models (and saved `@preset/<slug>`
-presets with `settings.apiFormat: "anthropic-messages"`) through OpenRouter's
-Anthropic Messages endpoint (`/api/v1/messages`), and all other OpenRouter
-models through OpenRouter's Responses API (`/api/v1/responses`), with routing
-controls, sticky `x-session-id` routing, and prompt cache breakpoints on both.
-Reasoning on Responses is replayed as encrypted reasoning items. Reasoning
-models from OpenAI receive their instructions in the `developer` role; every
-other Responses OpenRouter model receives them as `system`, because other
-models' chat templates may reject `developer`. OpenRouter billed cost totals
-use provider-reported billing; component costs remain catalog estimates.
-GPT-6.1 Terra is included, with a 500K context window on the Codex provider.
-Model context limits remain provider-specific; configure presets accordingly.
-
-Tool arguments use pi-schema JSON Schema validation and coercion. Validation
-messages may differ from earlier releases. Flue 2.3.1 imports TypeBox itself,
-so OAO no longer patches it; its persisted format and lease timings are
-unchanged.
+- Provider fixes preserve reasoning signatures, retry Google malformed
+  responses and gateway stream failures, and narrow OpenRouter empty-stop
+  retries to malformed responses.
+- The catalog adds GPT-6.2 Astra and GPT-6.2 Sol (272,000-token context window,
+  128,000-token output limit), GPT-6.1 Terra (500K context on Codex), and newer
+  OpenRouter chat models; realtime and image-only models are excluded from chat
+  choices.
+- Presets without explicit `limits` follow updated catalog context/output
+  windows across releases, so set explicit preset limits whenever a run depends
+  on a fixed window.

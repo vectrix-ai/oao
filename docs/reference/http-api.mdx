@@ -248,8 +248,7 @@ takes the rates and an optional future `validFrom`, and refuses a start in the
 past (`400`), except that one from the last five minutes counts as now. Prices
 are append-only and apply to later model calls, so past runs keep the cost they
 were given. A catalog entry carries `listPrice` where OAO knows
-the model's list price. See
-[Set a model preset's price](/models/adding-models#set-a-model-presets-price).
+the model's list price. See [Pricing](/models/pricing).
 
 A preset's limits are `contextWindow`, an integer from 1,024 to 10,000,000
 tokens; `maxOutputTokens`, an integer from 1 to 1,000,000 tokens that is not
@@ -281,7 +280,7 @@ to new sessions. Each model call records its effective limits in
 `debug.modelInvocations[].safeRequest.modelLimits` and its extended cache
 lifetime (when set) as `cacheWriteTtl` in
 `debug.modelInvocations[].pricingSnapshot`. See
-[Set a model preset's limits](/models/adding-models#set-a-model-presets-limits).
+[Limits, compaction & timeouts](/models/limits-and-timeouts).
 
 `DELETE /model-presets/{id}` archives a project preset and returns
 `{ "id", "key", "archived": true }`. Presets stay append-only: the row, key,
@@ -358,9 +357,9 @@ OpenRouter EU (`openrouter-eu`) connections call OpenRouter's EU host,
 shared provider endpoints in Europe (the EU/EEA, the UK, and Switzerland) or
 from your own BYOK deployments. Their catalog lists the models that host can serve as
 `openrouter-eu/<model>` and saved presets as `openrouter-eu/@preset/<slug>`.
-Their presets take the same routing policy as OpenRouter presets and reject
-`settings` with `400`. See
-[Adding models](/models/adding-models#openrouter-eu).
+Their presets take the same routing policy as OpenRouter presets (saved
+`@preset/<slug>` presets also accept `settings.apiFormat`). See
+[OpenRouter EU](/models/openrouter#openrouter-eu-in-region-routing).
 
 Bedrock catalog responses are OAO's pinned model list as `bedrock/<model-id>`;
 they do not call AWS and do not need a usable key. Bedrock presets accept any
@@ -864,8 +863,8 @@ applies only to models OAO calls through OpenRouter. A value that breaks these
 rules returns `400`, and so does a `prefixChars` above 0 on a session created
 from files alone. Without `promptCache`, a session uses a key shared by every
 session of its agent version, so sessions of one agent version still share
-their instructions and tool definitions. See [Prompt
-caching](/models/adding-models#prompt-caching) for what the provider caches.
+their instructions and tool definitions. See [Prompt caching & shared
+prefixes](/models/prompt-caching) for what the provider caches.
 
 A stable start lets the first message be longer, because the model reads that
 start from the cache. Lengths are JavaScript string lengths (UTF-16 code units):
@@ -896,9 +895,9 @@ of the session keep the 100,000-character limit. Webhooks with
   stable start included. An OpenRouter saved preset without limits assumes a
   128,000-token window, so it compacts past about 124,000 tokens; 500,000
   characters are often 115,000 to 130,000 tokens. Give such a preset a larger
-  context window, as in [Set a model preset's
-  limits](/models/adding-models#set-a-model-presets-limits), before sending
-  messages near both limits.
+  context window, as in [Limits, compaction &
+  timeouts](/models/limits-and-timeouts), before sending messages near both
+  limits.
 </Warning>
 
 In that transaction OAO also resolves every Skill and delegate the agent
@@ -1288,7 +1287,7 @@ provider failures are retried up to three times after the initial attempt,
 subject to the run deadline and model-turn budget. These progress events do not
 indicate completion; use invocation outcomes and the run state for that. The
 Console labels them **Model call started** and **Model retry scheduled**. See
-[Model timeouts and retries](/models/adding-models#model-timeouts-and-retries)
+[Model timeouts and retries](/models/limits-and-timeouts#model-timeouts-and-retries)
 for cancellation, compaction, and usage limitations.
 
 If an early start observation could not be recorded, its outcome restores the

@@ -1296,42 +1296,64 @@ test("prompt cache ttl migration adds the ttl column and allows OpenRouter API f
   assert.doesNotMatch(sql, /DROP TABLE|DELETE FROM|UPDATE oao\./u);
 });
 
-test("project usage rollups migration creates sharded hourly and daily tables with RLS and backfill", async () => {
-  const sql = await readFile(
+test("project usage rollups migrations separate trigger install from non-blocking backfill", async () => {
+  const schemaSql = await readFile(
     new URL("../../migrations/0072_project_usage_rollups.sql", import.meta.url),
     "utf8",
   );
-  assert.match(sql, /CREATE TABLE oao\.model_usage_hourly/u);
-  assert.match(sql, /CREATE TABLE oao\.model_usage_daily/u);
+  const backfillSql = await readFile(
+    new URL(
+      "../../migrations/0073_project_usage_rollups_backfill.sql",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  assert.match(schemaSql, /SET LOCAL lock_timeout = '5s'/u);
+  assert.match(schemaSql, /CREATE TABLE oao\.model_usage_hourly/u);
+  assert.match(schemaSql, /CREATE TABLE oao\.model_usage_daily/u);
+  assert.match(schemaSql, /CREATE TABLE oao\.model_usage_rollup_live_handoff/u);
   assert.match(
-    sql,
+    schemaSql,
     /shard smallint NOT NULL CHECK \(shard >= 0 AND shard < 4\)/u,
   );
+  assert.match(schemaSql, /cached_calls bigint NOT NULL DEFAULT 0/u);
   assert.match(
-    sql,
+    schemaSql,
     /CREATE POLICY tenant_isolation ON oao\.model_usage_hourly/u,
   );
   assert.match(
-    sql,
+    schemaSql,
     /CREATE POLICY tenant_isolation ON oao\.model_usage_daily/u,
   );
   assert.match(
-    sql,
+    schemaSql,
     /GRANT SELECT, INSERT, UPDATE ON oao\.model_usage_hourly, oao\.model_usage_daily TO oao_app/u,
   );
-  assert.match(sql, /SET LOCAL lock_timeout = '5s'/u);
-  assert.match(sql, /cached_calls bigint NOT NULL DEFAULT 0/u);
   assert.match(
-    sql,
+    schemaSql,
     /CREATE TRIGGER model_invocations_usage_rollup\nAFTER INSERT ON oao\.model_invocations/u,
   );
-  // Cross-tenant backfill enumerates projects via oao_auth and sets tenant RLS
-  // context per project without lifting FORCE ROW LEVEL SECURITY.
-  assert.match(sql, /SET LOCAL ROLE oao_auth/u);
-  assert.match(sql, /set_config\('oao\.organization_id'/u);
-  assert.match(sql, /set_config\('oao\.project_id'/u);
+  // 0072 must commit the trigger quickly without scanning historical rows.
   assert.doesNotMatch(
-    sql,
-    /NO FORCE ROW LEVEL SECURITY|DROP TABLE|DELETE FROM|BYPASSRLS/u,
+    schemaSql,
+    /FROM oao\.model_invocations|NO FORCE ROW LEVEL SECURITY|DROP TABLE|DELETE FROM|BYPASSRLS/u,
+  );
+  // 0073 runs the batched per-tenant backfill without taking write locks on
+  // model_invocations or lifting FORCE ROW LEVEL SECURITY.
+  assert.match(backfillSql, /SET LOCAL ROLE oao_auth/u);
+  assert.match(backfillSql, /set_config\('oao\.organization_id'/u);
+  assert.match(backfillSql, /set_config\('oao\.project_id'/u);
+  assert.match(backfillSql, /LIMIT 5000/u);
+  assert.match(
+    backfillSql,
+    /INSERT INTO oao\.model_usage_rollup_live_handoff[\s\S]*ON CONFLICT[\s\S]*DO NOTHING/u,
+  );
+  assert.match(
+    backfillSql,
+    /CREATE OR REPLACE FUNCTION oao\.record_model_usage_rollup/u,
+  );
+  assert.doesNotMatch(
+    backfillSql,
+    /CREATE TRIGGER|ALTER TABLE|NO FORCE ROW LEVEL SECURITY|DROP TABLE|DELETE FROM|BYPASSRLS/u,
   );
 });

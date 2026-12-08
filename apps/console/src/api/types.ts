@@ -107,6 +107,7 @@ export type {
 };
 
 export interface ProjectUsageDashboardQuery {
+  readonly projectId?: string;
   readonly from?: string;
   readonly to?: string;
   readonly bucket?: ProjectUsageBucket;
@@ -681,10 +682,12 @@ export interface PageResult<T> {
 }
 
 export interface ListFilters {
+  readonly projectId?: string;
   readonly search?: string;
   readonly status?: string;
   readonly date?: string;
   readonly page?: number;
+  readonly pageSize?: number;
 }
 
 export interface ProjectContext {

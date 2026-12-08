@@ -13,6 +13,7 @@ const adminUrl = process.env.DATABASE_URL;
 const runtimeUrl = process.env.OAO_TEST_RUNTIME_DATABASE_URL;
 const migrations = fileURLToPath(new URL("../../migrations", import.meta.url));
 const ROLLUPS_MIGRATION = "0072_project_usage_rollups.sql";
+const BACKFILL_MIGRATION = "0073_project_usage_rollups_backfill.sql";
 
 function withDatabase(url: string, database: string): string {
   const parsed = new URL(url);
@@ -21,7 +22,7 @@ function withDatabase(url: string, database: string): string {
 }
 
 test(
-  "project usage rollups migration backfills multiple tenants under non-BYPASSRLS role without lifting FORCE RLS",
+  "project usage rollups migrations separate trigger install from non-blocking backfill with exact handoff deduplication",
   {
     skip:
       adminUrl && runtimeUrl
@@ -35,7 +36,8 @@ test(
     const admin = createPool(adminUrl);
     await admin.query(`DROP DATABASE IF EXISTS ${database}`);
     await admin.query(`CREATE DATABASE ${database} OWNER oao_runtime`);
-    const before = await mkdtemp(join(tmpdir(), "oao-rollups-migrations-"));
+    const before = await mkdtemp(join(tmpdir(), "oao-rollups-before-"));
+    const withTriggerOnly = await mkdtemp(join(tmpdir(), "oao-rollups-0072-"));
     const seed = createPool(withDatabase(adminUrl, database));
     const runtime = createPool(withDatabase(runtimeUrl, database));
     t.after(async () => {
@@ -44,11 +46,18 @@ test(
       await admin.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
       await admin.end();
       await rm(before, { recursive: true, force: true });
+      await rm(withTriggerOnly, { recursive: true, force: true });
     });
 
-    for (const name of await readdir(migrations))
-      if (/^\d+_.+\.sql$/u.test(name) && name < ROLLUPS_MIGRATION)
+    for (const name of await readdir(migrations)) {
+      if (!/^\d+_.+\.sql$/u.test(name)) continue;
+      if (name < ROLLUPS_MIGRATION) {
         await cp(join(migrations, name), join(before, name));
+      }
+      if (name <= ROLLUPS_MIGRATION) {
+        await cp(join(migrations, name), join(withTriggerOnly, name));
+      }
+    }
     await migrate(runtime, before);
 
     async function seedTenant(slug: string): Promise<{
@@ -127,6 +136,20 @@ test(
         outputMicrounits: 1500,
       },
     };
+    // Legacy catalog snapshot without explicit inputUsdPerMillion: 1 uncached token
+    // rounded to 1 microunit ($1/M instead of $0.60/M) must NOT fabricate 94,000
+    // microunits of savings; it stays in cached_calls with cache_savings_calls = 0.
+    const legacySnapshot = {
+      model: "anthropic/claude-sonnet-4.6",
+      source: "catalog",
+      cacheWriteTtl: "1h",
+      costByKind: {
+        inputMicrounits: 1,
+        cacheReadMicrounits: 6000,
+        cacheWriteMicrounits: 0,
+        outputMicrounits: 300,
+      },
+    };
     await seed.query(
       `INSERT INTO oao.model_invocations (
          organization_id, project_id, id, run_id, attempt, provider_key, model_key, status,
@@ -141,7 +164,11 @@ test(
          ($1, $2, $6, $4, 2, 'openrouter', 'anthropic/claude-sonnet-4.6', 'completed',
           100, 100, 10000, 1000, 10800, '{}', '{}',
           '2026-11-04T12:20:00.000Z', '2026-11-04T12:20:03.000Z',
-          'provider_reported', $5, '{}')`,
+          'provider_reported', $5, '{}'),
+         ($1, $2, $7, $4, 3, 'openrouter', 'anthropic/claude-sonnet-4.6', 'completed',
+          1, 100, 100000, 0, 6301, '{}', '{}',
+          '2026-11-04T12:25:00.000Z', '2026-11-04T12:25:04.000Z',
+          'estimated', $8, '{}')`,
       [
         tenantA.orgId,
         tenantA.projectId,
@@ -149,6 +176,8 @@ test(
         tenantA.runId,
         snapshot,
         randomUUID(),
+        randomUUID(),
+        legacySnapshot,
       ],
     );
     // Second tenant: one unavailable-usage row whose TTL comes from safe_request.modelLimits.promptCacheTtl
@@ -177,9 +206,30 @@ test(
       ],
     );
 
-    // Run 0072 under the non-superuser, non-BYPASSRLS migration role.
-    const result = await migrate(runtime);
-    assert.deepEqual(result.applied, [ROLLUPS_MIGRATION]);
+    // Step 1: Run 0072 alone under the non-superuser, non-BYPASSRLS migration role.
+    const triggerInstall = await migrate(runtime, withTriggerOnly);
+    assert.deepEqual(triggerInstall.applied, [ROLLUPS_MIGRATION]);
+
+    // Step 2: Simulate a live invocation arriving between 0072 (trigger) and 0073 (backfill).
+    // It must succeed immediately and be counted exactly once after 0073 finishes.
+    await seed.query(
+      `INSERT INTO oao.model_invocations (
+         organization_id, project_id, id, run_id, attempt, provider_key, model_key, status,
+         input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+         cost_microunits, safe_request, safe_response, started_at, completed_at,
+         usage_source, pricing_snapshot, provider_route
+       ) VALUES (
+         $1, $2, $3, $4, 4, 'openrouter', 'anthropic/claude-sonnet-4.6', 'completed',
+         100, 100, 10000, 1000, 10800, '{}', '{}',
+         '2026-11-04T12:30:00.000Z', '2026-11-04T12:30:02.000Z',
+         'provider_reported', $5, '{}'
+       )`,
+      [tenantA.orgId, tenantA.projectId, randomUUID(), tenantA.runId, snapshot],
+    );
+
+    // Step 3: Run 0073 (non-blocking batched backfill + steady-state trigger swap).
+    const backfill = await migrate(runtime);
+    assert.deepEqual(backfill.applied, [BACKFILL_MIGRATION]);
 
     const hourlyA = await seed.query<{
       model_calls: string;
@@ -204,18 +254,20 @@ test(
     );
     assert.equal(hourlyA.rowCount, 1);
     assert.deepEqual(hourlyA.rows[0], {
-      model_calls: "2",
+      // 3 historical + 1 live between 0072 and 0073 = 4 exact (zero double-counting)
+      model_calls: "4",
       runs_started: "1",
-      cache_read_tokens: "20000",
-      cache_write_tokens: "2000",
-      cost_microunits: "21600",
-      cached_calls: "2",
-      cache_savings_calls: "2",
-      // Per call: (10000 + 1000) * 3 - (3000 + 6000) = 33000 - 9000 = 24000; x2 = 48000
-      estimated_cache_savings_microunits: "48000",
+      cache_read_tokens: "130000",
+      cache_write_tokens: "3000",
+      cost_microunits: "38701",
+      // All 4 have cache tokens; only the 3 with explicit inputUsdPerMillion estimate savings.
+      cached_calls: "4",
+      cache_savings_calls: "3",
+      // Per explicit call: (10000 + 1000) * 3 - (3000 + 6000) = 24000; x3 = 72000
+      estimated_cache_savings_microunits: "72000",
       cache_write_ttl: "1h",
       model_preset: "fast",
-      duration_ms: "5000",
+      duration_ms: "11000",
     });
 
     const hourlyB = await seed.query<{
@@ -257,23 +309,53 @@ test(
     );
     assert.equal(dailyA.rowCount, 1);
     assert.deepEqual(dailyA.rows[0], {
-      model_calls: "2",
+      model_calls: "4",
       runs_started: "1",
-      cached_calls: "2",
-      cache_savings_calls: "2",
-      estimated_cache_savings_microunits: "48000",
+      cached_calls: "4",
+      cache_savings_calls: "3",
+      estimated_cache_savings_microunits: "72000",
     });
 
-    // Forced row-level security remains active on all 5 tables.
+    // Step 4: Verify steady-state inserts after 0073 update rollups without growing live_handoff.
+    const handoffBefore = await seed.query<{ count: string }>(
+      "SELECT count(*)::text AS count FROM oao.model_usage_rollup_live_handoff",
+    );
+    await seed.query(
+      `INSERT INTO oao.model_invocations (
+         organization_id, project_id, id, run_id, attempt, provider_key, model_key, status,
+         input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+         cost_microunits, safe_request, safe_response, started_at, completed_at,
+         usage_source, pricing_snapshot, provider_route
+       ) VALUES (
+         $1, $2, $3, $4, 5, 'openrouter', 'anthropic/claude-sonnet-4.6', 'completed',
+         100, 100, 10000, 1000, 10800, '{}', '{}',
+         '2026-11-04T12:35:00.000Z', '2026-11-04T12:35:02.000Z',
+         'provider_reported', $5, '{}'
+       )`,
+      [tenantA.orgId, tenantA.projectId, randomUUID(), tenantA.runId, snapshot],
+    );
+    const handoffAfter = await seed.query<{ count: string }>(
+      "SELECT count(*)::text AS count FROM oao.model_usage_rollup_live_handoff",
+    );
+    assert.equal(handoffAfter.rows[0]?.count, handoffBefore.rows[0]?.count);
+    const hourlyAfterSteady = await seed.query<{ model_calls: string }>(
+      `SELECT model_calls FROM oao.model_usage_hourly
+        WHERE organization_id = $1 AND project_id = $2`,
+      [tenantA.orgId, tenantA.projectId],
+    );
+    assert.equal(hourlyAfterSteady.rows[0]?.model_calls, "5");
+
+    // Forced row-level security remains active on all 6 tables.
     const forced = await seed.query<{ relname: string }>(
       `SELECT relname FROM pg_class
         WHERE relnamespace = 'oao'::regnamespace
           AND relname IN (
             'model_invocations', 'runs', 'agent_versions',
-            'model_usage_hourly', 'model_usage_daily'
+            'model_usage_hourly', 'model_usage_daily',
+            'model_usage_rollup_live_handoff'
           )
           AND relforcerowsecurity`,
     );
-    assert.equal(forced.rowCount, 5);
+    assert.equal(forced.rowCount, 6);
   },
 );

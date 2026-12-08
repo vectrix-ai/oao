@@ -1680,13 +1680,18 @@ export class HttpConsoleApi implements ConsoleApi {
     this.#navigateTo(result.redirectUrl);
   }
 
-  async #projectPath(path: string): Promise<string> {
+  async #projectPath(path: string, projectId?: string): Promise<string> {
+    if (projectId) return `/projects/${encodeURIComponent(projectId)}${path}`;
     const context = await this.getContext();
     return `/projects/${encodeURIComponent(context.project.id)}${path}`;
   }
 
-  async #projectRequest<T>(path: string, init?: RequestInit): Promise<T> {
-    return this.#request<T>(await this.#projectPath(path), init);
+  async #projectRequest<T>(
+    path: string,
+    init?: RequestInit,
+    projectId?: string,
+  ): Promise<T> {
+    return this.#request<T>(await this.#projectPath(path, projectId), init);
   }
 
   async #organizationPath(path: string): Promise<string> {
@@ -1713,7 +1718,7 @@ export class HttpConsoleApi implements ConsoleApi {
         (!filters.date || item.createdAt?.slice(0, 10) === filters.date),
     );
     const page = filters.page ?? 1;
-    const pageSize = 10;
+    const pageSize = filters.pageSize ?? 10;
     return {
       data: filtered.slice((page - 1) * pageSize, page * pageSize),
       page,
@@ -1723,10 +1728,31 @@ export class HttpConsoleApi implements ConsoleApi {
   }
 
   listAgents = async (filters: ListFilters) => {
-    const response =
-      await this.#projectRequest<CursorPage<AgentSummary>>("/agents?limit=100");
+    const first = await this.#projectRequest<CursorPage<AgentSummary>>(
+      "/agents?limit=100",
+      undefined,
+      filters.projectId,
+    );
+    if (
+      first.page !== undefined &&
+      first.pageSize !== undefined &&
+      first.total !== undefined
+    ) {
+      return first as PageResult<AgentSummary>;
+    }
+    const items: AgentSummary[] = [...first.data];
+    let cursor = first.pageInfo?.nextCursor ?? null;
+    for (let pages = 1; cursor && pages < 50; pages += 1) {
+      const next = await this.#projectRequest<CursorPage<AgentSummary>>(
+        `/agents?limit=100&cursor=${encodeURIComponent(cursor)}`,
+        undefined,
+        filters.projectId,
+      );
+      items.push(...next.data);
+      cursor = next.pageInfo?.nextCursor ?? null;
+    }
     return this.#page(
-      response,
+      { data: items },
       filters,
       (agent) =>
         `${agent.name} ${agent.key} ${agent.description} ${agent.model}`,
@@ -2066,6 +2092,8 @@ export class HttpConsoleApi implements ConsoleApi {
     const qs = params.toString();
     return this.#projectRequest<ProjectUsageDashboard>(
       `/usage/dashboard${qs ? `?${qs}` : ""}`,
+      undefined,
+      query.projectId,
     );
   };
 

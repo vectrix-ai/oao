@@ -1522,8 +1522,7 @@ export class DemoConsoleApi implements ConsoleApi {
       throw new Error("The demo service is temporarily unavailable.");
   }
 
-  #page<T>(data: readonly T[], page = 1): PageResult<T> {
-    const pageSize = 10;
+  #page<T>(data: readonly T[], page = 1, pageSize = 10): PageResult<T> {
     return {
       data: data.slice((page - 1) * pageSize, page * pageSize),
       page,
@@ -1587,7 +1586,7 @@ export class DemoConsoleApi implements ConsoleApi {
             (item) =>
               `${item.name} ${item.key} ${item.description} ${item.model}`,
           );
-    return this.#page(data, filters.page);
+    return this.#page(data, filters.page, filters.pageSize);
   }
 
   async getAgent(id: string) {
@@ -2900,7 +2899,7 @@ export class DemoConsoleApi implements ConsoleApi {
             filters,
             (item) => `${item.id} ${item.title} ${item.agentName}`,
           );
-    return this.#page(data, filters.page);
+    return this.#page(data, filters.page, filters.pageSize);
   }
 
   async getSessionUsage(id: string): Promise<SessionUsage> {
@@ -3166,32 +3165,45 @@ export class DemoConsoleApi implements ConsoleApi {
       }
     >();
 
+    const nowMs = Date.now();
     const series: ProjectUsageDashboard["series"] = [];
     for (let i = 0; i < bucketCount; i++) {
-      const bucketDate = new Date(alignedFrom.getTime() + i * stepMs);
-      const wave = 0.72 + 0.52 * Math.abs(Math.sin((i + 1) * 0.55));
+      const bucketStartMs = alignedFrom.getTime() + i * stepMs;
+      const bucketDate = new Date(bucketStartMs);
+      // Scale generated traffic to each bucket's elapsed portion and leave
+      // future buckets empty so extending `to` past `now` never inflates throughput.
+      const elapsedFraction =
+        bucketStartMs >= nowMs
+          ? 0
+          : Math.min(1, Math.max(0, (nowMs - bucketStartMs) / stepMs));
+      const wave =
+        elapsedFraction > 0
+          ? (0.72 + 0.52 * Math.abs(Math.sin((i + 1) * 0.55))) * elapsedFraction
+          : 0;
       const pointAgg = makeEmpty();
-      for (const profile of profiles) {
-        addSample(pointAgg, profile, wave);
-        addSample(totalAgg, profile, wave);
-        const ttlAgg = byTtlMap.get(profile.ttl) ?? makeEmpty();
-        addSample(ttlAgg, profile, wave);
-        byTtlMap.set(profile.ttl, ttlAgg);
-        const agentEntry = byAgentMap.get(profile.agentId) ?? {
-          agentId: profile.agentId,
-          agentName: profile.agentName,
-          agg: makeEmpty(),
-        };
-        addSample(agentEntry.agg, profile, wave);
-        byAgentMap.set(profile.agentId, agentEntry);
-        const modelKey = `${profile.modelPreset}\u0000${profile.model}`;
-        const modelEntry = byModelMap.get(modelKey) ?? {
-          modelPreset: profile.modelPreset,
-          model: profile.model,
-          agg: makeEmpty(),
-        };
-        addSample(modelEntry.agg, profile, wave);
-        byModelMap.set(modelKey, modelEntry);
+      if (wave > 0) {
+        for (const profile of profiles) {
+          addSample(pointAgg, profile, wave);
+          addSample(totalAgg, profile, wave);
+          const ttlAgg = byTtlMap.get(profile.ttl) ?? makeEmpty();
+          addSample(ttlAgg, profile, wave);
+          byTtlMap.set(profile.ttl, ttlAgg);
+          const agentEntry = byAgentMap.get(profile.agentId) ?? {
+            agentId: profile.agentId,
+            agentName: profile.agentName,
+            agg: makeEmpty(),
+          };
+          addSample(agentEntry.agg, profile, wave);
+          byAgentMap.set(profile.agentId, agentEntry);
+          const modelKey = `${profile.modelPreset}\u0000${profile.model}`;
+          const modelEntry = byModelMap.get(modelKey) ?? {
+            modelPreset: profile.modelPreset,
+            model: profile.model,
+            agg: makeEmpty(),
+          };
+          addSample(modelEntry.agg, profile, wave);
+          byModelMap.set(modelKey, modelEntry);
+        }
       }
       const iso = bucketDate.toISOString();
       series.push({
@@ -3207,7 +3219,7 @@ export class DemoConsoleApi implements ConsoleApi {
 
     const effectiveEndMs = Math.min(
       alignedTo.getTime(),
-      Math.max(Date.now(), alignedFrom.getTime() + hourMs),
+      Math.max(nowMs, alignedFrom.getTime() + hourMs),
     );
     const totalHours = Math.max(
       1,
