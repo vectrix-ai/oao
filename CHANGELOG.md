@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.1](https://github.com/vectrix-ai/oao/compare/v0.21.0...v0.21.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* **VEC-2751:** put the project in every console URL and name it on access errors ([#89](https://github.com/vectrix-ai/oao/issues/89)) ([6273103](https://github.com/vectrix-ai/oao/commit/6273103e50cb97965c2a12bf2ada64ffbbad7380))
+
 ## [0.21.0](https://github.com/vectrix-ai/oao/compare/v0.20.0...v0.21.0) (2026-12-08)
 
 
