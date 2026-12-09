@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.0](https://github.com/vectrix-ai/oao/compare/v0.21.1...v0.22.0) (2026-12-08)
+
+
+### Features
+
+* **console:** clean up usage dashboards and report 5m/1h cache telemetry ([#92](https://github.com/vectrix-ai/oao/issues/92)) ([c997493](https://github.com/vectrix-ai/oao/commit/c997493901aee1afd59bf928e2f70dc779330e51))
+
 ## [0.21.1](https://github.com/vectrix-ai/oao/compare/v0.21.0...v0.21.1) (2026-12-08)
 
 
