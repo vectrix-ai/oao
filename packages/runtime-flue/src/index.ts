@@ -2,7 +2,7 @@ import {
   readApprovalAwareDeadline,
   scheduleApprovalDeadline,
 } from "@oao/db-postgres";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Provider } from "@earendil-works/pi-ai";
@@ -278,6 +278,8 @@ export interface SkillDefinitionActivationPort {
     tenant: TenantContext,
     bindings: readonly ManagedSkillBindingSnapshot[],
   ): Promise<void>;
+  /** Ensures the in-memory cache can hold at least `minimumEntries` skills without eviction. */
+  ensureCapacity?(minimumEntries: number): void;
 }
 
 export interface PersistableSandboxFactory extends SandboxFactory {
@@ -4232,6 +4234,9 @@ async function promoteSteeringMessageToRun(
 }
 
 export class ManagedRuntimeOrchestrator {
+  readonly #retryRecoveryRuns = new Set<RunId>();
+  #retryAllRecoveryHeads = false;
+
   constructor(
     private readonly pool: PgPool,
     private readonly queue: PostgresWakeQueue,
@@ -4259,21 +4264,157 @@ export class ManagedRuntimeOrchestrator {
     await this.admit(job);
   }
 
+  /**
+   * Loads active heads' project presets and non-revoked skills into this
+   * process before Flue starts startup reconciliation, so interrupted
+   * submissions can render and resume (or settle aborts) on every worker boot,
+   * even after `reconcile:<runId>` completed on an earlier restart.
+   */
+  async activateRecoveryHeads(): Promise<number> {
+    let heads: readonly {
+      organization_id: OrganizationId;
+      project_id: ProjectId;
+      run_id: RunId;
+    }[];
+    try {
+      heads = await this.retryTransient(async () => {
+        const result = await this.pool.query<{
+          organization_id: OrganizationId;
+          project_id: ProjectId;
+          run_id: RunId;
+        }>("SELECT * FROM oao.list_runtime_recovery_heads()");
+        return result.rows;
+      });
+    } catch (error) {
+      this.#retryAllRecoveryHeads = true;
+      console.error(
+        JSON.stringify({
+          level: "warn",
+          source: "runtime-recovery-prewarm",
+          errorType: error instanceof Error ? error.name : typeof error,
+          errorMessage: error instanceof Error ? error.message : String(error),
+        }),
+      );
+      return 0;
+    }
+    const activeRuns: RunContext[] = [];
+    const distinctSkills = new Set<string>();
+    for (const head of heads) {
+      try {
+        const run = await this.retryTransient(() =>
+          this.loadRun({
+            organizationId: head.organization_id,
+            projectId: head.project_id,
+            runId: head.run_id,
+          }),
+        );
+        if (TERMINAL_CHILD_STATES.has(run.state)) continue;
+        activeRuns.push(run);
+        if (!run.hasRevokedSkills) {
+          for (const skill of run.snapshot.skills)
+            distinctSkills.add(skillCacheKey(run, skill.skillVersionId));
+        }
+      } catch (error) {
+        if (isTransientDatabaseError(error))
+          this.#retryRecoveryRuns.add(head.run_id);
+        console.error(
+          JSON.stringify({
+            level: "warn",
+            source: "runtime-recovery-prewarm",
+            organizationId: head.organization_id,
+            projectId: head.project_id,
+            runId: head.run_id,
+            errorType: error instanceof Error ? error.name : typeof error,
+            errorMessage:
+              error instanceof Error ? error.message : String(error),
+          }),
+        );
+      }
+    }
+    if (distinctSkills.size > 0)
+      this.skills?.ensureCapacity?.(distinctSkills.size);
+    let activated = 0;
+    for (const run of activeRuns) {
+      try {
+        await this.retryTransient(() =>
+          this.activateBestEffort(run, { rethrowTransient: true }),
+        );
+        activated += 1;
+      } catch (error) {
+        if (isTransientDatabaseError(error))
+          this.#retryRecoveryRuns.add(run.runId);
+        console.error(
+          JSON.stringify({
+            level: "warn",
+            source: "runtime-recovery-prewarm",
+            organizationId: run.organizationId,
+            projectId: run.projectId,
+            runId: run.runId,
+            errorType: error instanceof Error ? error.name : typeof error,
+            errorMessage:
+              error instanceof Error ? error.message : String(error),
+          }),
+        );
+      }
+    }
+    return activated;
+  }
+
+  private async retryTransient<T>(operation: () => Promise<T>): Promise<T> {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await operation();
+      } catch (error) {
+        if (!isTransientDatabaseError(error) || attempt >= 3) throw error;
+        await abortableDelay(100 * attempt);
+      }
+    }
+  }
+
+  /**
+   * Best-effort activation for recovery and abort paths. Flue renders
+   * `ManagedAgent` before checking `abortRequestedAt` during interrupted
+   * reconciliation; preset and skill activation fail independently so an
+   * unreadable credential or missing skill never blocks aborts.
+   */
+  private async activateBestEffort(
+    run: RunContext,
+    options: { readonly rethrowTransient?: boolean } = {},
+  ): Promise<void> {
+    try {
+      await this.modelPresets?.activate(run, run.snapshot.modelPreset);
+    } catch (error) {
+      if (options.rethrowTransient && isTransientDatabaseError(error))
+        throw error;
+    }
+    if (run.hasRevokedSkills) return;
+    try {
+      await this.skills?.activate(run, run.snapshot.skills);
+    } catch (error) {
+      if (options.rethrowTransient && isTransientDatabaseError(error))
+        throw error;
+    }
+  }
+
   async enqueueRecovery(): Promise<number> {
     const heads = await this.pool.query<{
       organization_id: OrganizationId;
       project_id: ProjectId;
       run_id: RunId;
     }>("SELECT * FROM oao.list_runtime_recovery_heads()");
+    const retryAll = this.#retryAllRecoveryHeads;
+    this.#retryAllRecoveryHeads = false;
     for (const head of heads.rows) {
+      const needsRetry =
+        retryAll || this.#retryRecoveryRuns.delete(head.run_id);
       await withTenantTransaction(
         this.pool,
         {
           organizationId: head.organization_id,
           projectId: head.project_id,
         },
-        (transaction) =>
-          this.queue.enqueue(transaction, {
+        async (transaction) => {
+          await this.queue.enqueue(transaction, {
             organizationId: head.organization_id,
             projectId: head.project_id,
             id: eventUuid(`recovery:${head.run_id}`),
@@ -4281,8 +4422,30 @@ export class ManagedRuntimeOrchestrator {
             dispatchKey: `reconcile:${head.run_id}`,
             kind: "reconcile",
             payload: { reason: "startup_recovery" },
-          }),
+          });
+          if (needsRetry) {
+            const retryId = randomUUID();
+            await this.queue.enqueue(transaction, {
+              organizationId: head.organization_id,
+              projectId: head.project_id,
+              id: retryId,
+              runId: head.run_id,
+              dispatchKey: `reconcile-retry:${head.run_id}:${retryId}`,
+              kind: "reconcile",
+              payload: { reason: "startup_recovery_retry" },
+            });
+          }
+        },
       );
+      // `reconcile:<runId>` only runs once per run across restarts; track
+      // every active head directly in this process so settlement polling
+      // always survives repeated restarts and catches submissions Flue settled
+      // before this worker booted.
+      this.trackAdmission?.({
+        organizationId: head.organization_id,
+        projectId: head.project_id,
+        runId: head.run_id,
+      });
     }
     return heads.rowCount ?? 0;
   }
@@ -4562,6 +4725,8 @@ export class ManagedRuntimeOrchestrator {
         await this.failBeforeDispatch(run, error);
         return;
       }
+    } else {
+      await this.activateBestEffort(run);
     }
     const admissionKey = `run:${run.runId}`;
     const snapshotHash = digestJson(run.snapshot);
@@ -5711,6 +5876,11 @@ export class ManagedRuntimeOrchestrator {
 
   private async deadline(job: RuntimeWakeJob): Promise<void> {
     const run = await this.loadRun(job);
+    // Expire overdue approvals even when no worker currently holds an
+    // in-memory broker wait for this project.
+    await withTenantTransaction(this.pool, run, (transaction) =>
+      transaction.query("SELECT oao.expire_approvals(clock_timestamp())"),
+    );
     const dispatchResult = await withTenantTransaction(
       this.pool,
       run,
@@ -5751,6 +5921,7 @@ export class ManagedRuntimeOrchestrator {
     );
     const runtimeDispatch = dispatchResult?.rows[0];
     if (!runtimeDispatch) return;
+    await this.activateBestEffort(run);
     await this.cascadeDelegations(job);
     await this.abortFlueIncarnation(runtimeDispatch);
     this.trackAdmission?.(run);
@@ -8782,8 +8953,13 @@ export class PostgresSkillRegistry
 
   constructor(
     private readonly pool: PgPool,
-    private readonly maximumEntries = 256,
+    private maximumEntries = 256,
   ) {}
+
+  ensureCapacity(minimumEntries: number): void {
+    if (minimumEntries > this.maximumEntries)
+      this.maximumEntries = minimumEntries;
+  }
 
   resolve(
     tenant: TenantContext,

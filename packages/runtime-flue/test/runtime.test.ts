@@ -2066,3 +2066,300 @@ test("steering delivery envelopes preserve steeringMessageId and isolate steerin
     );
   }
 });
+
+test("recovery pre-warms active heads, tracks them on every boot, and activates on cancel/deadline", async () => {
+  const organizationId =
+    "00000000-0000-4000-8000-000000000001" as OrganizationId;
+  const projectId = "00000000-0000-4000-8000-000000000002" as ProjectId;
+  const id = "00000000-0000-4000-8000-000000000003";
+  const activeRunId = "00000000-0000-4000-8000-000000000010" as RunId;
+  const terminalRunId = "00000000-0000-4000-8000-000000000011" as RunId;
+  const brokenRunId = "00000000-0000-4000-8000-000000000012" as RunId;
+
+  const queries: string[] = [];
+  const enqueuedKeys: string[] = [];
+  const activatedPresets: string[] = [];
+  const activatedSkills: string[] = [];
+  const requestedSkillCapacities: number[] = [];
+  const trackedRuns: RunId[] = [];
+  let presetError: Error | undefined;
+  let skillError: Error | undefined;
+  let revoked = false;
+  let deadlineExpired = false;
+  const recoveryReached = new Error("recovery reached");
+
+  const runRow = (
+    runId: RunId,
+    state: string,
+    cancellationRequested = false,
+  ) => ({
+    id: runId,
+    thread_id: id,
+    session_id: id,
+    state,
+    has_admission_receipt: true,
+    cancellation_requested_at: cancellationRequested ? new Date() : null,
+    agent_version_id: id,
+    content_hash: "a".repeat(64),
+    input_public: { message: "test" },
+    config: {
+      systemPrompt: "Test",
+      modelPreset: "project-preset-v1",
+      tools: [],
+      skillVersionIds: [id],
+      sandbox: {
+        enabled: false,
+        provider: "daytona",
+        network: "none",
+        capabilities: [],
+      },
+      limits: { maxTurns: 4, timeoutMs: 60_000 },
+    },
+    workspace_id: id,
+    owner_thread_id: id,
+    owner_session_id: id,
+    owner_run_id: runId,
+  });
+
+  const pool = {
+    query: async (text: string) => {
+      queries.push(text);
+      if (text.includes("oao.list_runtime_recovery_heads()"))
+        return {
+          rowCount: 3,
+          rows: [
+            {
+              organization_id: organizationId,
+              project_id: projectId,
+              run_id: activeRunId,
+            },
+            {
+              organization_id: organizationId,
+              project_id: projectId,
+              run_id: terminalRunId,
+            },
+            {
+              organization_id: organizationId,
+              project_id: projectId,
+              run_id: brokenRunId,
+            },
+          ],
+        };
+      return { rowCount: 0, rows: [] };
+    },
+    connect: async () => ({
+      query: async (text: string, values?: unknown[]) => {
+        queries.push(text);
+        if (text.includes("FROM oao.runs r JOIN oao.agent_versions")) {
+          const runId = values?.[2] as RunId;
+          if (runId === brokenRunId) return { rowCount: 0, rows: [] };
+          return {
+            rowCount: 1,
+            rows: [
+              runRow(
+                runId,
+                runId === terminalRunId ? "completed" : "waiting_for_approval",
+                runId === activeRunId && !deadlineExpired,
+              ),
+            ],
+          };
+        }
+        if (text.includes("FROM oao.session_skill_bindings binding"))
+          return {
+            rowCount: 1,
+            rows: [
+              {
+                skill_id: id,
+                skill_version_id: id,
+                version: 1,
+                skill_name: "test-skill",
+                description: "Test",
+                content_hash: Buffer.alloc(32, 1),
+                status: revoked ? "revoked" : "active",
+              },
+            ],
+          };
+        if (text.includes("SELECT deadline_at FROM oao.runtime_dispatches"))
+          return {
+            rowCount: 1,
+            rows: [
+              {
+                deadline_at: new Date(
+                  Date.now() - (deadlineExpired ? 60_000 : -60_000),
+                ),
+              },
+            ],
+          };
+        if (text.includes("SELECT clock_timestamp() AS now"))
+          return { rowCount: 1, rows: [{ now: new Date() }] };
+        if (
+          text.includes(
+            "UPDATE oao.runtime_dispatches SET timeout_requested_at",
+          )
+        )
+          return {
+            rowCount: 1,
+            rows: [
+              {
+                organization_id: organizationId,
+                project_id: projectId,
+                run_id: activeRunId,
+                thread_id: id,
+                flue_conversation_id: "conv-1",
+                flue_instance_uid: null,
+              },
+            ],
+          };
+        if (text.includes("INSERT INTO oao.runtime_thread_instances"))
+          throw recoveryReached;
+        return { rowCount: 0, rows: [] };
+      },
+      release: () => undefined,
+    }),
+  } as unknown as PgPool;
+
+  const queue = {
+    enqueue: async (
+      _transaction: unknown,
+      input: { readonly dispatchKey: string },
+    ) => {
+      enqueuedKeys.push(input.dispatchKey);
+    },
+  } as unknown as PostgresWakeQueue;
+
+  const orchestrator = new ManagedRuntimeOrchestrator(
+    pool,
+    queue,
+    (run) => trackedRuns.push(run.runId),
+    {
+      activate: async (_tenant, key) => {
+        activatedPresets.push(key);
+        if (presetError) throw presetError;
+        return undefined;
+      },
+    },
+    {
+      activate: async (_tenant, skills) => {
+        activatedSkills.push(...skills.map((skill) => skill.skillVersionId));
+        if (skillError) throw skillError;
+      },
+      ensureCapacity: (minimumEntries) => {
+        requestedSkillCapacities.push(minimumEntries);
+      },
+    },
+  );
+
+  // Startup pre-warm activates only active heads and skips terminal/missing rows.
+  assert.equal(await orchestrator.activateRecoveryHeads(), 1);
+  assert.deepEqual(activatedPresets, ["project-preset-v1"]);
+  assert.deepEqual(activatedSkills, [id]);
+  assert.deepEqual(requestedSkillCapacities, [1]);
+
+  // Unavailable presets/skills never block startup pre-warm.
+  presetError = new ModelPresetUnavailableError(
+    "model_preset_unavailable",
+    "project-preset-v1",
+  );
+  skillError = new SkillPackageUnavailableError();
+  assert.equal(await orchestrator.activateRecoveryHeads(), 1);
+  presetError = undefined;
+  skillError = undefined;
+
+  // enqueueRecovery tracks every head directly on repeated boots.
+  await orchestrator.enqueueRecovery();
+  await orchestrator.enqueueRecovery();
+  assert.deepEqual(trackedRuns, [
+    activeRunId,
+    terminalRunId,
+    brokenRunId,
+    activeRunId,
+    terminalRunId,
+    brokenRunId,
+  ]);
+
+  // Cancelling an admitted run activates its preset and non-revoked skills so
+  // Flue can render and settle the abort immediately on a fresh worker.
+  activatedPresets.length = 0;
+  activatedSkills.length = 0;
+  await assert.rejects(
+    orchestrator.admit({
+      organizationId,
+      projectId,
+      runId: activeRunId,
+    } as RuntimeWakeJob),
+    (error) => error === recoveryReached,
+  );
+  assert.deepEqual(activatedPresets, ["project-preset-v1"]);
+  assert.deepEqual(activatedSkills, [id]);
+
+  // Deadline wakes expire overdue approvals before reading the deadline and
+  // activate presets/skills before aborting Flue.
+  queries.length = 0;
+  activatedPresets.length = 0;
+  activatedSkills.length = 0;
+  deadlineExpired = true;
+  await assert.rejects(
+    orchestrator.handleWake({
+      organizationId,
+      projectId,
+      id: "wake-deadline",
+      runId: activeRunId,
+      dispatchKey: `deadline:${activeRunId}`,
+      kind: "deadline",
+      payload: {},
+      attempts: 1,
+      fence: 1n,
+    }),
+    /Cannot abort an admitted run without a bound Flue UID/u,
+  );
+  const expireIndex = queries.findIndex((q) =>
+    q.includes("SELECT oao.expire_approvals(clock_timestamp())"),
+  );
+  const readDeadlineIndex = queries.findIndex((q) =>
+    q.includes("SELECT deadline_at FROM oao.runtime_dispatches"),
+  );
+  assert.ok(expireIndex >= 0 && readDeadlineIndex > expireIndex);
+  assert.deepEqual(activatedPresets, ["project-preset-v1"]);
+  assert.deepEqual(activatedSkills, [id]);
+
+  // Revoked skills are still skipped during recovery activation.
+  revoked = true;
+  activatedSkills.length = 0;
+  assert.equal(await orchestrator.activateRecoveryHeads(), 1);
+  assert.deepEqual(activatedSkills, []);
+  revoked = false;
+
+  // A plain preset decryption error on cancel/deadline still activates skills
+  // independently and still reaches Flue abort.
+  deadlineExpired = false;
+  activatedPresets.length = 0;
+  activatedSkills.length = 0;
+  presetError = new Error("Provider credential decryption failed");
+  await assert.rejects(
+    orchestrator.admit({
+      organizationId,
+      projectId,
+      runId: activeRunId,
+    } as RuntimeWakeJob),
+    (error) => error === recoveryReached,
+  );
+  assert.deepEqual(activatedPresets, ["project-preset-v1"]);
+  assert.deepEqual(activatedSkills, [id]);
+  presetError = undefined;
+
+  // Persistent transient DB failures during startup pre-warm retry and queue a
+  // fresh reconcile-retry wake on enqueueRecovery even if reconcile:<runId>
+  // already completed on an earlier restart.
+  enqueuedKeys.length = 0;
+  activatedPresets.length = 0;
+  presetError = Object.assign(new Error("admin shutdown"), { code: "57P01" });
+  assert.equal(await orchestrator.activateRecoveryHeads(), 0);
+  assert.equal(activatedPresets.length, 3);
+  presetError = undefined;
+  await orchestrator.enqueueRecovery();
+  assert.ok(
+    enqueuedKeys.some((key) =>
+      key.startsWith(`reconcile-retry:${activeRunId}:`),
+    ),
+  );
+});
