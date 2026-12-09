@@ -1552,6 +1552,10 @@ Non-success responses use a redacted envelope and include the request ID:
 Log the request ID and safe error code. Do not log credentials or resend a
 failed write under a new idempotency key until you know whether it was accepted.
 
+Validated string fields must not contain NUL (`\u0000`) characters, and
+requests rejected by PostgreSQL for unsupported characters or Unicode escapes
+(such as `\u0000` in JSONB payloads) return `400` with code `bad_request`.
+
 ### Agent model-turn limits
 
 Agent creation and version publication accept `config.limits.maxTurns` as a

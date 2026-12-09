@@ -70,6 +70,11 @@ export function requiredString(
       "bad_request",
       `${name} must be a non-empty string of at most ${maximum} characters`,
     );
+  if (value.includes("\0"))
+    throw new HttpApiError(
+      "bad_request",
+      `${name} must not contain NUL characters`,
+    );
   return value;
 }
 

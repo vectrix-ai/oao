@@ -721,6 +721,11 @@ function parseInitialMessage(
       "bad_request",
       `The rest of initialMessage after promptCache.prefixChars must be at most ${RUN_MESSAGE_MAX_LENGTH} characters`,
     );
+  if (value.includes("\0"))
+    throw new HttpApiError(
+      "bad_request",
+      "initialMessage must not contain NUL characters",
+    );
   return value;
 }
 

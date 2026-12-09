@@ -16,7 +16,9 @@ import { createApiApp } from "../../src/app.js";
 import {
   apiErrorLogFields,
   apiLogLevel,
+  errorEnvelope,
   HttpApiError,
+  mapPostgresError,
 } from "../../src/errors.js";
 import { PostgresApiStore } from "../../src/store.js";
 import type { RuntimeCommandPort } from "../../src/runtime-commands.js";
@@ -532,4 +534,112 @@ test("console permission catalog covers every domain action exactly once", () =>
     AUTHORIZATION_SCOPE_CATALOG.map(([scope]) => scope).sort(),
     [...AUTHORIZATION_ACTIONS].sort(),
   );
+});
+
+test("mapPostgresError maps invalid UTF-8 and unsupported Unicode escapes to bad_request", () => {
+  for (const pgError of [
+    Object.assign(
+      new Error('invalid byte sequence for encoding "UTF8": 0x00'),
+      { code: "22021" },
+    ),
+    Object.assign(new Error("unsupported Unicode escape sequence: \\u0000"), {
+      code: "22P05",
+    }),
+  ]) {
+    let thrown: unknown;
+    try {
+      mapPostgresError(pgError);
+    } catch (error) {
+      thrown = error;
+    }
+    assert.ok(thrown instanceof HttpApiError);
+    assert.equal(thrown.code, "bad_request");
+    assert.equal(thrown.status, 400);
+    const envelope = errorEnvelope(thrown, "req-pg-nul");
+    assert.equal(envelope.status, 400);
+    assert.deepEqual(envelope.body, {
+      error: {
+        code: "bad_request",
+        message: "Request contains unsupported characters",
+        requestId: "req-pg-nul",
+      },
+    });
+  }
+});
+
+test("session and run routes reject NUL characters before touching PostgreSQL", async () => {
+  const failingConnectPool = {
+    query: async () => {
+      throw new Error("database must not be queried on invalid input");
+    },
+    connect: async () => {
+      throw new Error("database must not be connected on invalid input");
+    },
+  } as unknown as PgPool;
+  const app = createApiApp({
+    store: new PostgresApiStore(failingConnectPool, "unit-test-api-key-pepper"),
+    auth: new DevelopmentAuthAdapter(),
+    runtimeCommands: unusedRuntimeCommands,
+  });
+  const projectId = DEVELOPMENT_PRINCIPAL.projectId;
+  const agentId = "00000000-0000-4000-8000-000000000001";
+  const sessionId = "00000000-0000-4000-8000-000000000002";
+  const runId = "00000000-0000-4000-8000-000000000003";
+
+  const cases: readonly {
+    readonly path: string;
+    readonly body: Record<string, unknown>;
+    readonly expectedMessage: string;
+  }[] = [
+    {
+      path: `/v1/projects/${projectId}/sessions`,
+      body: { agentId, initialMessage: "extracted\u0000pdf text" },
+      expectedMessage: "initialMessage must not contain NUL characters",
+    },
+    {
+      path: `/v1/projects/${projectId}/sessions`,
+      body: {
+        agentId,
+        initialMessage: "prefix\u0000rest",
+        promptCache: { key: "pdf-cache", prefixChars: 6 },
+      },
+      expectedMessage: "initialMessage must not contain NUL characters",
+    },
+    {
+      path: `/v1/projects/${projectId}/sessions`,
+      body: {
+        agentId,
+        title: "Invoice\u000042",
+        initialMessage: "Valid message",
+      },
+      expectedMessage: "title must not contain NUL characters",
+    },
+    {
+      path: `/v1/projects/${projectId}/sessions/${sessionId}/runs`,
+      body: { message: "follow-up\u0000text" },
+      expectedMessage: "message must not contain NUL characters",
+    },
+    {
+      path: `/v1/projects/${projectId}/runs/${runId}/messages`,
+      body: { message: "steer\u0000text" },
+      expectedMessage: "message must not contain NUL characters",
+    },
+  ];
+
+  for (const [index, testCase] of cases.entries()) {
+    const response = await app.request(testCase.path, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "idempotency-key": `nul-unit-${index}`,
+      },
+      body: JSON.stringify(testCase.body),
+    });
+    assert.equal(response.status, 400, testCase.path);
+    const payload = (await response.json()) as {
+      error: { code: string; message: string };
+    };
+    assert.equal(payload.error.code, "bad_request");
+    assert.equal(payload.error.message, testCase.expectedMessage);
+  }
 });

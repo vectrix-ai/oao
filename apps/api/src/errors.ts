@@ -144,6 +144,11 @@ export function mapPostgresError(error: unknown): never {
         ? "Idempotency key conflicts with an earlier request"
         : "Invalid request",
     );
+  if (pgError.code === "22021" || pgError.code === "22P05")
+    throw new HttpApiError(
+      "bad_request",
+      "Request contains unsupported characters",
+    );
   if (
     pgError.code === "23503" ||
     pgError.code === "23514" ||

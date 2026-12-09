@@ -37,6 +37,7 @@ import {
 import { decodeEventCursor } from "@oao/events";
 import { PostgresEventWebhookStore } from "@oao/event-webhooks";
 import { createApiApp } from "../../src/app.js";
+import { HttpApiError } from "../../src/errors.js";
 import { PostgresApiStore } from "../../src/store.js";
 import { provisionWorkOsIdentity } from "../../src/workos-provisioning.js";
 import type {
@@ -322,8 +323,9 @@ test(
         ),
     };
     const runtimeCommands = new TransactionalTestRuntimeCommands();
+    const store = new PostgresApiStore(pool, "integration-api-key-pepper");
     const app = createApiApp({
-      store: new PostgresApiStore(pool, "integration-api-key-pepper"),
+      store,
       auth: new DevelopmentAuthAdapter({ principal: integrationPrincipal }),
       artifacts,
       runFileStorage,
@@ -6739,6 +6741,79 @@ test(
         } finally {
           await holder.query("ROLLBACK").catch(() => undefined);
           holder.release();
+        }
+      },
+    );
+
+    await t.test(
+      "session and run writes reject NUL characters and map Postgres encoding errors to 400",
+      async () => {
+        for (const [label, path, body, expectedMessage] of [
+          [
+            "session-nul-message",
+            `${projectPath}/sessions`,
+            { agentId, initialMessage: "Invoice\u0000PDF text" },
+            "initialMessage must not contain NUL characters",
+          ],
+          [
+            "session-nul-prompt-cache",
+            `${projectPath}/sessions`,
+            {
+              agentId,
+              initialMessage: "Shared\u0000prefix and rest",
+              promptCache: { key: "nul-cache-key", prefixChars: 6 },
+            },
+            "initialMessage must not contain NUL characters",
+          ],
+          [
+            "session-nul-title",
+            `${projectPath}/sessions`,
+            { agentId, title: "Title\u0000NUL", initialMessage: "Valid text" },
+            "title must not contain NUL characters",
+          ],
+          [
+            "run-nul-message",
+            `${projectPath}/sessions/${sessionId}/runs`,
+            { message: "Follow-up\u0000NUL" },
+            "message must not contain NUL characters",
+          ],
+        ] as const) {
+          const response = await app.request(path, jsonRequest(body, label));
+          assert.equal(response.status, 400, label);
+          const payload = (await response.json()) as {
+            error: { code: string; message: string };
+          };
+          assert.equal(payload.error.code, "bad_request", label);
+          assert.equal(payload.error.message, expectedMessage, label);
+        }
+
+        // Defense-in-depth: real PostgreSQL 22021 (text NUL) and 22P05 (jsonb
+        // \u0000) errors inside a store transaction map to 400 bad_request.
+        for (const [label, sql, params] of [
+          ["pg-22021-text", "SELECT $1::text", ["raw\u0000nul"]],
+          [
+            "pg-22P05-jsonb",
+            "SELECT $1::jsonb",
+            [JSON.stringify({ message: "raw\u0000nul" })],
+          ],
+        ] as const) {
+          await assert.rejects(
+            () =>
+              store.transaction(integrationPrincipal, undefined, async (tx) => {
+                await tx.query(sql, [...params]);
+              }),
+            (error: unknown) => {
+              assert.ok(error instanceof HttpApiError, label);
+              assert.equal(error.code, "bad_request", label);
+              assert.equal(error.status, 400, label);
+              assert.equal(
+                error.message,
+                "Request contains unsupported characters",
+                label,
+              );
+              return true;
+            },
+          );
         }
       },
     );
