@@ -237,8 +237,11 @@ Time spent waiting for approval does not consume the run's configured execution
 budget, including approvals in children delegated by that run (and their
 descendants). Follow-up delegations pause the run that requested that follow-up.
 OAO persists the approval timestamps, counts overlapping waits once, and
-reschedules its deadline after acceptance, denial, or expiry. A worker restart
-reconstructs the remaining budget from those records. Resolving an approval
+reschedules its deadline after acceptance, denial, or expiry. Worker restarts
+reconstruct the remaining budget from those records, reload active runs'
+presets and Skills, and resume settlement tracking across repeated restarts.
+Overdue approvals also expire when the run's deadline wake fires, even if no
+worker currently holds an in-memory approval wait. Resolving an approval
 durably wakes the affected deadlines even if the worker is offline or a caller
 has not returned a tool result. Expired gates remain closed;
 no tool executes automatically when the 24-hour window ends.

@@ -251,81 +251,7 @@ export async function startRuntimeWorker(input: {
     ...(oaoApiUrl ? { apiUrl: oaoApiUrl } : {}),
     ...(input.oaoApiFetch ? { fetch: input.oaoApiFetch } : {}),
   });
-  const flue = await startManagedFlueRuntime({
-    pool,
-    providers,
-    presets,
-    broker,
-    skills,
-    delegations,
-    oaoTools,
-    ...(mcp ? { mcp } : {}),
-    ...(runFileStorage ? { runFileStorage } : {}),
-    ...(input.platformTools ? { platformTools: input.platformTools } : {}),
-    sandboxFactory: (initial, delivery) => {
-      const sandbox = initial.snapshot.sandbox;
-      if (!sandbox.snapshotId)
-        throw new Error(
-          "Sandbox-enabled agent versions must select a Daytona snapshot",
-        );
-      if (sandbox.provider === "local-fake") {
-        throw new Error(
-          "The local-fake sandbox is no longer supported; publish a new agent version with a Daytona provider",
-        );
-      }
-      if (input.daytonaProvider)
-        return createManagedDaytonaFlueSandbox({
-          pool,
-          provider: input.daytonaProvider,
-          organizationId: initial.organizationId as OrganizationId,
-          projectId: initial.projectId as ProjectId,
-          runId: delivery.runId as RunId,
-          threadId: initial.threadId as ThreadId,
-          sessionId: initial.sessionId as SessionId,
-          ...(initial.workspace
-            ? {
-                workspaceOwnerRunId: initial.workspace.ownerRunId as RunId,
-                workspaceOwnerThreadId: initial.workspace
-                  .ownerThreadId as ThreadId,
-                workspaceOwnerSessionId: initial.workspace
-                  .ownerSessionId as SessionId,
-              }
-            : {}),
-          egress: { mode: "none" },
-          capabilities: sandbox.capabilities,
-          snapshotId: sandbox.snapshotId,
-        });
-      if (!credentialCipher)
-        throw new Error(
-          "OAO_CREDENTIAL_ENCRYPTION_KEY is required for project sandbox providers",
-        );
-      return createProjectDaytonaFlueSandbox({
-        pool,
-        credentialCipher,
-        providerKey: sandbox.provider,
-        organizationId: initial.organizationId as OrganizationId,
-        projectId: initial.projectId as ProjectId,
-        runId: delivery.runId as RunId,
-        threadId: initial.threadId as ThreadId,
-        sessionId: initial.sessionId as SessionId,
-        ...(initial.workspace
-          ? {
-              workspaceOwnerRunId: initial.workspace.ownerRunId as RunId,
-              workspaceOwnerThreadId: initial.workspace
-                .ownerThreadId as ThreadId,
-              workspaceOwnerSessionId: initial.workspace
-                .ownerSessionId as SessionId,
-            }
-          : {}),
-        network: sandbox.network,
-        capabilities: sandbox.capabilities,
-        snapshotId: sandbox.snapshotId,
-        ...(workspaceBackupResolver ? { workspaceBackupResolver } : {}),
-      });
-    },
-  });
   const projection = new RuntimeProjection(pool, queue);
-  projection.start();
   const orchestrator = new ManagedRuntimeOrchestrator(
     pool,
     queue,
@@ -340,6 +266,91 @@ export async function startRuntimeWorker(input: {
         : { downloadTimeoutMs: input.runFileDownloadTimeoutMs }),
     },
   );
+  // Pre-warm active runs' project presets and skills and subscribe to Flue
+  // observations before Flue starts startup submission reconciliation, so
+  // recovered submissions can render and settlements are never missed.
+  if (input.backgroundWakes !== false)
+    await orchestrator.activateRecoveryHeads();
+  projection.start();
+  let flue: Awaited<ReturnType<typeof startManagedFlueRuntime>>;
+  try {
+    flue = await startManagedFlueRuntime({
+      pool,
+      providers,
+      presets,
+      broker,
+      skills,
+      delegations,
+      oaoTools,
+      ...(mcp ? { mcp } : {}),
+      ...(runFileStorage ? { runFileStorage } : {}),
+      ...(input.platformTools ? { platformTools: input.platformTools } : {}),
+      sandboxFactory: (initial, delivery) => {
+        const sandbox = initial.snapshot.sandbox;
+        if (!sandbox.snapshotId)
+          throw new Error(
+            "Sandbox-enabled agent versions must select a Daytona snapshot",
+          );
+        if (sandbox.provider === "local-fake") {
+          throw new Error(
+            "The local-fake sandbox is no longer supported; publish a new agent version with a Daytona provider",
+          );
+        }
+        if (input.daytonaProvider)
+          return createManagedDaytonaFlueSandbox({
+            pool,
+            provider: input.daytonaProvider,
+            organizationId: initial.organizationId as OrganizationId,
+            projectId: initial.projectId as ProjectId,
+            runId: delivery.runId as RunId,
+            threadId: initial.threadId as ThreadId,
+            sessionId: initial.sessionId as SessionId,
+            ...(initial.workspace
+              ? {
+                  workspaceOwnerRunId: initial.workspace.ownerRunId as RunId,
+                  workspaceOwnerThreadId: initial.workspace
+                    .ownerThreadId as ThreadId,
+                  workspaceOwnerSessionId: initial.workspace
+                    .ownerSessionId as SessionId,
+                }
+              : {}),
+            egress: { mode: "none" },
+            capabilities: sandbox.capabilities,
+            snapshotId: sandbox.snapshotId,
+          });
+        if (!credentialCipher)
+          throw new Error(
+            "OAO_CREDENTIAL_ENCRYPTION_KEY is required for project sandbox providers",
+          );
+        return createProjectDaytonaFlueSandbox({
+          pool,
+          credentialCipher,
+          providerKey: sandbox.provider,
+          organizationId: initial.organizationId as OrganizationId,
+          projectId: initial.projectId as ProjectId,
+          runId: delivery.runId as RunId,
+          threadId: initial.threadId as ThreadId,
+          sessionId: initial.sessionId as SessionId,
+          ...(initial.workspace
+            ? {
+                workspaceOwnerRunId: initial.workspace.ownerRunId as RunId,
+                workspaceOwnerThreadId: initial.workspace
+                  .ownerThreadId as ThreadId,
+                workspaceOwnerSessionId: initial.workspace
+                  .ownerSessionId as SessionId,
+              }
+            : {}),
+          network: sandbox.network,
+          capabilities: sandbox.capabilities,
+          snapshotId: sandbox.snapshotId,
+          ...(workspaceBackupResolver ? { workspaceBackupResolver } : {}),
+        });
+      },
+    });
+  } catch (error) {
+    await projection.stop();
+    throw error;
+  }
   // Each process needs its own lease owner: a shared id would let one
   // container complete or renew another container's claim.
   const workerId = `runtime-${hostname()}-${randomUUID()}`;
