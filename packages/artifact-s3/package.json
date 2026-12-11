@@ -20,6 +20,6 @@
     "@oao/db-postgres": "workspace:*",
     "@oao/domain": "workspace:*",
     "@oao/provider-credentials": "workspace:*",
-    "tar": "8.0.2"
+    "tar": "8.1.5"
   }
 }
