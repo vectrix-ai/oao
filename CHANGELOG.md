@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.22.1](https://github.com/vectrix-ai/oao/compare/v0.22.0...v0.22.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **api:** reject NUL bytes in string inputs and map Postgres encoding errors to 400 ([#94](https://github.com/vectrix-ai/oao/issues/94)) ([0da42ec](https://github.com/vectrix-ai/oao/commit/0da42ec0fb77104e37071365a918c08911aef254))
+* **deps:** patch archive and HTTP dependency vulnerabilities ([#97](https://github.com/vectrix-ai/oao/issues/97)) ([d5a25fb](https://github.com/vectrix-ai/oao/commit/d5a25fb24cbe1ec8e143468cc564be1d9f08f6c6))
+* **runtime:** recover waiting runs across repeated restarts ([#96](https://github.com/vectrix-ai/oao/issues/96)) ([d35302e](https://github.com/vectrix-ai/oao/commit/d35302e3c0456e61d325d90387af17344cdea198))
+
 ## [0.22.0](https://github.com/vectrix-ai/oao/compare/v0.21.1...v0.22.0) (2026-12-08)
 
 
