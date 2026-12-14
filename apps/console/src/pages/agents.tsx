@@ -212,6 +212,8 @@ function presetOptions(
 }
 
 function snapshotLabel(snapshot: SandboxSnapshotEntry): string {
+  if (snapshot.providerType === "boxd")
+    return `boxd Linux · ${snapshot.cpu} CPU · ${snapshot.memoryGiB} GiB`;
   const resources = `${snapshot.cpu} CPU · ${snapshot.memoryGiB} GiB · ${snapshot.diskGiB} GiB disk`;
   const image =
     snapshot.imageName && snapshot.imageName !== snapshot.name
@@ -232,7 +234,7 @@ function delegateSandboxMismatch(
   if (coordinator.provider !== child.provider)
     return `sandbox provider ${child.provider} does not match coordinator provider ${coordinator.provider}`;
   if ((coordinator.snapshotId ?? null) !== (child.snapshotId ?? null))
-    return "the Daytona snapshot does not match the coordinator snapshot";
+    return "the sandbox image does not match the coordinator snapshot";
   if (coordinator.network !== child.network)
     return `network policy ${child.network} does not match coordinator policy ${coordinator.network}`;
   return undefined;
@@ -777,6 +779,7 @@ function CreateAgentDialog({
     (provider) => provider.key === sandboxProvider,
   );
   const api = useApi();
+  const isBoxd = selectedSandboxProvider?.providerType === "boxd";
   const snapshots = useQuery({
     queryKey: ["sandbox-snapshots", selectedSandboxProvider?.id],
     queryFn: () => api.listSandboxSnapshots(selectedSandboxProvider!.id),
@@ -951,13 +954,21 @@ function CreateAgentDialog({
         <FieldRow>
           <Field
             label="Sandbox provider"
-            hint="Choose a project-scoped Daytona connection."
+            hint="Choose an organization sandbox connection."
           >
             <Select
               value={sandboxProvider}
               disabled={pending}
               onChange={(event) => {
                 setSandboxProvider(event.target.value);
+                if (
+                  sandboxProviders.find(
+                    (provider) => provider.key === event.target.value,
+                  )?.providerType === "boxd"
+                )
+                  setSandboxCapabilities((current) =>
+                    current.filter((capability) => capability !== "browser"),
+                  );
                 setSnapshotId("");
               }}
             >
@@ -969,8 +980,12 @@ function CreateAgentDialog({
             </Select>
           </Field>
           <Field
-            label="Daytona snapshot"
-            hint="Select an active snapshot returned by the connected Daytona account."
+            label={isBoxd ? "boxd machine preset" : "Daytona snapshot"}
+            hint={
+              isBoxd
+                ? "Start from a clean Linux machine. Browser tools are unavailable."
+                : "Select an active snapshot returned by the connected Daytona account."
+            }
           >
             <Select
               value={snapshotId}
@@ -984,7 +999,9 @@ function CreateAgentDialog({
               onChange={(event) => setSnapshotId(event.target.value)}
             >
               <option value="" disabled>
-                Select an active Daytona snapshot
+                {isBoxd
+                  ? "Select a boxd machine preset"
+                  : "Select an active Daytona snapshot"}
               </option>
               {(snapshots.data?.data ?? []).map((snapshot) => (
                 <option
@@ -1012,21 +1029,19 @@ function CreateAgentDialog({
         </FieldRow>
         {snapshots.isError ? (
           <Alert tone="danger" role="alert">
-            <strong>Daytona snapshots could not be loaded.</strong>
+            <strong>Sandbox options could not be loaded.</strong>
             <span>{snapshots.error.message}</span>
           </Alert>
         ) : snapshots.isPending && sandboxEnabled ? (
           <Alert tone="info" role="status">
-            <strong>Loading Daytona snapshots</strong>
+            <strong>Loading sandbox options</strong>
           </Alert>
         ) : sandboxEnabled &&
           snapshots.data &&
           !snapshots.data.data.some((snapshot) => snapshot.available) ? (
           <Alert tone="warning" role="alert">
-            <strong>No active Daytona snapshots are available.</strong>
-            <span>
-              Create or activate a snapshot in Daytona, then try again.
-            </span>
+            <strong>No active sandbox options are available.</strong>
+            <span>Check your provider account, then try again.</span>
           </Alert>
         ) : null}
         {sandboxProvidersError ? (
@@ -1040,7 +1055,7 @@ function CreateAgentDialog({
           </Alert>
         ) : sandboxProviders.length === 0 ? (
           <Alert tone="info" role="status">
-            <strong>No Daytona sandbox provider configured.</strong>
+            <strong>No sandbox provider configured.</strong>
             <span>
               Add a connection in{" "}
               <Link to="/sandbox-providers">Sandbox providers</Link>.
@@ -1048,22 +1063,24 @@ function CreateAgentDialog({
           </Alert>
         ) : null}
         <div className="field-row">
-          {sandboxCapabilityOptions.map(([capability, label, description]) => (
-            <CheckboxRow
-              key={capability}
-              label={label}
-              description={description}
-              checked={sandboxCapabilities.includes(capability)}
-              disabled={pending || !sandboxEnabled}
-              onChange={(event) =>
-                setSandboxCapabilities((current) =>
-                  event.target.checked
-                    ? [...current, capability]
-                    : current.filter((entry) => entry !== capability),
-                )
-              }
-            />
-          ))}
+          {sandboxCapabilityOptions
+            .filter(([name]) => !isBoxd || name !== "browser")
+            .map(([capability, label, description]) => (
+              <CheckboxRow
+                key={capability}
+                label={label}
+                description={description}
+                checked={sandboxCapabilities.includes(capability)}
+                disabled={pending || !sandboxEnabled}
+                onChange={(event) =>
+                  setSandboxCapabilities((current) =>
+                    event.target.checked
+                      ? [...current, capability]
+                      : current.filter((entry) => entry !== capability),
+                  )
+                }
+              />
+            ))}
         </div>
       </div>
       {error ? <FormError>{error.message}</FormError> : null}
@@ -1305,6 +1322,7 @@ function AgentEditor({
   const selectedSandboxProvider = sandboxProviders.find(
     (provider) => provider.key === sandboxProvider,
   );
+  const isBoxd = selectedSandboxProvider?.providerType === "boxd";
   const snapshots = useQuery({
     queryKey: ["sandbox-snapshots", selectedSandboxProvider?.id],
     queryFn: () => api.listSandboxSnapshots(selectedSandboxProvider!.id),
@@ -1468,14 +1486,19 @@ function AgentEditor({
     !sandboxProviders.some((provider) => provider.key === sandboxProvider)
   )
     validation.push(
-      `${sandboxProvider} is not a configured Daytona connection for this project.`,
+      `${sandboxProvider} is not a configured sandbox connection for this organization.`,
     );
   if (sandboxEnabled && sandboxProvidersError)
     validation.push("Sandbox connections could not be verified.");
   if (sandboxEnabled) {
-    if (!snapshotId) validation.push("Select an active Daytona snapshot.");
+    if (!snapshotId)
+      validation.push(
+        isBoxd
+          ? "Select a boxd machine preset."
+          : "Select an active Daytona snapshot.",
+      );
     else if (snapshots.isError)
-      validation.push("The selected Daytona snapshot could not be verified.");
+      validation.push("The selected sandbox image could not be verified.");
     else if (
       snapshots.data &&
       !snapshots.data.data.some(
@@ -1483,7 +1506,7 @@ function AgentEditor({
       )
     )
       validation.push(
-        `${snapshotId} is not an active snapshot for this Daytona connection.`,
+        `${snapshotId} is unavailable for this sandbox connection.`,
       );
   }
   for (const { candidate, mismatch } of incompatibleSelectedDelegates)
@@ -2351,26 +2374,38 @@ function AgentEditor({
           <FieldRow>
             <Field
               label="Sandbox provider"
-              hint="Connections are project-scoped; keys are encrypted and never copied into an agent version."
+              hint="Connections are shared across the organization. Keys are encrypted and never copied into an agent version."
             >
               <Select
                 value={sandboxProvider}
                 onChange={(event) => {
                   setSandboxProvider(event.target.value);
+                  if (
+                    sandboxProviders.find(
+                      (provider) => provider.key === event.target.value,
+                    )?.providerType === "boxd"
+                  )
+                    setSandboxCapabilities((current) =>
+                      current.filter((capability) => capability !== "browser"),
+                    );
                   setSnapshotId("");
                 }}
                 disabled={!isLatest}
               >
                 {sandboxProviders.map((provider) => (
                   <option key={provider.id} value={provider.key}>
-                    {provider.displayName} · Daytona
+                    {provider.displayName} · {provider.providerType}
                   </option>
                 ))}
               </Select>
             </Field>
             <Field
-              label="Daytona snapshot"
-              hint="Snapshot identity is frozen into the new agent version."
+              label={isBoxd ? "boxd machine preset" : "Daytona snapshot"}
+              hint={
+                isBoxd
+                  ? "The machine size is saved in this version. Browser tools are unavailable."
+                  : "Snapshot identity is frozen into the new agent version."
+              }
             >
               <Select
                 value={snapshotId}
@@ -2384,7 +2419,9 @@ function AgentEditor({
                 }
               >
                 <option value="" disabled>
-                  Select an active Daytona snapshot
+                  {isBoxd
+                    ? "Select a boxd machine preset"
+                    : "Select an active Daytona snapshot"}
                 </option>
                 {snapshotId &&
                 snapshots.data &&
@@ -2426,8 +2463,9 @@ function AgentEditor({
               <Link to="/sandbox-providers">Sandbox providers</Link>.
             </p>
             <div className="field-row">
-              {sandboxCapabilityOptions.map(
-                ([capability, label, description]) => (
+              {sandboxCapabilityOptions
+                .filter(([name]) => !isBoxd || name !== "browser")
+                .map(([capability, label, description]) => (
                   <CheckboxRow
                     key={capability}
                     label={label}
@@ -2442,8 +2480,7 @@ function AgentEditor({
                       )
                     }
                   />
-                ),
-              )}
+                ))}
             </div>
           </div>
         </Panel>

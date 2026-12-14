@@ -14,15 +14,15 @@ of every connection.
 
 ## What a backup contains
 
-| Included                                                                                                                                                                                  | Not included                                                                                          |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| Every project's slug and name                                                                                                                                                             | Credentials of any kind: provider API keys, Daytona and S3 keys, MCP secrets, webhook signing secrets |
-| Agents with every published version: prompt, model preset, caller tools, Harness Operations, Skill and MCP bindings, delegates, sandbox policy, and limits. Archived agents are included. | Members, roles, and identity-provider links                                                           |
-| Skills with every version, file, and lifecycle state, including disabled and archived Skills                                                                                              | API keys                                                                                              |
-| MCP servers with every version and discovered tool; MCP credentials (name, kind, and header only); credential policies and toolsets with every version                                    | Sessions, runs, transcripts, product events, and the audit trail                                      |
-| Model providers (type and key only) and model presets with their price and limits history, including archived ones                                                                        | Workspace backups and run files in object storage                                                     |
-| Sandbox providers (target and restricted egress) and storage providers (endpoint, region, bucket, prefix, default)                                                                        | Skill drafts that were never published                                                                |
-| Event webhooks: endpoint, event filters, message-content setting, and enabled state                                                                                                       |                                                                                                       |
+| Included                                                                                                                                                                                  | Not included                                                                                                |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Every project's slug and name                                                                                                                                                             | Credentials of any kind: provider API keys, Daytona, boxd and S3 keys, MCP secrets, webhook signing secrets |
+| Agents with every published version: prompt, model preset, caller tools, Harness Operations, Skill and MCP bindings, delegates, sandbox policy, and limits. Archived agents are included. | Members, roles, and identity-provider links                                                                 |
+| Skills with every version, file, and lifecycle state, including disabled and archived Skills                                                                                              | API keys                                                                                                    |
+| MCP servers with every version and discovered tool; MCP credentials (name, kind, and header only); credential policies and toolsets with every version                                    | Sessions, runs, transcripts, product events, and the audit trail                                            |
+| Model providers (type and key only) and model presets with their price and limits history, including archived ones                                                                        | Workspace backups and run files in object storage                                                           |
+| Sandbox providers (target and restricted egress) and storage providers (endpoint, region, bucket, prefix, default)                                                                        | Skill drafts that were never published                                                                      |
+| Event webhooks: endpoint, event filters, message-content setting, and enabled state                                                                                                       |                                                                                                             |
 
 For every connection with a credential, the backup records the first 12
 characters of the credential's SHA-256 fingerprint, the same value the console
@@ -163,9 +163,11 @@ The preview warns, without blocking, when:
 - An agent version uses a model preset that is neither in the backup nor
   offered by the server as a deployment preset. Publish a new version with an
   available preset before running that agent.
-- An agent has a sandbox. Its versions keep their Daytona snapshot IDs, so
-  restore into the same Daytona account, or publish new versions with a
-  snapshot from the new account.
+- An agent has a sandbox. Its versions keep their Daytona snapshot or boxd
+  preset IDs. Restore Daytona into the same account or publish new versions
+  using snapshots from the new account. For [boxd](/sandboxes/boxd), restore
+  accepts only Frankfurt (`fra`) or `null`, which resolves to Frankfurt.
+  Reconnect with a key from an organization with Frankfurt enabled.
 
 Restore also checks every event webhook endpoint against the server's endpoint
 rules. An endpoint the server does not accept, such as a private-network

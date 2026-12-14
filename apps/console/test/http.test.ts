@@ -40,6 +40,25 @@ function jsonResponse(body: unknown, status = 200): Response {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("HTTP console adapter", () => {
+  it("checks boxd catalog identity before offering machine presets", async () => {
+    const catalog = {
+      providerId: "connection",
+      providerType: "boxd",
+      data: [{ providerType: "boxd", name: "boxd Linux" }],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        jsonResponse(url.endsWith("/snapshots") ? catalog : CONTEXT),
+      ),
+    );
+    const api = new HttpConsoleApi({ authProvider: "development" });
+    api.setProjectId(PROJECT_ID);
+    expect(await api.listSandboxSnapshots("connection")).toEqual(catalog);
+    await expect(api.listSandboxSnapshots("other")).rejects.toThrow(
+      /does not match/u,
+    );
+  });
   it("reads the URL's project, and names it on requests whose path names none", async () => {
     const tabProject = "44444444-4444-4444-8444-444444444444";
     const calls: { url: string; headers: Record<string, string> }[] = [];

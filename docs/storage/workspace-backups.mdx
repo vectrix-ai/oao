@@ -1,17 +1,17 @@
 ---
 title: Workspace backups
-description: Persist Daytona session files in organization-shared S3-compatible storage and restore deleted sandboxes.
+description: Persist sandbox session files in organization-shared S3-compatible storage and restore deleted sandboxes.
 ---
 
-OAO can copy each Daytona thread workspace to S3-compatible object storage.
-This is separate from Daytona's own sandbox lifecycle: if Daytona no longer has
+OAO can copy each Daytona or boxd thread workspace to S3-compatible object storage.
+This is separate from the provider lifecycle. If the provider no longer has
 the sandbox, OAO creates a replacement and restores the latest verified archive
 before the agent receives any sandbox tools.
 
 The same organization-shared storage connections also hold raw run
 attachments. Attachment
 objects use separate deterministic keys, bind to the selected provider at
-upload time, and are downloaded and integrity-checked before Daytona receives
+upload time, and are downloaded and integrity-checked before the sandbox receives
 them. PostgreSQL stores their run manifest but never their bytes or extracted
 text. See [Send files to an agent](/integrations/files).
 
@@ -45,8 +45,8 @@ using their original provider.
 
 At each awaited agent-finish seam, OAO:
 
-1. asks Daytona for the sandbox workdir used by the agent and creates a
-   gzip-compressed tar archive of that directory inside the sandbox, excluding
+1. uses the Daytona workdir or `/home/boxd/workspace` on [boxd](/sandboxes/boxd) to create a
+   gzip-compressed tar archive of that directory inside the sandbox. On Daytona, OAO excludes
    Daytona's `.daytona/` runtime directory and the snapshot's standard root
    shell/profile files (`.bash_logout`, `.bashrc`, `.face`, `.face.icon`,
    `.profile`, and `.zshrc`);
@@ -75,10 +75,10 @@ sandbox after upload or restore.
 
 ## Restore lifecycle
 
-When another run uses the thread, OAO first asks Daytona for the recorded
+When another run uses the thread, OAO first asks the provider for the recorded
 sandbox. A running or restartable sandbox is reused normally. If the recorded
 sandbox is gone, OAO creates a replacement with the agent version's selected
-snapshot, then:
+snapshot or preset, then:
 
 1. downloads the latest thread archive;
 2. verifies tenant metadata, byte length, and SHA-256 against PostgreSQL;
@@ -105,7 +105,7 @@ Legacy archives without a sidecar manifest retain the earlier command-audit
 fallback until a later run writes a new backup. The panel never downloads or
 returns the archive itself. Each manifest-backed file has a download action
 that calls the authenticated session Files API. That API reads the verified
-archive from the bound persistent storage provider and never contacts Daytona.
+archive from the bound persistent storage provider and never contacts the sandbox provider.
 
 ## Retrieve a workspace file
 
@@ -122,7 +122,7 @@ manifest binding, archive length, archive SHA-256, entry type, and file size
 before returning bytes as a non-cacheable attachment. Validation covers the
 complete tar listing and gzip trailer, including damaged entries after the
 requested file and truncated compressed data. A missing or corrupt
-object fails closed. OAO does not query or revive the Daytona sandbox for this
+object fails closed. OAO does not query or revive the sandbox for this
 read path.
 
 ## API example
@@ -156,7 +156,7 @@ selection routes.
 
 - One latest archive is retained per thread. Historical generations depend on
   bucket versioning; OAO does not expose a generation browser or rollback API.
-- Backup is automatic for Daytona-enabled threads when a default storage
+- Backup is automatic for sandbox-enabled threads when a default storage
   provider exists. There is no per-agent or per-session storage selector.
 - OAO does not test bucket connectivity during connection creation. The first
   backup is the first live write.

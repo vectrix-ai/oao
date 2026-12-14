@@ -340,6 +340,36 @@ test("sandbox publication and Daytona connections expose only safe policy", () =
     },
   });
   assert.equal(provider.providerType, "daytona");
+  const boxd = { ...provider, providerType: "boxd", target: "fra" };
+  assert.equal(
+    parseCreateProjectSandboxProviderInput(boxd).providerType,
+    "boxd",
+  );
+  assert.equal(
+    parseCreateProjectSandboxProviderInput({ ...boxd, target: null }).target,
+    "fra",
+  );
+  assert.throws(() =>
+    parseCreateProjectSandboxProviderInput({ ...boxd, target: "nyc" }),
+  );
+  for (const cidr of [
+    "::1/128",
+    "192.168.1.0/24",
+    "127.0.0.0/8",
+    "10.0.0.0/8",
+    "1.2.3.4/33",
+    "8.8.8.1/24",
+  ]) {
+    assert.throws(() =>
+      parseCreateProjectSandboxProviderInput({
+        ...boxd,
+        restrictedEgress: { allowedCidrs: [cidr] },
+      }),
+    );
+  }
+  assert.throws(() =>
+    parseCreateProjectSandboxProviderInput({ ...boxd, target: "all" }),
+  );
   assert.throws(() =>
     parseCreateProjectSandboxProviderInput({
       ...provider,

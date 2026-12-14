@@ -81,6 +81,9 @@ importers:
       '@oao/provider-credentials':
         specifier: workspace:*
         version: link:../../packages/provider-credentials
+      '@oao/sandbox-boxd':
+        specifier: workspace:*
+        version: link:../../packages/sandbox-boxd
       '@oao/sandbox-daytona':
         specifier: workspace:*
         version: link:../../packages/sandbox-daytona
@@ -213,6 +216,12 @@ importers:
       '@oao/runtime-flue':
         specifier: workspace:*
         version: link:../../packages/runtime-flue
+      '@oao/sandbox-boxd':
+        specifier: workspace:*
+        version: link:../../packages/sandbox-boxd
+      '@oao/sandbox-core':
+        specifier: workspace:*
+        version: link:../../packages/sandbox-core
       '@oao/sandbox-daytona':
         specifier: workspace:*
         version: link:../../packages/sandbox-daytona
@@ -463,6 +472,51 @@ importers:
         specifier: 1.8.1
         version: 1.8.1(valibot@1.6.0(typescript@5.9.3))
 
+  packages/sandbox-boxd:
+    dependencies:
+      '@boxd-sh/sdk':
+        specifier: 0.3.9
+        version: 0.3.9
+      '@flue/runtime':
+        specifier: 2.3.1
+        version: 2.3.1(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(typescript@5.9.3)(undici@8.14.1)(ws@8.23.0)(zod@4.6.7)
+      '@oao/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@oao/sandbox-core':
+        specifier: workspace:*
+        version: link:../sandbox-core
+
+  packages/sandbox-core:
+    dependencies:
+      '@earendil-works/pi-ai':
+        specifier: 1.8.0
+        version: 1.8.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.14.1)(ws@8.23.0)(zod@4.6.7)
+      '@flue/runtime':
+        specifier: 2.3.1
+        version: 2.3.1(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(typescript@5.9.3)(undici@8.14.1)(ws@8.23.0)(zod@4.6.7)
+      '@oao/artifact-s3':
+        specifier: workspace:*
+        version: link:../artifact-s3
+      '@oao/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@oao/db-postgres':
+        specifier: workspace:*
+        version: link:../db-postgres
+      '@oao/domain':
+        specifier: workspace:*
+        version: link:../domain
+      '@oao/model-images':
+        specifier: workspace:*
+        version: link:../model-images
+      '@oao/provider-credentials':
+        specifier: workspace:*
+        version: link:../provider-credentials
+      typebox:
+        specifier: 1.4.7
+        version: 1.4.7
+
   packages/sandbox-daytona:
     dependencies:
       '@daytona/sdk':
@@ -492,6 +546,9 @@ importers:
       '@oao/provider-credentials':
         specifier: workspace:*
         version: link:../provider-credentials
+      '@oao/sandbox-core':
+        specifier: workspace:*
+        version: link:../sandbox-core
       typebox:
         specifier: 1.4.7
         version: 1.4.7
@@ -744,9 +801,16 @@ packages:
     resolution: {integrity: sha512-/XKpKDakL//LZ66bq1XsZOswuqeI5MZqPLDu18o3XdkU1fNJ7bdPtzgnc4ZNS+bBGHV0FJG8jjb8SwcC3nNVQQ==}
     engines: {node: '>=6.9.0'}
 
+  '@boxd-sh/sdk@0.3.9':
+    resolution: {integrity: sha512-8FkMQJ0fssG4kOqzWGB5Mr83UUFWOd/8Mn8aUrRk0/K79jg39xIk7vO0oWQtEs1fvcs1BRXLR0BTLVmRPJywPA==}
+    engines: {node: '>=20'}
+
   '@bramus/specificity@2.4.5':
     resolution: {integrity: sha512-TWjoxMCb5z1j19ZAVlGIkRkoq22F9F1+s+sTcJcw3GN+sEj/ZhWD+PPyol0feaRGZyajOA22FTCv95Ow26i6iA==}
     hasBin: true
+
+  '@bufbuild/protobuf@2.17.0':
+    resolution: {integrity: sha512-hcPkSz6D7MiTU/5VBBhK+kxaYDoOdQ6yJRFJ3kS8Nydp+VZXfg1vrpABKPNod8bXMufsVCmiUJVIKFzCzta4uw==}
 
   '@cacheable/memory@2.2.0':
     resolution: {integrity: sha512-CTLKqLItRCEixEAewD3/j9DB3/o96gpTPD4eJ1v+DGOlxZRZncRQkGYqqnAGCscYd6RNeXfGeiuCphsPtqyIfQ==}
@@ -3863,9 +3927,16 @@ snapshots:
       '@babel/helper-string-parser': 7.29.15
       '@babel/helper-validator-identifier': 7.29.17
 
+  '@boxd-sh/sdk@0.3.9':
+    dependencies:
+      '@bufbuild/protobuf': 2.17.0
+      '@grpc/grpc-js': 1.14.7
+
   '@bramus/specificity@2.4.5':
     dependencies:
       css-tree: 3.2.1
+
+  '@bufbuild/protobuf@2.17.0': {}
 
   '@cacheable/memory@2.2.0':
     dependencies:

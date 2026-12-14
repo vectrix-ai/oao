@@ -3286,12 +3286,83 @@ export const SandboxRestrictedEgressSchema = v.strictObject({
   allowedCidrs: v.optional(v.array(SandboxCidrSchema), []),
 });
 
+export const SandboxProviderTypeSchema = v.picklist(["daytona", "boxd"]);
+export type SandboxProviderType = v.InferOutput<
+  typeof SandboxProviderTypeSchema
+>;
+
+/** boxd merges saved egress rules on snapshot restore. Only boot clean images. */
+export const BOXD_MACHINE_PRESETS = [
+  { id: "bc3bf353-375d-4632-8d7c-60382b55806b", cpu: 1, memoryGiB: 4 },
+  { id: "ffc7f03d-78ea-4457-a18e-c2f7b9901b23", cpu: 2, memoryGiB: 8 },
+  { id: "cae885b3-b158-4509-9b14-7b289cc3efa9", cpu: 4, memoryGiB: 16 },
+  { id: "573dda7f-5364-4747-9836-06663464f18b", cpu: 8, memoryGiB: 32 },
+].map((preset) => ({
+  ...preset,
+  providerType: "boxd" as const,
+  name: "boxd Linux",
+  state: "active",
+  available: true,
+}));
+
+/** The only boxd cluster OAO permits for sandbox workloads. */
+export const BOXD_REGION = "fra" as const;
+
+export function boxdConfigurationError(
+  target: string | null,
+  egress: {
+    readonly allowedDomains?: readonly string[];
+    readonly allowedCidrs?: readonly string[];
+  },
+): string | undefined {
+  if (target !== null && target !== BOXD_REGION)
+    return "boxd requires the EU region Frankfurt (fra)";
+  const domains = egress.allowedDomains ?? [];
+  const cidrs = egress.allowedCidrs ?? [];
+  if (domains.length + cidrs.length > 256)
+    return "boxd supports at most 256 egress entries";
+  if (domains.some((domain) => domain === "none" || /^[0-9.]+$/u.test(domain)))
+    return "Use hostnames for boxd domains and specify addresses as public IPv4 CIDRs";
+  for (const cidr of cidrs) {
+    const [address, prefix] = cidr.split("/");
+    const octets = address?.split(".") ?? [];
+    if (
+      !prefix ||
+      !/^(?:[1-9]|[12][0-9]|3[0-2])$/u.test(prefix) ||
+      octets.length !== 4 ||
+      octets.some(
+        (value) =>
+          !/^(?:0|[1-9][0-9]{0,2})$/u.test(value) || Number(value) > 255,
+      )
+    )
+      return "boxd requires public IPv4 CIDRs";
+    const ip = octets.reduce((n, value) => n * 256 + Number(value), 0);
+    const size = 2 ** (32 - Number(prefix));
+    if (ip % size !== 0) return "Use a network address for boxd CIDRs";
+    // Reject ranges overlapping private, link-local, loopback and non-unicast addresses.
+    for (const [base, bits] of [
+      [0, 8],
+      [0x0a000000, 8],
+      [0x64400000, 10],
+      [0x7f000000, 8],
+      [0xa9fe0000, 16],
+      [0xac100000, 12],
+      [0xc0a80000, 16],
+      [0xe0000000, 3],
+    ] as const) {
+      if (ip < base + 2 ** (32 - bits) && ip + size > base)
+        return "boxd requires public IPv4 CIDRs";
+    }
+  }
+  return undefined;
+}
+
 export const ProjectSandboxProviderSchema = v.object({
   id: IdSchema,
   organizationId: IdSchema,
   key: ProjectSandboxProviderKeySchema,
   displayName: v.pipe(v.string(), v.minLength(1), v.maxLength(200)),
-  providerType: v.literal("daytona"),
+  providerType: SandboxProviderTypeSchema,
   credentialConfigured: v.literal(true),
   credentialFingerprint: v.pipe(v.string(), v.regex(/^[a-f0-9]{12}$/u)),
   credentialVersion: v.pipe(v.number(), v.integer(), v.minValue(1)),
@@ -3302,40 +3373,64 @@ export const ProjectSandboxProviderSchema = v.object({
   updatedAt: TimestampSchema,
 });
 
-/** Safe, credential-free metadata for a Daytona snapshot. */
-export const SandboxSnapshotEntrySchema = v.object({
-  id: IdSchema,
-  providerType: v.literal("daytona"),
-  name: v.pipe(v.string(), v.minLength(1), v.maxLength(300)),
-  state: v.pipe(v.string(), v.minLength(1), v.maxLength(80)),
-  available: v.boolean(),
-  imageName: v.nullable(v.pipe(v.string(), v.maxLength(500))),
-  general: v.boolean(),
-  cpu: v.pipe(v.number(), v.minValue(0)),
-  gpu: v.pipe(v.number(), v.minValue(0)),
-  memoryGiB: v.pipe(v.number(), v.minValue(0)),
-  diskGiB: v.pipe(v.number(), v.minValue(0)),
-  regionIds: v.array(v.pipe(v.string(), v.minLength(1), v.maxLength(200))),
-  sandboxClass: v.nullable(v.pipe(v.string(), v.minLength(1), v.maxLength(80))),
-  createdAt: TimestampSchema,
-  updatedAt: TimestampSchema,
-  lastUsedAt: v.nullable(TimestampSchema),
-});
-
-export const CreateProjectSandboxProviderInputSchema = v.strictObject({
-  key: ProjectSandboxProviderKeySchema,
-  displayName: v.pipe(v.string(), v.minLength(1), v.maxLength(200)),
-  providerType: v.literal("daytona"),
-  apiKey: v.pipe(v.string(), v.minLength(8), v.maxLength(4096)),
-  target: v.optional(
-    v.nullable(v.pipe(v.string(), v.minLength(1), v.maxLength(200))),
-    null,
-  ),
-  restrictedEgress: v.optional(SandboxRestrictedEgressSchema, {
-    allowedDomains: [],
-    allowedCidrs: [],
+/** Credential-free catalog entries. boxd presets have no saved disk or timestamps. */
+export const SandboxSnapshotEntrySchema = v.variant("providerType", [
+  v.object({
+    id: IdSchema,
+    providerType: v.literal("boxd"),
+    name: v.string(),
+    state: v.string(),
+    available: v.boolean(),
+    cpu: v.number(),
+    memoryGiB: v.number(),
   }),
-});
+  v.object({
+    id: IdSchema,
+    providerType: v.literal("daytona"),
+    name: v.pipe(v.string(), v.minLength(1), v.maxLength(300)),
+    state: v.pipe(v.string(), v.minLength(1), v.maxLength(80)),
+    available: v.boolean(),
+    imageName: v.nullable(v.pipe(v.string(), v.maxLength(500))),
+    general: v.boolean(),
+    cpu: v.pipe(v.number(), v.minValue(0)),
+    gpu: v.pipe(v.number(), v.minValue(0)),
+    memoryGiB: v.pipe(v.number(), v.minValue(0)),
+    diskGiB: v.pipe(v.number(), v.minValue(0)),
+    regionIds: v.array(v.pipe(v.string(), v.minLength(1), v.maxLength(200))),
+    sandboxClass: v.nullable(
+      v.pipe(v.string(), v.minLength(1), v.maxLength(80)),
+    ),
+    createdAt: TimestampSchema,
+    updatedAt: TimestampSchema,
+    lastUsedAt: v.nullable(TimestampSchema),
+  }),
+]);
+
+export const CreateProjectSandboxProviderInputSchema = v.pipe(
+  v.strictObject({
+    key: ProjectSandboxProviderKeySchema,
+    displayName: v.pipe(v.string(), v.minLength(1), v.maxLength(200)),
+    providerType: SandboxProviderTypeSchema,
+    apiKey: v.pipe(v.string(), v.minLength(8), v.maxLength(4096)),
+    target: v.optional(
+      v.nullable(v.pipe(v.string(), v.minLength(1), v.maxLength(200))),
+      null,
+    ),
+    restrictedEgress: v.optional(SandboxRestrictedEgressSchema, {
+      allowedDomains: [],
+      allowedCidrs: [],
+    }),
+  }),
+  v.check(
+    (input) =>
+      input.providerType !== "boxd" ||
+      !boxdConfigurationError(input.target, input.restrictedEgress),
+    "Invalid boxd region or egress policy",
+  ),
+  v.transform((input) =>
+    input.providerType === "boxd" ? { ...input, target: BOXD_REGION } : input,
+  ),
+);
 
 export const RotateProjectSandboxProviderCredentialInputSchema = v.strictObject(
   {
@@ -4322,18 +4417,29 @@ const BackupModelProviderSchema = v.strictObject({
   credentialFingerprint: BackupFingerprintSchema,
 });
 
-const BackupSandboxProviderSchema = v.strictObject({
-  id: IdSchema,
-  key: ProjectSandboxProviderKeySchema,
-  displayName: BackupNameSchema,
-  providerType: v.literal("daytona"),
-  target: v.nullable(v.pipe(v.string(), v.minLength(1), v.maxLength(200))),
-  restrictedEgress: v.strictObject({
-    allowedDomains: v.array(SandboxDomainSchema),
-    allowedCidrs: v.array(SandboxCidrSchema),
+const BackupSandboxProviderSchema = v.pipe(
+  v.strictObject({
+    id: IdSchema,
+    key: ProjectSandboxProviderKeySchema,
+    displayName: BackupNameSchema,
+    providerType: SandboxProviderTypeSchema,
+    target: v.nullable(v.pipe(v.string(), v.minLength(1), v.maxLength(200))),
+    restrictedEgress: v.strictObject({
+      allowedDomains: v.array(SandboxDomainSchema),
+      allowedCidrs: v.array(SandboxCidrSchema),
+    }),
+    credentialFingerprint: BackupFingerprintSchema,
   }),
-  credentialFingerprint: BackupFingerprintSchema,
-});
+  v.check(
+    (input) =>
+      input.providerType !== "boxd" ||
+      !boxdConfigurationError(input.target, input.restrictedEgress),
+    "Invalid boxd region or egress policy",
+  ),
+  v.transform((input) =>
+    input.providerType === "boxd" ? { ...input, target: BOXD_REGION } : input,
+  ),
+);
 
 const BackupStorageProviderSchema = v.strictObject({
   id: IdSchema,

@@ -9,7 +9,7 @@ description: Detailed PostgreSQL-only local MVP architecture, boundaries, state 
 
 The local MVP lets an operator define a versioned managed agent, open a session, submit a run, observe the durable model/tool loop, respond to caller-owned tool requests and approvals, and inspect historical runs in a management console after process restarts.
 
-PostgreSQL is the only application database. Runnable environments require project-scoped model and Daytona providers. Deterministic provider doubles are confined to automated tests.
+PostgreSQL is the only application database. Runnable environments require a model provider and, for sandbox-enabled agents, Daytona or boxd. Deterministic provider doubles are confined to automated tests.
 
 ## Runtime topology
 
@@ -27,7 +27,7 @@ PostgreSQL <---------------------------- Flue runtime worker
   session summaries + wake/lease queue     ManagedAgent + durable tools
   @flue/postgres canonical state                 |
         |                                         +--> OpenRouter(+EU)/OpenAI/Anthropic/xAI/Bedrock adapters
-        |                                         +--> Daytona adapter
+        |                                         +--> Daytona or boxd adapter
         +--> S3-compatible artifacts/workspaces   +--> caller tool/approval ledger
 
 OTel SDK -> optional Collector -> configured OTLP backend
@@ -50,7 +50,7 @@ OTel SDK -> optional Collector -> configured OTLP backend
     object keys. PostgreSQL keeps the immutable run manifest and
     provider/object binding, never attachment bytes or extracted text. Runtime admission
     downloads the bound object and revalidates content type, byte length, and
-    SHA-256 before copying it unchanged into Daytona. When the agent's model
+    SHA-256 before copying it unchanged into the sandbox. When the agent's model
     accepts image input, image attachments are also resized and delivered as a
     Flue `user` message with image attachments, so those copies live only in
     Flue's canonical attachment store; the admission request hash covers the
@@ -213,7 +213,8 @@ created_at ASC, id ASC`) so an interrupt jumps ahead of already-queued
 - `@oao/model-images`: image type detection and the deterministic resize and
   re-encode rules for native model image input, shared by run delivery and the
   sandbox `read` tool.
-- `@oao/sandbox-daytona`: committed Flue Daytona blueprint plus thread-workspace lifecycle, project connection resolution, capability-filtered file/shell/browser tools, durable safe tool audit, target diagnostics, and egress-policy manager.
+- `@oao/sandbox-core` owns thread workspaces, organization connection resolution, capability-filtered tools, backup orchestration, and durable tool audit.
+- `@oao/sandbox-daytona` implements Daytona snapshots and browser controls. `@oao/sandbox-boxd` implements isolated Linux presets, file and shell tools, and machine recovery.
 - `@oao/artifact-s3`: tenant-keyed S3 artifact adapter plus encrypted project storage resolution and latest-thread workspace backup records.
 - `@oao/mcp-remote`: pinned MCP client adapter plus TLS-only, DNS/IP-pinned,
   exact-origin credential egress and bounded schema/result handling.
@@ -251,19 +252,20 @@ Local development uses a deterministic development identity adapter. Hosted huma
 The runnable local topology uses a Hono REST/SSE API, a React/Vite console, and
 the Flue runtime worker. `pnpm dev:local` migrates and seeds PostgreSQL before it
 starts those three processes. Operators must configure an organization model
-provider, approve a project preset, configure Daytona, and publish an agent
-version against both.
+provider, approve a project preset, configure a sandbox provider if needed, and publish an agent version.
 
 ## Hosting posture
 
-The product is local-first. A project may store an encrypted Daytona connection
+The product is local-first. An organization may store an encrypted Daytona or boxd connection
 with an optional target preference and restricted-egress allowlist. Immutable
 agent versions select that connection by key plus a network mode and exact
 file, shell, and browser capabilities. The older deployment-wide
 `DAYTONA_API_KEY`/`DAYTONA_TARGET` path remains a compatibility fallback.
-Omitting a target uses Daytona's provider default. The MVP neither verifies nor
-claims residency. A strict placement policy, if required later, belongs in a
-deployment-policy layer with explicit verification and diagnostics.
+Daytona uses the provider default when the target is omitted. For boxd, OAO
+stores Frankfurt (`fra`), checks that Frankfurt is enabled, and verifies
+machine placement before workspace access. This check
+covers boxd machines only. Other services and account processing require
+separate residency review.
 
 The MVP publication contract accepts a single platform turn cap of 32 and rejects any other per-agent value. Runtime enforces that cap before provider calls. Each immutable agent snapshot also carries a durable product deadline; expiry aborts the Flue submission and settles the product run as `timed_out`.
 

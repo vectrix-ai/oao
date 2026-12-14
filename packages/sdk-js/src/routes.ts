@@ -33,6 +33,8 @@ export function createRoutes(apiPrefix = "/v1") {
   const api = prefixPath(apiPrefix);
   const project = (projectId: string) =>
     `${api}/projects/${segment(projectId)}`;
+  const sandboxProvider = (projectId: string, providerId: string) =>
+    `${project(projectId)}/sandbox-providers/${segment(providerId)}`;
   const run = (projectId: string, runId: string) =>
     `${project(projectId)}/runs/${segment(runId)}`;
   const toolCall = (projectId: string, toolCallId: string) =>
@@ -99,11 +101,11 @@ export function createRoutes(apiPrefix = "/v1") {
     sandboxProviders: (projectId: string) =>
       `${project(projectId)}/sandbox-providers`,
     sandboxProviderCredential: (projectId: string, providerId: string) =>
-      `${project(projectId)}/sandbox-providers/${segment(providerId)}/credential`,
+      `${sandboxProvider(projectId, providerId)}/credential`,
     sandboxProviderConfiguration: (projectId: string, providerId: string) =>
-      `${project(projectId)}/sandbox-providers/${segment(providerId)}/configuration`,
+      `${sandboxProvider(projectId, providerId)}/configuration`,
     sandboxProviderSnapshots: (projectId: string, providerId: string) =>
-      `${project(projectId)}/sandbox-providers/${segment(providerId)}/snapshots`,
+      `${sandboxProvider(projectId, providerId)}/snapshots`,
     storageProviders: (projectId: string) =>
       `${project(projectId)}/storage-providers`,
     storageProviderCredential: (projectId: string, providerId: string) =>

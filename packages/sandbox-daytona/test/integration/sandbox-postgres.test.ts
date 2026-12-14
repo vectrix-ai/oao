@@ -10,6 +10,7 @@ import {
   type S3PutObjectInput,
 } from "@oao/artifact-s3";
 import { createReadTool } from "@flue/runtime";
+import { BOXD_MACHINE_PRESETS } from "@oao/contracts";
 import { createPool, withTenantTransaction } from "@oao/db-postgres";
 import {
   OMITTED_IMAGE_DATA,
@@ -27,6 +28,8 @@ import {
   ManagedSandboxLifecycle,
   PostgresSandboxRepository,
   createManagedDaytonaFlueSandbox,
+  createProjectFlueSandbox,
+  SandboxPolicyError,
   type SandboxHandle,
 } from "../../src/index.js";
 
@@ -212,17 +215,16 @@ class WorkspaceSandboxProvider extends FakeSandboxProvider {
   }
 }
 
-test(
-  "sandbox lifecycle persists fenced commands, artifacts, and safe status events",
-  { skip: databaseUrl ? false : "DATABASE_URL is required" },
-  async () => {
-    assert.ok(databaseUrl);
-    const pool = createPool(databaseUrl);
-    try {
-      await seedTenantFixture(pool);
-      await withTenantTransaction(pool, tenant, (transaction) =>
-        transaction.query(
-          `WITH thread AS (
+async function seedSandboxRun(
+  pool: ReturnType<typeof createPool>,
+  runId: RunId,
+  threadId: ThreadId,
+  sessionId: SessionId,
+) {
+  await seedTenantFixture(pool);
+  await withTenantTransaction(pool, tenant, (transaction) =>
+    transaction.query(
+      `WITH thread AS (
              INSERT INTO oao.threads (organization_id,project_id,id,title)
              VALUES ($1,$2,$4,'Sandbox integration')
              ON CONFLICT DO NOTHING
@@ -235,19 +237,125 @@ test(
            INSERT INTO oao.runs (
              organization_id,project_id,id,thread_id,session_id,agent_version_id,
              created_by_principal_id,idempotency_key
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,'sandbox-integration')
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
            ON CONFLICT DO NOTHING`,
+      [
+        tenant.organizationId,
+        tenant.projectId,
+        runId,
+        threadId,
+        sessionId,
+        "00000000-0000-4000-8000-000000000005",
+        "00000000-0000-4000-8000-000000000003",
+        runId,
+      ],
+    ),
+  );
+}
+
+test(
+  "a stored boxd connection opens a managed Frankfurt workspace",
+  { skip: databaseUrl ? false : "DATABASE_URL is required" },
+  async () => {
+    assert.ok(databaseUrl);
+    const pool = createPool(databaseUrl);
+    const runId = "00000000-0000-4000-8000-000000000313" as RunId;
+    const threadId = "00000000-0000-4000-8000-000000000314" as ThreadId;
+    const sessionId = "00000000-0000-4000-8000-000000000315" as SessionId;
+    try {
+      await seedSandboxRun(pool, runId, threadId, sessionId);
+      const providerId = "00000000-0000-4000-8000-000000000316";
+      const credentialCipher = new ProviderCredentialCipher(
+        Buffer.alloc(32, 3),
+      );
+      const encrypted = credentialCipher.encrypt("synthetic-boxd-key", {
+        organizationId: tenant.organizationId,
+        providerId,
+        providerType: "boxd",
+        keyVersion: 1,
+      });
+      await withTenantTransaction(pool, tenant, (tx) =>
+        tx.query(
+          `INSERT INTO oao.project_sandbox_providers (
+          organization_id,id,provider_key,display_name,provider_type,target,
+          encrypted_api_key,encryption_nonce,encryption_tag,encryption_key_version,
+          credential_fingerprint,created_by_principal_id
+        ) VALUES ($1,$2,'test-boxd','Test boxd','boxd','fra',$3,$4,$5,$6,$7,$8)`,
           [
             tenant.organizationId,
-            tenant.projectId,
-            runId,
-            threadId,
-            sessionId,
-            "00000000-0000-4000-8000-000000000005",
+            providerId,
+            encrypted.ciphertext,
+            encrypted.nonce,
+            encrypted.tag,
+            encrypted.keyVersion,
+            encrypted.fingerprint,
             "00000000-0000-4000-8000-000000000003",
           ],
         ),
       );
+      class TestBoxdProvider extends FakeSandboxProvider {
+        readonly providerType = "boxd" as const;
+        frankfurtEnabled = false;
+        override async create(
+          input: Parameters<FakeSandboxProvider["create"]>[0],
+        ) {
+          if (!this.frankfurtEnabled) {
+            throw new SandboxPolicyError("Frankfurt must be enabled");
+          }
+          return super.create(input);
+        }
+      }
+      const provider = new TestBoxdProvider();
+      const factory = createProjectFlueSandbox({
+        ...tenant,
+        pool,
+        runId,
+        threadId,
+        sessionId,
+        credentialCipher,
+        providerKey: "test-boxd",
+        snapshotId: BOXD_MACHINE_PRESETS[0]!.id,
+        network: "none",
+        capabilities: ["filesystem_read", "filesystem_write"],
+        resolveProvider(type, options) {
+          assert.equal(type, "boxd");
+          assert.equal(options.apiKey, "synthetic-boxd-key");
+          assert.equal(options.target, "fra");
+          return provider;
+        },
+      });
+      await assert.rejects(
+        factory.createSandbox({ id: "boxd" }),
+        /Frankfurt must be enabled/u,
+      );
+      provider.frankfurtEnabled = true;
+      const sandbox = await factory.createSandbox({ id: "boxd" });
+      await sandbox.writeFile("check.txt", "ok");
+      assert.equal(await sandbox.readFile("check.txt"), "ok");
+      const instances = await withTenantTransaction(pool, tenant, (tx) =>
+        tx.query(
+          `SELECT provider, provider_target, state FROM oao.sandbox_instances
+          WHERE organization_id=$1 AND project_id=$2 AND run_id=$3`,
+          [tenant.organizationId, tenant.projectId, runId],
+        ),
+      );
+      assert.deepEqual(instances.rows, [
+        { provider: "boxd", provider_target: "fra", state: "running" },
+      ]);
+    } finally {
+      await pool.end();
+    }
+  },
+);
+
+test(
+  "sandbox lifecycle persists fenced commands, artifacts, and safe status events",
+  { skip: databaseUrl ? false : "DATABASE_URL is required" },
+  async () => {
+    assert.ok(databaseUrl);
+    const pool = createPool(databaseUrl);
+    try {
+      await seedSandboxRun(pool, runId, threadId, sessionId);
       const manager = new ManagedSandboxLifecycle(
         new PostgresSandboxRepository(pool),
         new FailOnceSandboxProvider(),

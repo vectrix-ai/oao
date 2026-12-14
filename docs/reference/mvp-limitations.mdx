@@ -40,7 +40,7 @@ and should shape integrations:
   fills new or empty projects and needs every connection's key again; it does
   not merge into or overwrite existing configuration. The whole file is sent in
   one request, so very large Skill packages make for large backups. Restored
-  agents keep their Daytona snapshot IDs.
+  agents keep their snapshot or preset IDs.
 - **One run executes at a time per session thread.** Submit the next turn only
   after the latest run is completed, failed, cancelled, or timed out.
 - **Harness Operations inherit the entire parent capability catalog.** An Agent
@@ -63,7 +63,7 @@ and should shape integrations:
   refuse a child publication that breaks a following coordinator's sandbox
   match; new sessions of that coordinator fail with `409` until a compatible
   coordinator version is published or the delegate is pinned.
-  OAO creates persistent child sessions and shares the root Daytona workspace,
+  OAO creates persistent child sessions and shares the root sandbox workspace,
   but it does not dynamically discover agents, mutate a published roster,
   merge child conversation histories, move a child to another workspace, or
   distribute orchestration across different sandbox providers. Parallel child
@@ -73,7 +73,7 @@ and should shape integrations:
   to 128 resources, 5 MiB per resource, and 10 MiB total expanded content.
   There is no archive, Git registry, object-storage upload, cross-project
   sharing, signature service, or automatic remote update workflow. Skills are
-  not materialized into Daytona workspaces; Flue reads verified resources from
+  not materialized into sandbox workspaces; Flue reads verified resources from
   the runtime registry. Files under `scripts/` are never run automatically,
   and `allowedTools` is informational rather than a policy control. Skills can
   be disabled (reversible) or removed, but removal archives rather than
@@ -82,7 +82,7 @@ and should shape integrations:
 - **Runtime execution requires a configured model provider.** Add an
   organization-shared OpenRouter, OpenRouter EU, OpenAI, Anthropic, xAI, or Amazon Bedrock provider connection
   and approve a project preset before publishing an executable agent version.
-  Daytona is required only for sandbox-enabled versions, and S3-compatible
+  A Daytona or boxd connection is required only for sandbox-enabled versions, and S3-compatible
   storage is required only for run files and workspace backups. Test doubles
   are not selectable in the API or console.
 - **Model presets are append-only.** A `project:admin` principal can approve a
@@ -142,7 +142,7 @@ and should shape integrations:
   OAO bounds and validates them but cannot prove they are free of prompt
   injection.
 - **Workspace backup stores only the latest archive per thread.** OAO backs up
-  the active Daytona workdir to the configured S3-compatible provider, but
+  the active sandbox workdir to the configured S3-compatible provider, but
   historical rollback requires bucket versioning and there is no generation
   browser. The 512 MiB compressed and 2 GiB expanded limits are enforced.
   Archive objects rely on provider-side encryption; OAO does not add
@@ -165,6 +165,7 @@ and should shape integrations:
 - **OpenAI preset text format is plain text only.** The preset stores the
   Responses `text.format` choice, but JSON Schema authoring and structured
   output validation are not part of this control yet.
+- **[boxd](/sandboxes/boxd) supports clean Linux presets and file and shell tools.** Saved boxd snapshots, browser tools, private ranges, and IPv6 allowlists are unsupported. OAO runs boxd sandboxes in Frankfurt and verifies machine placement. Other regions can remain enabled. Account and billing processing can occur outside the EU.
 - **Daytona target selection is not an EU-residency guarantee.** Strict EU
   controls and evidence are deferred beyond the MVP.
 - **Daytona browser tools require Chromium in the sandbox image.** The runtime

@@ -1,0 +1,29 @@
+{
+  "name": "@oao/sandbox-core",
+  "version": "0.22.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "lint": "eslint src test",
+    "test": "node --import tsx --test test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@earendil-works/pi-ai": "1.8.0",
+    "@flue/runtime": "2.3.1",
+    "@oao/artifact-s3": "workspace:*",
+    "@oao/contracts": "workspace:*",
+    "@oao/db-postgres": "workspace:*",
+    "@oao/domain": "workspace:*",
+    "@oao/model-images": "workspace:*",
+    "@oao/provider-credentials": "workspace:*",
+    "typebox": "1.4.7"
+  }
+}

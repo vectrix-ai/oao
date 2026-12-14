@@ -25,7 +25,7 @@ The default URLs are:
 - Console: `http://127.0.0.1:8080`
 - Direct API: `http://127.0.0.1:3000/v1`
 
-Runtime execution requires a configured project model preset. A Daytona
+Runtime execution requires a configured project model preset. A Daytona or boxd
 connection is required only when the published version enables a sandbox.
 There is no selectable fake model or sandbox profile.
 
@@ -108,8 +108,8 @@ cookies.
   <Step title="Create the definition">
     Open **Agents**, select **Create agent**, enter a name and optional
     description, and choose an approved model preset. You can also enable the
-    sandbox, choose a configured organization Daytona connection, select its network
-    policy, optionally select an active Daytona snapshot, select exact tool
+    sandbox, choose an organization sandbox connection, select its network
+    policy, select a Daytona snapshot or boxd preset, select exact tool
     capabilities, and attach active Skill versions before submitting the form.
 
     The console publishes version 1 with this initial configuration:
@@ -139,8 +139,8 @@ cookies.
     ```
 
     The form selects the first available provider-backed project preset. The
-    sandbox starts disabled and does not require a Daytona connection until you
-    enable it; when enabled, the form selects the first available Daytona
+    sandbox starts disabled and does not require a sandbox connection until you
+    enable it; when enabled, the form selects the first available sandbox
     connection. The picker searches every preset returned by
     `GET /projects/{projectId}/model-presets`, showing the preset key and
     whether it is a deployment or project preset, and leaves an unavailable
@@ -840,21 +840,21 @@ adapter to the agent:
 }
 ```
 
-`provider` is the key of an organization Daytona connection, such as
+`provider` is the key of an organization sandbox connection, such as
 `daytona-primary`.
 `snapshotId` is required when the sandbox is enabled and must be an active
-snapshot UUID returned by that provider's snapshot discovery route. The
+snapshot or preset UUID returned by that provider's snapshot discovery route. The
 selected UUID is immutable version data. OAO does not provide an image fallback.
 `network: "none"` blocks external egress. `restricted` uses that connection's
 domain/CIDR allowlist and is rejected at publication when the allowlist is
 empty. Capabilities map to tools as follows: `filesystem_read` adds `read`;
 `filesystem_write` adds `write` and `edit`; `shell` adds `bash`, `grep`, and
-`glob`; and `browser` adds `browser_navigate`, `browser_snapshot`, and
+`glob`; and on Daytona `browser` adds `browser_navigate`, `browser_snapshot`, and
 `browser_interact`.
 
 The selected provider, snapshot, network policy, and capabilities are immutable
-version data. The API key, target, and allowlist remain mutable project
-connection configuration. See [Daytona sandboxes](/sandboxes/daytona).
+version data. The API key, target, and allowlist remain mutable organization
+connection configuration. See [Daytona](/sandboxes/daytona) and [boxd](/sandboxes/boxd).
 
 When a coordinator version has delegates, its sandbox enabled state, provider,
 snapshot, and network policy must match every selected child version because
@@ -866,7 +866,7 @@ See [Change the sandbox of a followed
 agent](/concepts/multi-agent-orchestration#change-the-sandbox-of-a-followed-agent).
 
 The publication contract does not expose arbitrary CPU, memory, disk, image, or
-target selection. Those settings come from the selected Daytona snapshot.
+target selection. Those settings come from the selected Daytona snapshot or boxd preset.
 
 ## Create and continue a session through the API
 
@@ -1067,7 +1067,7 @@ Open a session and use:
   Skills and delegates that follow the latest version show the exact version
   the session resolved.
   Files present in the latest persistent workspace backup can be downloaded
-  through the secured Files API without reopening the Daytona sandbox.
+  through the secured Files API without reopening the sandbox.
 - The sessions overview and compact session facts for the latest run's elapsed
   time. The overview boxes active timers in a red live status badge with a play
   icon, and the detail view colors its active counter red as well. The timer

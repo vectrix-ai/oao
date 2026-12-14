@@ -36,6 +36,7 @@
     "@oao/mcp-server": "workspace:*",
     "@oao/models-openrouter": "workspace:*",
     "@oao/provider-credentials": "workspace:*",
+    "@oao/sandbox-boxd": "workspace:*",
     "@oao/sandbox-daytona": "workspace:*",
     "@oao/sdk-js": "workspace:*",
     "hono": "4.13.23",

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+
 import test from "node:test";
 import type {
   OrganizationId,
@@ -31,23 +31,6 @@ const tenant = {
   organizationId: "00000000-0000-4000-8000-000000000001" as OrganizationId,
   projectId: "00000000-0000-4000-8000-000000000002" as ProjectId,
 } as const;
-
-test("project Daytona credentials use the encrypted provider schema", async () => {
-  const source = await readFile(
-    new URL("../src/index.ts", import.meta.url),
-    "utf8",
-  );
-  assert.match(
-    source,
-    /SELECT id,provider_type,encrypted_api_key,encryption_nonce,\s+encryption_tag,encryption_key_version,target,restricted_egress/u,
-  );
-  assert.doesNotMatch(
-    source,
-    /credential_(?:ciphertext|nonce|tag|key_version)/u,
-  );
-  assert.doesNotMatch(source, /DEFAULT_DAYTONA_IMAGE/u);
-  assert.doesNotMatch(source, /flue-daytona:2\.0\.3/u);
-});
 
 test("dead Daytona builds are never reused during recovery", () => {
   assert.equal(daytonaSandboxRecoveryAction("build_failed"), "skip");

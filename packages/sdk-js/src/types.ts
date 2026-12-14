@@ -51,6 +51,7 @@ import type {
   SessionWorkspaceFile,
   SessionWorkspaceFileList,
   SandboxSnapshotEntry,
+  SandboxProviderType,
   Run,
   Session,
   SessionResolvedAgentVersion,
@@ -138,6 +139,7 @@ export type {
   SessionWorkspaceFile,
   SessionWorkspaceFileList,
   SandboxSnapshotEntry,
+  SandboxProviderType,
   Run,
   Session,
   SessionResolvedAgentVersion,
@@ -599,7 +601,7 @@ export interface RotateProjectModelProviderCredentialInput {
 export interface CreateProjectSandboxProviderInput {
   readonly key: string;
   readonly displayName: string;
-  readonly providerType: "daytona";
+  readonly providerType: SandboxProviderType;
   readonly apiKey: string;
   readonly target?: string | null;
   readonly restrictedEgress?: {
@@ -703,7 +705,7 @@ export interface SandboxProviderPage extends Page<ProjectSandboxProvider> {
 export interface SandboxSnapshotList {
   readonly data: readonly SandboxSnapshotEntry[];
   readonly providerId: string;
-  readonly providerType: "daytona";
+  readonly providerType: SandboxProviderType;
 }
 
 export interface CreateProjectStorageProviderInput {

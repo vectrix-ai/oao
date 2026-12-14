@@ -191,7 +191,7 @@ export interface CreateModelProviderInput {
 export interface CreateSandboxProviderInput {
   readonly key: string;
   readonly displayName: string;
-  readonly providerType: "daytona";
+  readonly providerType: ProjectSandboxProvider["providerType"];
   readonly apiKey: string;
   readonly target: string | null;
   readonly restrictedEgress: {
@@ -216,7 +216,7 @@ export interface SandboxProviderList {
 export interface SandboxSnapshotList {
   readonly data: readonly SandboxSnapshotEntry[];
   readonly providerId: string;
-  readonly providerType: "daytona";
+  readonly providerType: ProjectSandboxProvider["providerType"];
 }
 
 export interface EventWebhookList {

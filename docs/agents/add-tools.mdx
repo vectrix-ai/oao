@@ -14,7 +14,7 @@ agent-version editor and the publication API.
 | ---------------- | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | Caller tools     | `config.tools` with `owner: "caller"`   | Your application, through durable claim/result work items                                                                    |
 | Platform tools   | `config.tools` with `owner: "platform"` | A handler registered in the runtime worker                                                                                   |
-| Sandbox tools    | `config.sandbox.capabilities`           | The Daytona sandbox (`read`, `write`, `bash`, browser tools, and so on)                                                      |
+| Sandbox tools    | `config.sandbox.capabilities`           | Daytona or boxd (browser tools require Daytona)                                                                              |
 | MCP tools        | `config.mcpBindings`                    | A remote HTTPS MCP server through an immutable restricted toolset                                                            |
 | Delegation tools | `config.delegates`                      | The platform; `delegate_agent` and `message_agent` are added for you                                                         |
 | OAO tools        | `config.oaoTools`                       | The OAO API, as the run's creator; see [Manage OAO through MCP](/integrations/oao-mcp-server#let-oao-agents-use-these-tools) |
@@ -54,7 +54,8 @@ bindings.
   enable the sandbox and select exact capabilities: `filesystem_read` adds
   `read`; `filesystem_write` adds `write` and `edit`; `shell` adds `bash`,
   `grep`, and `glob`; `browser` adds `browser_navigate`, `browser_snapshot`, and
-  `browser_interact`. See [Daytona sandboxes](/sandboxes/daytona).
+  `browser_interact`. Browser tools require [Daytona](/sandboxes/daytona).
+  [boxd](/sandboxes/boxd) supports file and shell tools.
 </Step>
 
 <Step title="Bind MCP toolsets">

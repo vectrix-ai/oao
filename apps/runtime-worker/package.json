@@ -23,6 +23,8 @@
     "@oao/provider-credentials": "workspace:*",
     "@oao/queue-postgres": "workspace:*",
     "@oao/runtime-flue": "workspace:*",
+    "@oao/sandbox-boxd": "workspace:*",
+    "@oao/sandbox-core": "workspace:*",
     "@oao/sandbox-daytona": "workspace:*",
     "@oao/tool-broker": "workspace:*",
     "hono": "4.13.23"
