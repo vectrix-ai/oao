@@ -377,6 +377,8 @@ export interface AgentVersionConfig {
     readonly enabled: boolean;
     readonly provider: string;
     readonly snapshotId?: string;
+    /** Omit for provider defaults. Zero deletes after settlement and verified backup. */
+    readonly retentionMinutes?: number;
     readonly network: "none" | "restricted";
     readonly capabilities: readonly (
       "filesystem_read" | "filesystem_write" | "shell" | "browser"

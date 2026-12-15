@@ -115,8 +115,11 @@ for hostname matching and DNS behavior.
 OAO looks up a machine using a hash of the thread workspace identity. It checks
 the machine's identity, isolation, and egress before reuse. A policy mismatch
 fails the run. Start a new thread after changing network settings.
-OAO requests auto-suspend after 900 seconds and auto-destroy after 3,600
-seconds of inactivity. Provider charges and storage limits apply.
+By default OAO requests auto-suspend after 900 seconds and auto-destroy after
+3,600 seconds of inactivity. With [custom sandbox retention](/storage/workspace-backups#sandbox-retention),
+OAO keeps auto-suspend, disables native auto-destroy and deletes the specific
+machine in its original region after verifying its backup. Suspended and
+hibernated machines still use disk. Provider charges and storage limits apply.
 
 Files under `/home/boxd/workspace` can be saved to
 [workspace backups](/storage/workspace-backups). Set up default storage before

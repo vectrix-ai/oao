@@ -1929,7 +1929,7 @@ export class HttpConsoleApi implements ConsoleApi {
       body: JSON.stringify({
         name: input.name,
         description: input.description,
-        config: input.initialConfig,
+        initialConfig: input.initialConfig,
       }),
     });
     return (await this.getAgent(created.id)) as AgentSummary;

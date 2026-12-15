@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import { Daytona, SandboxState } from "@daytona/sdk";
+import { Daytona, DaytonaNotFoundError, SandboxState } from "@daytona/sdk";
 import type { Sandbox as DaytonaSandbox } from "@daytona/sdk";
 import type { Sandbox } from "@flue/runtime";
 import type { WorkspaceBackupFile } from "@oao/artifact-s3";
@@ -16,6 +16,7 @@ import {
   MAX_WORKSPACE_MANIFEST_FILES,
   MAX_WORKSPACE_MANIFEST_DEPTH,
   composeSandboxTools,
+  safeSandboxError,
   throwIfAborted,
 } from "@oao/sandbox-core";
 export * from "@oao/sandbox-core";
@@ -95,7 +96,8 @@ export function daytonaSandboxRecoveryAction(
   if (state === SandboxState.BUILD_FAILED || state === SandboxState.DESTROYED)
     return "skip";
   if (state === SandboxState.ERROR) return "recover";
-  if (state === SandboxState.STOPPED) return "start";
+  if (state === SandboxState.STOPPED || state === SandboxState.ARCHIVED)
+    return "start";
   return "reuse";
 }
 
@@ -237,22 +239,38 @@ class DaytonaBrowserController implements SandboxBrowserController {
 
 export class DaytonaManagedProvider implements FlueSandboxProviderPort {
   readonly providerType = "daytona";
-  readonly #client: Daytona;
+  readonly #client: Pick<Daytona, "list" | "get" | "create">;
 
-  constructor(input: { readonly apiKey: string; readonly target?: string }) {
+  constructor(
+    input: { readonly apiKey: string; readonly target?: string },
+    client?: Pick<Daytona, "list" | "get" | "create">,
+  ) {
     if (!input.apiKey)
       throw new Error("DAYTONA_API_KEY is required for hosted sandboxes");
     const clientOptions = {
       apiKey: input.apiKey,
       ...(input.target ? { target: input.target } : {}),
     } as ConstructorParameters<typeof Daytona>[0];
-    this.#client = new Daytona(clientOptions);
+    this.#client = client ?? new Daytona(clientOptions);
   }
 
-  async findByCreationKey(key: string): Promise<SandboxHandle | undefined> {
+  async findByCreationKey(
+    key: string,
+    _policy?: SandboxEgressPolicy,
+    _snapshotId?: string,
+    purpose: "use" | "retire" = "use",
+  ): Promise<SandboxHandle | undefined> {
+    let orphan: SandboxHandle | undefined;
     for await (const sandbox of this.#client.list({
       labels: { oaoCreationKey: key },
     })) {
+      if (purpose === "retire") {
+        if (sandbox.state === SandboxState.DESTROYED) continue;
+        if (orphan || sandbox.labels.oaoCreationKey !== key)
+          throw new Error("Ambiguous Daytona workspace");
+        orphan = this.wrap(sandbox);
+        continue;
+      }
       const action = daytonaSandboxRecoveryAction(sandbox.state);
       if (action === "skip") continue;
       if (action === "recover") {
@@ -266,11 +284,12 @@ export class DaytonaManagedProvider implements FlueSandboxProviderPort {
       }
       return this.wrap(sandbox);
     }
-    return undefined;
+    return orphan;
   }
 
   async create(input: {
     readonly creationKey: string;
+    readonly retentionMinutes?: number;
     readonly snapshotId: string;
     readonly targetPreference?: string;
     readonly egress: SandboxEgressPolicy;
@@ -285,7 +304,7 @@ export class DaytonaManagedProvider implements FlueSandboxProviderPort {
         ? { networkAllowList: input.egress.allowedCidrs.join(",") }
         : {}),
       autoStopInterval: 15,
-      autoDeleteInterval: 60,
+      autoDeleteInterval: input.retentionMinutes === undefined ? 60 : -1,
     };
     const sandbox = await this.#client.create({
       ...options,
@@ -314,6 +333,33 @@ export class DaytonaManagedProvider implements FlueSandboxProviderPort {
 
   async stop(sandbox: SandboxHandle): Promise<void> {
     await this.native(sandbox).stop();
+  }
+
+  async isMissing(providerRef: string) {
+    try {
+      return (
+        (await this.#client.get(providerRef)).state === SandboxState.DESTROYED
+      );
+    } catch (error) {
+      if (error instanceof DaytonaNotFoundError) return true;
+      throw safeSandboxError(error, "Daytona sandbox lookup failed");
+    }
+  }
+
+  async destroy(providerRef: string, creationKey: string) {
+    try {
+      const sandbox = await this.#client.get(providerRef);
+      if (
+        sandbox.id !== providerRef ||
+        sandbox.labels.oaoCreationKey !== creationKey
+      )
+        throw new Error("Sandbox identity mismatch");
+      if (sandbox.state !== SandboxState.DESTROYED)
+        await sandbox.delete(60, true);
+    } catch (error) {
+      if (!(error instanceof DaytonaNotFoundError))
+        throw safeSandboxError(error, "Daytona sandbox deletion failed");
+    }
   }
 
   async captureWorkspace(sandbox: SandboxHandle): Promise<Uint8Array> {

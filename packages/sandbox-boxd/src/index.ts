@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { posix } from "node:path";
-import { Boxd, Machine, type Machines } from "@boxd-sh/sdk";
+import { Boxd, Machine, NotFoundError, type Machines } from "@boxd-sh/sdk";
 import {
   sandboxFromDriver,
   type SandboxDriver,
@@ -273,6 +273,7 @@ export class BoxdManagedProvider implements FlueSandboxProviderPort {
     key: string,
     policy: SandboxEgressPolicy,
     preset: string,
+    purpose: "use" | "retire" = "use",
   ) {
     return this.#run(async (m, sdk) => {
       const matches =
@@ -287,6 +288,12 @@ export class BoxdManagedProvider implements FlueSandboxProviderPort {
       if (matches.length !== 1)
         throw new SandboxPolicyError("Ambiguous boxd workspace");
       const machine = matches[0]!;
+      if (purpose === "retire") {
+        assertMachineRegion(machine, this.#region);
+        if (machine.labels["oao-workspace"] !== identity(key).hash)
+          throw new SandboxPolicyError("boxd workspace identity mismatch");
+        return { providerRef: machine.id, target: this.#region };
+      }
       checkMachine(machine, key, policy, preset, this.#region);
       await assertCleanAccount(sdk);
       await requirePrivateProxy(m, machine.id);
@@ -344,7 +351,7 @@ export class BoxdManagedProvider implements FlueSandboxProviderPort {
         config: {
           ssh: false,
           autoSuspendTimeout: 900,
-          autoDestroyTimeout: 3600,
+          autoDestroyTimeout: input.retentionMinutes === undefined ? 3600 : 0,
         },
       });
       try {
@@ -360,6 +367,34 @@ export class BoxdManagedProvider implements FlueSandboxProviderPort {
       } catch (error) {
         await m.delete(machine.id).catch(() => undefined);
         throw error;
+      }
+    });
+  }
+  async isMissing(providerRef: string) {
+    return this.#run(async (machines) => {
+      try {
+        const machine = await machines.get(providerRef);
+        assertMachineRegion(machine, this.#region);
+        return machine.status === "destroyed";
+      } catch (error) {
+        if (error instanceof NotFoundError) return true;
+        throw error;
+      }
+    });
+  }
+  async destroy(providerRef: string, creationKey: string) {
+    await this.#run(async (machines) => {
+      try {
+        const machine = await machines.get(providerRef);
+        assertMachineRegion(machine, this.#region);
+        if (
+          machine.id !== providerRef ||
+          machine.labels["oao-workspace"] !== identity(creationKey).hash
+        )
+          throw new SandboxPolicyError("boxd workspace identity mismatch");
+        if (machine.status !== "destroyed") await machines.delete(providerRef);
+      } catch (error) {
+        if (!(error instanceof NotFoundError)) throw error;
       }
     });
   }

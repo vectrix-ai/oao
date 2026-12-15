@@ -24,6 +24,7 @@ import {
   tenantArtifactObjectKey,
   tenantArtifactRootPrefix,
   workspaceBackupManifestObjectKey,
+  verifyWorkspaceArchive,
   type S3ListObjectsInput,
   type S3ObjectClient,
   type S3PutObjectInput,
@@ -85,6 +86,8 @@ test("workspace backup files are extracted from gzip archives in memory", async 
     chunks.push(Buffer.from(value));
   }
   const archive = Buffer.concat(chunks);
+  await verifyWorkspaceArchive(archive);
+  await assert.rejects(verifyWorkspaceArchive(archive.subarray(0, -5)));
   const file = {
     name: "result.csv",
     path: "output/result.csv",

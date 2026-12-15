@@ -46,7 +46,7 @@ documentation](https://www.daytona.io/docs/en/snapshots/) for their lifecycle
 and contents.
 
 Coordinator and child-agent versions that share a workspace must select the
-same sandbox enabled state, provider, snapshot, and network policy. Changing
+same sandbox enabled state, provider, snapshot, network policy and retention. Changing
 one of those fields can therefore make an already-selected delegate
 incompatible. Publish a matching child version and select it, or use **Remove
 incompatible delegate(s)** in the coordinator editor before publishing the new
@@ -115,6 +115,14 @@ workdir and archives it at the awaited agent-finish seam. If Daytona has deleted
 the thread sandbox, the runtime creates a replacement and restores the verified
 archive into its workdir before exposing tools. See
 [Workspace backups](/storage/workspace-backups).
+
+## Retention
+
+By default OAO requests [Daytona auto-stop and auto-delete](https://www.daytona.io/docs/en/sandboxes/)
+after 15 idle minutes and 60 continuously stopped minutes respectively.
+Stopping can leave the disk allocated. With [custom sandbox retention](/storage/workspace-backups#sandbox-retention),
+OAO disables native auto-delete, keeps auto-stop and deletes the specific
+sandbox after verifying its backup. The connection must allow deletion.
 
 ## Network policy
 

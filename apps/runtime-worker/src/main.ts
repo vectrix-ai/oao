@@ -2,6 +2,7 @@ import { serve } from "@hono/node-server";
 import {
   ProjectArtifactStoreResolver,
   ProjectWorkspaceBackupResolver,
+  type S3ObjectClient,
 } from "@oao/artifact-s3";
 import type { ServerType } from "@hono/node-server";
 import { randomUUID } from "node:crypto";
@@ -68,6 +69,7 @@ import {
 import {
   createManagedFlueSandbox,
   createProjectFlueSandbox,
+  startSandboxRetention,
   type FlueSandboxProviderPort,
 } from "@oao/sandbox-core";
 import { DaytonaManagedProvider } from "@oao/sandbox-daytona";
@@ -95,6 +97,8 @@ export async function startRuntimeWorker(input: {
   readonly listen?: boolean;
   readonly port?: number;
   readonly daytonaProvider?: FlueSandboxProviderPort;
+  /** Tests may substitute an in-memory object client for workspace storage. */
+  readonly workspaceBackupClient?: S3ObjectClient;
   readonly fakeResponses?: readonly FauxResponseStep[];
   /** Short deadlines for deterministic timeout tests; never applied to hosted providers. */
   readonly fakeModelCallTimeoutMs?: number;
@@ -217,9 +221,21 @@ export async function startRuntimeWorker(input: {
   const credentialCipher = env.OAO_CREDENTIAL_ENCRYPTION_KEY
     ? ProviderCredentialCipher.fromBase64(env.OAO_CREDENTIAL_ENCRYPTION_KEY)
     : undefined;
+  const backupClient = input.workspaceBackupClient;
   const workspaceBackupResolver = credentialCipher
-    ? new ProjectWorkspaceBackupResolver(pool, credentialCipher)
+    ? new ProjectWorkspaceBackupResolver(
+        pool,
+        credentialCipher,
+        backupClient ? () => backupClient : undefined,
+      )
     : undefined;
+  const resolveSandboxProvider = (
+    type: "daytona" | "boxd",
+    options: { apiKey: string; target?: string },
+  ) =>
+    type === "daytona"
+      ? (input.daytonaProvider ?? new DaytonaManagedProvider(options))
+      : new BoxdManagedProvider(options);
   const runFileStorage =
     input.runFileStorage ??
     (credentialCipher
@@ -298,7 +314,7 @@ export async function startRuntimeWorker(input: {
             "The local-fake sandbox is no longer supported; publish a new agent version with a configured provider",
           );
         }
-        if (input.daytonaProvider)
+        if (input.daytonaProvider && sandbox.retentionMinutes === undefined)
           return createManagedFlueSandbox({
             pool,
             provider: input.daytonaProvider,
@@ -326,14 +342,16 @@ export async function startRuntimeWorker(input: {
           );
         return createProjectFlueSandbox({
           resolveProvider(type, options, capabilities) {
-            if (type === "daytona") return new DaytonaManagedProvider(options);
-            if (capabilities.includes("browser"))
+            if (type === "boxd" && capabilities.includes("browser"))
               throw new Error("boxd does not support the browser capability");
-            return new BoxdManagedProvider(options);
+            return resolveSandboxProvider(type, options);
           },
           pool,
           credentialCipher,
           providerKey: sandbox.provider,
+          ...(sandbox.retentionMinutes === undefined
+            ? {}
+            : { retentionMinutes: sandbox.retentionMinutes }),
           organizationId: initial.organizationId as OrganizationId,
           projectId: initial.projectId as ProjectId,
           runId: delivery.runId as RunId,
@@ -408,6 +426,17 @@ export async function startRuntimeWorker(input: {
       ? createEventWebhookDispatcher(pool, credentialCipher, productWakes, env)
       : undefined;
   webhookDispatcher?.start();
+  const retention =
+    input.backgroundWakes !== false &&
+    credentialCipher &&
+    workspaceBackupResolver
+      ? startSandboxRetention({
+          pool,
+          credentialCipher,
+          workspaceBackupResolver,
+          resolveProvider: resolveSandboxProvider,
+        })
+      : undefined;
 
   let ready = true;
   let server: ServerType | undefined;
@@ -457,6 +486,7 @@ export async function startRuntimeWorker(input: {
     // to submit to it.
     await wakeWorker.stop({ graceMilliseconds: Number.POSITIVE_INFINITY });
     await runtimeWakes.close();
+    await retention?.stop();
     await webhookDispatcher?.stop();
     await productWakes.close();
     await projection.stop();
@@ -483,6 +513,7 @@ export async function startRuntimeWorker(input: {
       await runtimeWakes.close();
       // An interrupted delivery keeps its batch; the lease expires and another
       // worker resends it under the same webhook-id.
+      await retention?.stop();
       await webhookDispatcher?.stop();
       await productWakes.close();
       await projection.stop();

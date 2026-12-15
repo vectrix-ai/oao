@@ -24,7 +24,12 @@ import type {
 } from "@oao/artifact-s3";
 import type { SandboxCapability, SandboxProviderType } from "@oao/contracts";
 import { DEFAULT_SANDBOX_CAPABILITIES } from "@oao/contracts";
-import type { PgPool, Queryable, TenantContext } from "@oao/db-postgres";
+import type {
+  PgPool,
+  PgClient,
+  Queryable,
+  TenantContext,
+} from "@oao/db-postgres";
 import { withTenantTransaction } from "@oao/db-postgres";
 import type { PublicValue, RunId, SessionId, ThreadId } from "@oao/domain";
 import {
@@ -39,6 +44,14 @@ import {
   prepareModelImage,
 } from "@oao/model-images";
 import type { ProviderCredentialCipher } from "@oao/provider-credentials";
+import {
+  captureBackup,
+  lockRetainedWorkspace,
+  persistRetainedWorkspace,
+  providerCreationKey,
+  type BackupResolver,
+} from "./retention.js";
+export { startSandboxRetention, releaseDueSandboxes } from "./retention.js";
 export const MAX_WORKSPACE_ARCHIVE_BYTES = 512 * 1024 * 1024;
 export const MAX_EXPANDED_WORKSPACE_BYTES = 2 * 1024 * 1024 * 1024;
 export const MAX_WORKSPACE_MANIFEST_FILES = 10_000;
@@ -155,9 +168,11 @@ export interface SandboxProviderPort {
     key: string,
     policy: SandboxEgressPolicy,
     snapshotId: string,
+    purpose?: "use" | "retire",
   ): Promise<SandboxHandle | undefined>;
   create(input: {
     readonly creationKey: string;
+    readonly retentionMinutes?: number;
     readonly snapshotId: string;
     readonly targetPreference?: string;
     readonly egress: SandboxEgressPolicy;
@@ -168,6 +183,10 @@ export interface SandboxProviderPort {
     readonly timeoutMs: number;
   }): Promise<{ readonly exitCode: number; readonly redactedOutput: string }>;
   stop(sandbox: SandboxHandle): Promise<void>;
+  /** Confirm permanent loss by ID without waking a stopped machine. */
+  isMissing?(providerRef: string): Promise<boolean>;
+  /** Permanently delete this exact generation without starting it. */
+  destroy?(providerRef: string, creationKey: string): Promise<void>;
 }
 
 export interface FlueSandboxProviderPort extends SandboxProviderPort {
@@ -189,6 +208,8 @@ export interface InstanceRecord extends TenantContext {
   readonly id: string;
   readonly runId: RunId;
   readonly creatorRunId: RunId;
+  readonly retentionMinutes?: number;
+  readonly restoreRequired?: boolean;
   readonly threadId: ThreadId;
   readonly sessionId: SessionId;
   readonly creationKey: string;
@@ -227,6 +248,9 @@ export interface SandboxRepository {
       readonly threadId: ThreadId;
       readonly sessionId: SessionId;
       readonly creationKey: string;
+      readonly retentionMinutes?: number;
+      readonly providerId?: string;
+      readonly snapshotId?: string;
       readonly egress: SandboxEgressPolicy;
       readonly targetPreference?: string;
     },
@@ -298,11 +322,34 @@ async function appendSandboxEvent(
   );
 }
 
+function appendStarted(transaction: Queryable, running: InstanceRecord) {
+  return appendSandboxEvent(
+    transaction,
+    running,
+    "started",
+    "sandbox.started",
+    {
+      sandboxId: running.id,
+      target: running.target,
+    },
+  );
+}
+
 export class PostgresSandboxRepository implements SandboxRepository {
   constructor(
     private readonly pool: PgPool,
     private readonly providerType: SandboxProviderType = "daytona",
+    private readonly transaction?: PgClient,
   ) {}
+
+  private transact<T>(
+    tenant: TenantContext,
+    callback: (tx: PgClient) => Promise<T>,
+  ) {
+    return this.transaction
+      ? callback(this.transaction)
+      : withTenantTransaction(this.pool, tenant, callback);
+  }
 
   async reserveInstance(
     input: TenantContext & {
@@ -311,17 +358,20 @@ export class PostgresSandboxRepository implements SandboxRepository {
       readonly threadId: ThreadId;
       readonly sessionId: SessionId;
       readonly creationKey: string;
+      readonly retentionMinutes?: number;
+      readonly providerId?: string;
+      readonly snapshotId?: string;
       readonly egress: SandboxEgressPolicy;
       readonly targetPreference?: string;
     },
   ): Promise<InstanceRecord> {
     assertPublicPayload(input.egress as unknown as PublicValue);
-    return withTenantTransaction(this.pool, input, async (transaction) => {
+    return this.transact(input, async (transaction) => {
       await transaction.query(
         `INSERT INTO oao.sandbox_instances (
           organization_id,project_id,id,run_id,thread_id,session_id,provider,state,
-          creation_key,egress_policy,target_preference
-        ) VALUES ($1,$2,$3,$4,$5,$6,$10,'creating',$7,$8,$9)
+          creation_key,egress_policy,target_preference,retention_minutes,provider_id,snapshot_id
+        ) VALUES ($1,$2,$3,$4,$5,$6,$10,'creating',$7,$8,$9,$11,$12,$13)
         ON CONFLICT (organization_id,project_id,creation_key) DO NOTHING`,
         [
           input.organizationId,
@@ -334,16 +384,28 @@ export class PostgresSandboxRepository implements SandboxRepository {
           input.egress,
           input.targetPreference ?? "provider-default",
           this.providerType,
+          input.retentionMinutes ?? null,
+          input.providerId ?? null,
+          input.retentionMinutes === undefined ? null : input.snapshotId,
         ],
       );
       const result = await transaction.query(
         `SELECT provider,organization_id,project_id,id,run_id,thread_id,session_id,creation_key,
-          creation_fence,state,provider_ref,target_preference,provider_target,egress_policy
+          creation_fence,state,provider_ref,target_preference,provider_target,egress_policy,
+          retention_minutes,provider_id,stopped_at
           FROM oao.sandbox_instances
          WHERE organization_id=$1 AND project_id=$2 AND creation_key=$3 FOR UPDATE`,
         [input.organizationId, input.projectId, input.creationKey],
       );
       let row = result.rows[0] as Record<string, unknown>;
+      if (
+        row.retention_minutes !== (input.retentionMinutes ?? null) ||
+        (input.retentionMinutes !== undefined &&
+          row.provider_id !== (input.providerId ?? null))
+      )
+        throw new SandboxPolicyError("Workspace retention or provider changed");
+      if (row.state === "stopping")
+        throw new SandboxPolicyError("Workspace retirement is pending");
       if (row.provider !== this.providerType)
         throw new Error("Sandbox provider conflict");
       const requestedTarget = input.targetPreference ?? "provider-default";
@@ -360,7 +422,7 @@ export class PostgresSandboxRepository implements SandboxRepository {
               AND creation_fence=$4 AND provider_target IS NULL
           RETURNING organization_id,project_id,id,run_id,thread_id,session_id,
                     creation_key,creation_fence,state,provider_ref,
-                    target_preference,provider_target,egress_policy`,
+                    target_preference,provider_target,egress_policy,stopped_at,retention_minutes`,
           [
             input.organizationId,
             input.projectId,
@@ -387,17 +449,17 @@ export class PostgresSandboxRepository implements SandboxRepository {
         !isDeepStrictEqual(row.egress_policy, input.egress)
       )
         throw new Error("Sandbox creation idempotency conflict");
-      if (row.state === "failed") {
+      if (row.state === "failed" || row.state === "stopped") {
         const recovery = await transaction.query(
           `UPDATE oao.sandbox_instances
               SET state='recovering',creation_fence=creation_fence+1,
                   provider_ref=NULL,provider_target=NULL,safe_error=NULL,
                   updated_at=clock_timestamp()
             WHERE organization_id=$1 AND project_id=$2 AND id=$3
-              AND creation_fence=$4 AND state='failed'
+              AND creation_fence=$4 AND state IN ('failed','stopped')
           RETURNING organization_id,project_id,id,run_id,thread_id,session_id,
                     creation_key,creation_fence,state,provider_ref,
-                    target_preference,provider_target,egress_policy`,
+                    target_preference,provider_target,egress_policy,stopped_at,retention_minutes`,
           [
             input.organizationId,
             input.projectId,
@@ -425,10 +487,10 @@ export class PostgresSandboxRepository implements SandboxRepository {
     instance: InstanceRecord,
     handle: SandboxHandle,
   ): Promise<InstanceRecord> {
-    return withTenantTransaction(this.pool, instance, async (transaction) => {
+    return this.transact(instance, async (transaction) => {
       const result = await transaction.query(
         `UPDATE oao.sandbox_instances SET state='running',provider_ref=$5,
-          provider_target=$6,updated_at=clock_timestamp()
+          provider_target=$6,release_at=NULL,backup_generation=NULL,stopped_at=NULL,safe_error=NULL,updated_at=clock_timestamp()
          WHERE organization_id=$1 AND project_id=$2 AND id=$3
            AND creation_fence=$4 AND state IN ('creating','recovering','running') RETURNING *`,
         [
@@ -445,23 +507,22 @@ export class PostgresSandboxRepository implements SandboxRepository {
         result.rows[0] as Record<string, unknown>,
         instance.runId,
       );
-      await appendSandboxEvent(
-        transaction,
-        running,
-        "started",
-        "sandbox.started",
-        { sandboxId: running.id, target: running.target },
-      );
+      if (!this.transaction) await appendStarted(transaction, running);
       return running;
     });
   }
 
   async markFailed(instance: InstanceRecord): Promise<void> {
+    // A retained initialization rolls back first. Its durable reservation
+    // must remain discoverable for cleanup, including after a partial restore.
+    if (this.transaction) return;
     await withTenantTransaction(this.pool, instance, async (transaction) => {
-      await transaction.query(
-        `UPDATE oao.sandbox_instances SET state='failed',safe_error=$5,
+      const updated = await transaction.query(
+        `UPDATE oao.sandbox_instances SET
+          state=CASE WHEN retention_minutes IS NULL THEN 'failed' ELSE state END,safe_error=$5,
           updated_at=clock_timestamp() WHERE organization_id=$1 AND project_id=$2
-          AND id=$3 AND creation_fence=$4`,
+          AND id=$3 AND creation_fence=$4
+          AND (retention_minutes IS NULL OR state IN ('creating','recovering'))`,
         [
           instance.organizationId,
           instance.projectId,
@@ -473,6 +534,7 @@ export class PostgresSandboxRepository implements SandboxRepository {
           },
         ],
       );
+      if (!updated.rowCount) return;
       await appendSandboxEvent(
         transaction,
         instance,
@@ -515,6 +577,26 @@ export class PostgresSandboxRepository implements SandboxRepository {
   ): Promise<CommandRecord> {
     assertPublicPayload(input.safeCommand);
     return withTenantTransaction(this.pool, input, async (transaction) => {
+      if (input.retentionMinutes !== undefined) {
+        // Serialize admission with retirement. A late tool invocation cannot
+        // write to a machine after its last verified archive was accepted.
+        const active = await transaction.query(
+          `UPDATE oao.sandbox_instances SET backup_generation=NULL
+            WHERE organization_id=$1 AND project_id=$2 AND id=$3 AND creation_fence=$4
+              AND provider_ref=$5 AND state='running'
+              AND EXISTS (SELECT 1 FROM oao.runs WHERE organization_id=$1
+                AND project_id=$2 AND id=$6 AND settled_at IS NULL)`,
+          [
+            input.organizationId,
+            input.projectId,
+            input.id,
+            input.fence.toString(),
+            input.providerRef,
+            input.runId,
+          ],
+        );
+        if (!active.rowCount) throw new Error("Stale sandbox command");
+      }
       const hash = sha256(input.safeCommand);
       await transaction.query(
         `INSERT INTO oao.sandbox_commands (
@@ -692,9 +774,19 @@ export class PostgresSandboxRepository implements SandboxRepository {
       id: row.id as string,
       runId: activeRunId,
       creatorRunId: row.run_id as RunId,
+      ...(row.retention_minutes != null
+        ? { retentionMinutes: Number(row.retention_minutes) }
+        : {}),
       threadId: row.thread_id as ThreadId,
       sessionId: row.session_id as SessionId,
-      creationKey: row.creation_key as string,
+      creationKey: providerCreationKey(
+        String(row.creation_key),
+        String(row.creation_fence),
+        row.retention_minutes != null,
+      ),
+      ...(row.stopped_at && row.retention_minutes != null
+        ? { restoreRequired: true }
+        : {}),
       fence: BigInt(row.creation_fence as string),
       state: row.state as InstanceRecord["state"],
       ...(row.provider_ref ? { providerRef: row.provider_ref as string } : {}),
@@ -726,6 +818,8 @@ export class ManagedSandboxLifecycle {
   async ensure(
     input: TenantContext & {
       readonly sandboxId: string;
+      readonly retentionMinutes?: number;
+      readonly providerId?: string;
       readonly runId: RunId;
       readonly threadId: ThreadId;
       readonly sessionId: SessionId;
@@ -748,15 +842,28 @@ export class ManagedSandboxLifecycle {
     let created = false;
     try {
       const existing = await this.provider.findByCreationKey(
-        input.creationKey,
+        record.creationKey,
         input.egress,
         input.snapshotId,
       );
+      // A lookup miss during reuse must never provision a replacement in
+      // the old generation. Only a committed recovery reservation may do so.
+      if (
+        input.retentionMinutes !== undefined &&
+        record.providerRef &&
+        existing?.providerRef !== record.providerRef
+      )
+        throw new SandboxPolicyError(
+          "Retained sandbox changed during initialization",
+        );
       if (existing) handle = existing;
       else {
         created = true;
         handle = await this.provider.create({
-          creationKey: input.creationKey,
+          creationKey: record.creationKey,
+          ...(input.retentionMinutes === undefined
+            ? {}
+            : { retentionMinutes: input.retentionMinutes }),
           snapshotId: input.snapshotId,
           egress: input.egress,
           ...(input.targetPreference
@@ -768,8 +875,13 @@ export class ManagedSandboxLifecycle {
       await this.repository.markFailed(record);
       throw safeSandboxError(error, "Sandbox creation failed");
     }
+    const restoreRequired = record.restoreRequired;
     record = await this.repository.markRunning(record, handle);
-    return { record, handle, created };
+    return {
+      record: restoreRequired ? { ...record, restoreRequired: true } : record,
+      handle,
+      created,
+    };
   }
 
   async execute(
@@ -1268,6 +1380,37 @@ export function sandboxWorkspaceLifecycleIdentity(input: {
   ].join(":");
 }
 
+function managedReservation(
+  input: Parameters<typeof createManagedFlueSandbox>[0],
+) {
+  const ownerRunId = input.workspaceOwnerRunId ?? input.runId;
+  const ownerThreadId = input.workspaceOwnerThreadId ?? input.threadId;
+  const ownerSessionId = input.workspaceOwnerSessionId ?? input.sessionId;
+  const lifecycleIdentity = sandboxWorkspaceLifecycleIdentity({
+    organizationId: input.organizationId,
+    projectId: input.projectId,
+    ownerThreadId,
+  });
+  return {
+    organizationId: input.organizationId,
+    projectId: input.projectId,
+    runId: ownerRunId,
+    threadId: ownerThreadId,
+    sessionId: ownerSessionId,
+    sandboxId: stableUuid(lifecycleIdentity),
+    creationKey: lifecycleIdentity,
+    ...(input.providerId ? { providerId: input.providerId } : {}),
+    ...(input.retentionMinutes !== undefined
+      ? { retentionMinutes: input.retentionMinutes }
+      : {}),
+    snapshotId: input.snapshotId,
+    egress: input.egress,
+    ...(input.targetPreference
+      ? { targetPreference: input.targetPreference }
+      : {}),
+  };
+}
+
 export function createManagedFlueSandbox(input: {
   readonly pool: PgPool;
   readonly provider: FlueSandboxProviderPort;
@@ -1279,15 +1422,19 @@ export function createManagedFlueSandbox(input: {
   readonly workspaceOwnerRunId?: RunId;
   readonly workspaceOwnerThreadId?: ThreadId;
   readonly workspaceOwnerSessionId?: SessionId;
+  readonly retentionMinutes?: number;
   readonly snapshotId: string;
   readonly egress: SandboxEgressPolicy;
   readonly targetPreference?: string;
   readonly capabilities?: readonly SandboxCapability[];
+  readonly providerId?: string;
   readonly workspaceBackupStore?: WorkspaceBackupStore;
+  readonly transaction?: PgClient;
 }): ManagedSandboxFactory {
   const repository = new PostgresSandboxRepository(
     input.pool,
     input.provider.providerType,
+    input.transaction,
   );
   const lifecycle = new ManagedSandboxLifecycle(repository, input.provider);
   const capabilities = input.capabilities ?? DEFAULT_SANDBOX_CAPABILITIES;
@@ -1299,45 +1446,38 @@ export function createManagedFlueSandbox(input: {
     if (!input.workspaceBackupStore) return;
     if (!managedInstance)
       throw new Error("Managed sandbox instance is unavailable");
-    if (!input.provider.captureWorkspace)
-      throw new Error("Sandbox provider cannot capture workspace backups");
-    const archive = await input.provider.captureWorkspace(
+    if (input.retentionMinutes !== undefined)
+      return persistRetainedWorkspace(
+        input.pool,
+        managedInstance.record,
+        input.provider,
+        managedInstance.handle,
+        input.workspaceBackupStore,
+      );
+    await captureBackup(
+      input.provider,
       managedInstance.handle,
+      input.workspaceBackupStore,
     );
-    const files = input.provider.listWorkspaceFiles
-      ? await input.provider.listWorkspaceFiles(managedInstance.handle)
-      : [];
-    await input.workspaceBackupStore.save(archive, files);
   };
   return {
     async createSandbox({ id }) {
-      const ownerRunId = input.workspaceOwnerRunId ?? input.runId;
-      const ownerThreadId = input.workspaceOwnerThreadId ?? input.threadId;
-      const ownerSessionId = input.workspaceOwnerSessionId ?? input.sessionId;
-      const lifecycleIdentity = sandboxWorkspaceLifecycleIdentity({
-        organizationId: input.organizationId,
-        projectId: input.projectId,
-        ownerThreadId,
-      });
-      const managed = await lifecycle.ensure({
-        organizationId: input.organizationId,
-        projectId: input.projectId,
-        runId: ownerRunId,
-        threadId: ownerThreadId,
-        sessionId: ownerSessionId,
-        sandboxId: stableUuid(lifecycleIdentity),
-        creationKey: lifecycleIdentity,
-        snapshotId: input.snapshotId,
-        egress: input.egress,
-        ...(input.targetPreference
-          ? { targetPreference: input.targetPreference }
-          : {}),
-      });
+      if (
+        input.retentionMinutes !== undefined &&
+        (!input.transaction || !input.workspaceBackupStore || !input.providerId)
+      )
+        throw new SandboxPolicyError(
+          "Sandbox retention requires a project connection and workspace backup",
+        );
+      const managed = await lifecycle.ensure(managedReservation(input));
       managedInstance = {
         ...managed,
         record: { ...managed.record, runId: input.runId },
       };
-      if (managed.created && input.workspaceBackupStore) {
+      if (
+        (managed.created || managed.record.restoreRequired) &&
+        input.workspaceBackupStore
+      ) {
         try {
           const archive = await input.workspaceBackupStore.load();
           if (archive) {
@@ -1346,7 +1486,9 @@ export function createManagedFlueSandbox(input: {
                 "Sandbox provider cannot restore workspace backups",
               );
             await input.provider.restoreWorkspace(managed.handle, archive);
-            await input.workspaceBackupStore.markRestored();
+            await input.workspaceBackupStore.markRestored(input.transaction);
+          } else if (managed.record.restoreRequired) {
+            throw new Error("Required workspace backup is missing");
           }
         } catch {
           await repository.markFailed(managed.record);
@@ -1359,6 +1501,10 @@ export function createManagedFlueSandbox(input: {
       });
       try {
         const sandbox = await providerFactory.createSandbox({ id });
+        // Appending an event locks the project sequence through commit.
+        // Leave it until after provider startup and archive extraction.
+        if (input.transaction)
+          await appendStarted(input.transaction, managedInstance.record);
         workspacePersistenceBySandbox.set(sandbox, persistWorkspace);
         return sandbox;
       } catch {
@@ -1425,14 +1571,11 @@ export function createProjectFlueSandbox(input: {
   readonly workspaceOwnerRunId?: RunId;
   readonly workspaceOwnerThreadId?: ThreadId;
   readonly workspaceOwnerSessionId?: SessionId;
+  readonly retentionMinutes?: number;
   readonly snapshotId: string;
   readonly network: "none" | "restricted";
   readonly capabilities: readonly SandboxCapability[];
-  readonly workspaceBackupResolver?: {
-    resolve(
-      identity: WorkspaceBackupIdentity,
-    ): Promise<WorkspaceBackupStore | undefined>;
-  };
+  readonly workspaceBackupResolver?: BackupResolver;
 }): ManagedSandboxFactory {
   let resolved: ManagedSandboxFactory | undefined;
   return {
@@ -1506,19 +1649,84 @@ export function createProjectFlueSandbox(input: {
         },
         input.capabilities,
       );
-      const workspaceBackupStore = await input.workspaceBackupResolver?.resolve(
-        workspaceBackupIdentityForRun(input),
-      );
-      resolved = createManagedFlueSandbox({
+      const owner = workspaceBackupIdentityForRun(input);
+      const managedInput = {
         ...input,
         provider,
         egress,
         ...(configuration.target
-          ? { targetPreference: String(configuration.target) }
+          ? { targetPreference: configuration.target }
           : {}),
-        ...(workspaceBackupStore ? { workspaceBackupStore } : {}),
-      });
-      return resolved.createSandbox(options);
+      };
+      const lock = (tx: PgClient, phase: "reserve" | "initialize") =>
+        lockRetainedWorkspace(
+          tx,
+          owner,
+          input.runId,
+          provider,
+          providerId,
+          configuration.target,
+          phase,
+        );
+      const initialize = async (transaction?: PgClient) => {
+        if (transaction) await lock(transaction, "initialize");
+        const workspaceBackupStore =
+          await input.workspaceBackupResolver?.resolve(owner, transaction);
+        if (
+          input.retentionMinutes !== undefined &&
+          (!workspaceBackupStore ||
+            !provider.captureWorkspace ||
+            !provider.restoreWorkspace ||
+            !provider.destroy)
+        )
+          throw new SandboxPolicyError(
+            "Sandbox retention requires workspace backup storage and provider support",
+          );
+        resolved = createManagedFlueSandbox({
+          ...(transaction ? { transaction, providerId } : {}),
+          ...managedInput,
+          ...(workspaceBackupStore ? { workspaceBackupStore } : {}),
+        });
+        return resolved.createSandbox(options);
+      };
+      if (input.retentionMinutes === undefined) return initialize();
+      // Persist the generation before contacting the provider. If creation
+      // or restore is interrupted the worker can find the unexposed machine
+      // even when its native auto-delete timer is disabled.
+      const reservation = await withTenantTransaction(
+        input.pool,
+        input,
+        async (tx) => {
+          await lock(tx, "reserve");
+          const repository = new PostgresSandboxRepository(
+            input.pool,
+            provider.providerType,
+            tx,
+          );
+          const request = managedReservation({ ...managedInput, providerId });
+          const reserved = await repository.reserveInstance({
+            ...request,
+            id: request.sandboxId,
+          });
+          if (reserved.state !== "running")
+            await tx.query(
+              `UPDATE oao.sandbox_instances SET release_at=clock_timestamp()+interval '2 minutes'
+            WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
+              [input.organizationId, input.projectId, reserved.id],
+            );
+          return reserved;
+        },
+      );
+      try {
+        return await withTenantTransaction(input.pool, input, initialize);
+      } catch (error) {
+        const repository = new PostgresSandboxRepository(
+          input.pool,
+          provider.providerType,
+        );
+        await repository.markFailed({ ...reservation, runId: input.runId });
+        throw error;
+      }
     },
     tools(sandbox, options) {
       if (!resolved?.tools)

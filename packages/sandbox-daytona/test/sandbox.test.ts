@@ -1,3 +1,4 @@
+import { type Daytona, DaytonaNotFoundError, SandboxState } from "@daytona/sdk";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 
@@ -37,6 +38,7 @@ test("dead Daytona builds are never reused during recovery", () => {
   assert.equal(daytonaSandboxRecoveryAction("destroyed"), "skip");
   assert.equal(daytonaSandboxRecoveryAction("error"), "recover");
   assert.equal(daytonaSandboxRecoveryAction("stopped"), "start");
+  assert.equal(daytonaSandboxRecoveryAction("archived"), "start");
   assert.equal(daytonaSandboxRecoveryAction("started"), "reuse");
 });
 
@@ -629,4 +631,66 @@ test("a failed tool log write never turns a successful tool call into an error",
     /File not found/u,
   );
   assert.equal(repository.failed, 2);
+});
+
+test("Daytona keeps inherited timers, disables native deletion for managed retention and waits for exact-ID deletion", async () => {
+  const timers: number[] = [];
+  const deleted: unknown[] = [];
+  const sandbox = {
+    id: "native-id",
+    state: SandboxState.BUILD_FAILED,
+    target: "test",
+    labels: { oaoCreationKey: "workspace" },
+    delete: async (...args: unknown[]) => {
+      deleted.push(args);
+    },
+  };
+  const provider = new DaytonaManagedProvider({ apiKey: "test" }, {
+    async *list() {
+      yield sandbox;
+    },
+    create: async (options: {
+      autoStopInterval: number;
+      autoDeleteInterval: number;
+    }) => {
+      assert.equal(options.autoStopInterval, 15);
+      timers.push(options.autoDeleteInterval);
+      return sandbox;
+    },
+    get: async (id: string) => {
+      assert.equal(id, sandbox.id);
+      if (deleted.length > 0) throw new DaytonaNotFoundError("gone");
+      return sandbox;
+    },
+  } as unknown as Daytona);
+  for (const policy of [
+    {},
+    { retentionMinutes: 0 },
+    { retentionMinutes: 240 },
+  ]) {
+    await provider.create({
+      creationKey: "workspace",
+      snapshotId: "snapshot",
+      egress: { mode: "none" },
+      ...policy,
+    });
+  }
+  assert.deepEqual(timers, [60, -1, -1]);
+  assert.equal(
+    (
+      await provider.findByCreationKey(
+        "workspace",
+        { mode: "none" },
+        "snapshot",
+        "retire",
+      )
+    )?.providerRef,
+    sandbox.id,
+  );
+  assert.equal(await provider.isMissing(sandbox.id), false);
+  await assert.rejects(provider.destroy(sandbox.id, "other"));
+  await provider.destroy(sandbox.id, "workspace");
+  assert.equal(await provider.isMissing(sandbox.id), true);
+  await provider.destroy(sandbox.id, "workspace");
+  assert.deepEqual(deleted, [[60, true]]);
 });

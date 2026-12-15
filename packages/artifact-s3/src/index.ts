@@ -4,7 +4,7 @@ import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
 import type * as S3Sdk from "@aws-sdk/client-s3";
 import type { S3Client } from "@aws-sdk/client-s3";
-import type { PgPool, TenantContext } from "@oao/db-postgres";
+import type { PgPool, PgClient, TenantContext } from "@oao/db-postgres";
 import { withTenantTransaction } from "@oao/db-postgres";
 import type {
   ArtifactMetadata,
@@ -252,8 +252,12 @@ export class AwsS3CompatibleObjectClient implements S3ObjectClient {
 export interface WorkspaceBackupStore {
   load(): Promise<Uint8Array | undefined>;
   loadManifest(): Promise<WorkspaceBackupManifest | undefined>;
-  save(bytes: Uint8Array, files: readonly WorkspaceBackupFile[]): Promise<void>;
-  markRestored(): Promise<void>;
+  save(
+    bytes: Uint8Array,
+    files: readonly WorkspaceBackupFile[],
+    transaction?: PgClient,
+  ): Promise<void>;
+  markRestored(transaction?: PgClient): Promise<void>;
 }
 
 export interface WorkspaceBackupFile {
@@ -379,6 +383,28 @@ export function parseWorkspaceBackupManifest(
   )
     throw new Error("Workspace backup file manifest is invalid");
   return manifest as unknown as WorkspaceBackupManifest;
+}
+
+/** Check both restore limits and tar integrity before deleting the live copy. */
+export async function verifyWorkspaceArchive(archive: Uint8Array) {
+  let expanded = 0;
+  await pipeline(
+    Readable.from([archive]),
+    createGunzip(),
+    new Writable({
+      write(chunk: Buffer, _encoding, callback) {
+        expanded += chunk.length;
+        callback(
+          expanded > MAX_EXPANDED_WORKSPACE_BYTES
+            ? new Error("Workspace archive exceeds the restore limit")
+            : undefined,
+        );
+      },
+    }),
+  );
+  for await (const entry of tarEntries(archive, { strict: true })) {
+    await entry.body.cancel();
+  }
 }
 
 async function scanWorkspaceBackupFile(
@@ -608,6 +634,19 @@ export class ProjectArtifactStoreResolver implements ProjectArtifactStoreResolve
   }
 }
 
+// Retention serializes backup writes with reservations and retirement on the
+// sandbox row. Reuse that transaction instead of borrowing another connection.
+function backupTransaction<T>(
+  pool: PgPool,
+  identity: WorkspaceBackupIdentity,
+  transaction: PgClient | undefined,
+  callback: (tx: PgClient) => Promise<T>,
+) {
+  return transaction
+    ? callback(transaction)
+    : withTenantTransaction(pool, identity, callback);
+}
+
 export class ProjectWorkspaceBackupResolver {
   constructor(
     private readonly pool: PgPool,
@@ -619,10 +658,12 @@ export class ProjectWorkspaceBackupResolver {
 
   async resolve(
     identity: WorkspaceBackupIdentity,
+    tx?: PgClient,
   ): Promise<WorkspaceBackupStore | undefined> {
-    const provider = await withTenantTransaction(
+    const provider = await backupTransaction(
       this.pool,
       identity,
+      tx,
       async (transaction) => {
         const result = await transaction.query<StorageProviderRow>(
           `SELECT p.id,p.endpoint,p.region,p.bucket,p.object_prefix,p.force_path_style,
@@ -739,6 +780,7 @@ class ProjectWorkspaceBackupStore implements WorkspaceBackupStore {
   async save(
     bytes: Uint8Array,
     files: readonly WorkspaceBackupFile[],
+    tx?: PgClient,
   ): Promise<void> {
     const digest = sha256(bytes);
     const manifest = encodeWorkspaceBackupManifest({ archive: bytes, files });
@@ -754,9 +796,10 @@ class ProjectWorkspaceBackupStore implements WorkspaceBackupStore {
       bytes: manifest,
       contentType: "application/json",
     });
-    await withTenantTransaction(
+    await backupTransaction(
       this.input.pool,
       this.input.identity,
+      tx,
       (transaction) =>
         transaction.query(
           `INSERT INTO oao.thread_workspace_backups (
@@ -783,10 +826,11 @@ class ProjectWorkspaceBackupStore implements WorkspaceBackupStore {
     );
   }
 
-  async markRestored(): Promise<void> {
-    await withTenantTransaction(
+  async markRestored(tx?: PgClient): Promise<void> {
+    await backupTransaction(
       this.input.pool,
       this.input.identity,
+      tx,
       (transaction) =>
         transaction.query(
           `UPDATE oao.thread_workspace_backups SET last_restored_at=clock_timestamp()

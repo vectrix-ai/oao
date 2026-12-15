@@ -177,6 +177,11 @@ test(
           qual: "true",
         },
         {
+          tablename: "sandbox_instances",
+          cmd: "SELECT",
+          qual: "(release_at IS NOT NULL)",
+        },
+        {
           tablename: "thread_admission_heads",
           cmd: "SELECT",
           qual: "true",
@@ -209,6 +214,7 @@ test(
               'claim_runtime_wakes',
               'complete_runtime_wake',
               'find_runtime_dispatch',
+              'list_due_sandbox_releases',
               'list_runtime_incarnation_repairs',
               'list_runtime_recovery_heads',
               'renew_runtime_wake',
@@ -241,6 +247,13 @@ test(
         },
         {
           proname: "find_runtime_dispatch",
+          owner: "oao_recovery",
+          app_can_execute: false,
+          runtime_can_execute: true,
+          public_can_execute: false,
+        },
+        {
+          proname: "list_due_sandbox_releases",
           owner: "oao_recovery",
           app_can_execute: false,
           runtime_can_execute: true,

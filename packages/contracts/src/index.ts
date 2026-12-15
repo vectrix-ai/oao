@@ -2060,6 +2060,14 @@ const ManagedAgentSkillIdsSchema = v.pipe(
   ),
 );
 
+export const MAX_SANDBOX_RETENTION_MINUTES = 43_200;
+export const SandboxRetentionMinutesSchema = v.pipe(
+  v.number(),
+  v.integer(),
+  v.minValue(0),
+  v.maxValue(MAX_SANDBOX_RETENTION_MINUTES),
+);
+
 export const ManagedAgentPublicationConfigSchema = v.pipe(
   v.strictObject({
     systemPrompt: v.pipe(v.string(), v.minLength(1), v.maxLength(100_000)),
@@ -2110,6 +2118,7 @@ export const ManagedAgentPublicationConfigSchema = v.pipe(
       enabled: v.boolean(),
       provider: ProjectSandboxProviderKeySchema,
       snapshotId: v.optional(IdSchema),
+      retentionMinutes: v.optional(SandboxRetentionMinutesSchema),
       network: v.picklist(["none", "restricted"]),
       capabilities: v.optional(SandboxCapabilitiesSchema, [
         ...DEFAULT_SANDBOX_CAPABILITIES,
@@ -2171,6 +2180,7 @@ export const ManagedAgentSnapshotSchema = v.strictObject({
     enabled: v.boolean(),
     provider: v.optional(LegacySandboxProviderKeySchema, "local-fake"),
     snapshotId: v.optional(IdSchema),
+    retentionMinutes: v.optional(SandboxRetentionMinutesSchema),
     network: v.picklist(["none", "restricted"]),
     capabilities: v.optional(SandboxCapabilitiesSchema, [
       ...DEFAULT_SANDBOX_CAPABILITIES,
