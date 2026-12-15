@@ -18,6 +18,7 @@ import type {
   SandboxDriver,
   SandboxFactory,
 } from "@flue/runtime";
+import { isReservedWorkspaceSkillPath } from "@oao/sandbox-core";
 import { DaytonaNotFoundError } from "@daytona/sdk";
 import type { Sandbox as DaytonaSandbox } from "@daytona/sdk";
 
@@ -25,11 +26,7 @@ const STATE_POLL_MS = 5_000;
 const PROBE_SILENCE_MS = 10_000;
 const DEFAULT_DAYTONA_WORKDIR = "/home/daytona";
 
-/** Managed OAO sessions only mount PostgreSQL-bound Skills through useSkill. */
-export function isReservedWorkspaceSkillPath(path: string): boolean {
-  const normalized = path.replaceAll(/\/{2,}/gu, "/");
-  return /(?:^|\/)\.agents\/skills(?:\/|$)/u.test(normalized);
-}
+export { isReservedWorkspaceSkillPath };
 
 function assertNotReservedWorkspaceSkillPath(path: string): void {
   if (isReservedWorkspaceSkillPath(path))

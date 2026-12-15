@@ -59,6 +59,9 @@ import {
   type ModelProviderType,
   type PromptCacheTtl,
   type SandboxSnapshotEntry,
+  type SandboxProviderType,
+  boxdConfigurationError,
+  DEFAULT_BOXD_REGION,
   type SessionDetailSection,
   type SessionPromptCache,
   type ToolResultEnvelope,
@@ -172,6 +175,7 @@ export interface ModelCatalogPort {
 /** Provider adapter for credential-scoped sandbox snapshot discovery. */
 export interface SandboxSnapshotCatalogPort {
   listSnapshots(input: {
+    readonly providerType: SandboxProviderType;
     readonly apiKey: string;
     readonly target?: string;
   }): Promise<readonly SandboxSnapshotEntry[]>;
@@ -2156,7 +2160,7 @@ async function assertSandboxProviderApproved(
     );
   const result = await transaction.query<{
     id: string;
-    provider_type: "daytona";
+    provider_type: SandboxProviderType;
     encrypted_api_key: Buffer;
     encryption_nonce: Buffer;
     encryption_tag: Buffer;
@@ -2199,18 +2203,32 @@ async function assertSandboxProviderApproved(
       },
     ),
   );
+  if (
+    provider.provider_type === "boxd" &&
+    config.capabilities.includes("browser")
+  )
+    throw new HttpApiError(
+      "bad_request",
+      "boxd does not support the browser capability",
+    );
   const snapshots = await snapshotCatalog.listSnapshots({
+    providerType: provider.provider_type,
     apiKey,
     ...(provider.target ? { target: provider.target } : {}),
   });
   if (
     !snapshots.some(
-      (snapshot) => snapshot.id === config.snapshotId && snapshot.available,
+      (snapshot) =>
+        snapshot.providerType === provider.provider_type &&
+        snapshot.id === config.snapshotId &&
+        snapshot.available,
     )
   )
     throw new HttpApiError(
       "bad_request",
-      "config.sandbox.snapshotId is not an active snapshot for this Daytona connection",
+      provider.provider_type === "boxd"
+        ? "Select an available boxd machine preset"
+        : "config.sandbox.snapshotId is not an active snapshot for this Daytona connection",
     );
   if (
     config.network === "restricted" &&
@@ -4262,7 +4280,7 @@ function registerSandboxProviderRoutes(
       return dependencies.store.transaction(actor, "agent:read", async (tx) => {
         const result = await tx.query<{
           readonly id: string;
-          readonly provider_type: "daytona";
+          readonly provider_type: SandboxProviderType;
           readonly encrypted_api_key: Buffer;
           readonly encryption_nonce: Buffer;
           readonly encryption_tag: Buffer;
@@ -4295,6 +4313,7 @@ function registerSandboxProviderRoutes(
         );
         const snapshots =
           await dependencies.sandboxSnapshotCatalog!.listSnapshots({
+            providerType: provider.provider_type,
             apiKey,
             ...(provider.target ? { target: provider.target } : {}),
           });
@@ -4348,7 +4367,7 @@ function registerSandboxProviderRoutes(
     } catch {
       throw new HttpApiError(
         "bad_request",
-        "Request must contain a Daytona key, display name, API key, target, and restricted egress policy",
+        "Check the sandbox provider type, connection key, display name, API key, target, and restricted egress policy",
       );
     }
     if (input.key === "local-fake")
@@ -4360,7 +4379,7 @@ function registerSandboxProviderRoutes(
     const encrypted = dependencies.credentialCipher.encrypt(input.apiKey, {
       organizationId: actor.organizationId,
       providerId,
-      providerType: "daytona",
+      providerType: input.providerType,
       keyVersion: 1,
     });
     return dependencies.store.transaction(
@@ -4378,7 +4397,7 @@ function registerSandboxProviderRoutes(
                  (organization_id,id,provider_key,display_name,provider_type,
                   encrypted_api_key,encryption_nonce,encryption_tag,encryption_key_version,
                   credential_fingerprint,target,restricted_egress,created_by_principal_id)
-               VALUES ($1,$2,$3,$4,'daytona',$5,$6,$7,$8,$9,$10,$11,$12)
+               VALUES ($1,$2,$3,$4,$13,$5,$6,$7,$8,$9,$10,$11,$12)
                RETURNING ${providerViewSql}`,
               [
                 actor.organizationId,
@@ -4393,6 +4412,7 @@ function registerSandboxProviderRoutes(
                 input.target,
                 input.restrictedEgress,
                 actor.id,
+                input.providerType,
               ],
             );
             await dependencies.store.appendAudit(tx, actor, {
@@ -4401,7 +4421,7 @@ function registerSandboxProviderRoutes(
               resourceId: providerId,
               detail: {
                 key: input.key,
-                providerType: "daytona",
+                providerType: input.providerType,
                 credentialFingerprint: encrypted.fingerprint.slice(0, 12),
               },
             });
@@ -4448,8 +4468,9 @@ function registerSandboxProviderRoutes(
             execute: async () => {
               const current = await tx.query<{
                 encryption_key_version: number;
+                provider_type: SandboxProviderType;
               }>(
-                `SELECT encryption_key_version FROM oao.project_sandbox_providers
+                `SELECT encryption_key_version,provider_type FROM oao.project_sandbox_providers
                  WHERE organization_id=$1 AND id=$2 FOR UPDATE`,
                 [actor.organizationId, c.req.param("providerId")],
               );
@@ -4462,7 +4483,7 @@ function registerSandboxProviderRoutes(
               const encrypted = dependencies.credentialCipher!.encrypt(apiKey, {
                 organizationId: actor.organizationId,
                 providerId: c.req.param("providerId"),
-                providerType: "daytona",
+                providerType: provider.provider_type,
                 keyVersion: provider.encryption_key_version + 1,
               });
               const result = await tx.query(
@@ -4486,7 +4507,7 @@ function registerSandboxProviderRoutes(
                 resourceType: "sandbox_provider",
                 resourceId: c.req.param("providerId"),
                 detail: {
-                  providerType: "daytona",
+                  providerType: provider.provider_type,
                   credentialVersion: encrypted.keyVersion,
                   credentialFingerprint: encrypted.fingerprint.slice(0, 12),
                 },
@@ -4528,6 +4549,28 @@ function registerSandboxProviderRoutes(
             hash: requestHash(body),
             status: 200,
             execute: async () => {
+              const current = await tx.query<{
+                provider_type: SandboxProviderType;
+              }>(
+                `SELECT provider_type FROM oao.project_sandbox_providers
+                  WHERE organization_id=$1 AND id=$2 FOR UPDATE`,
+                [actor.organizationId, c.req.param("providerId")],
+              );
+              const provider = current.rows[0];
+              if (!provider)
+                throw new HttpApiError(
+                  "not_found",
+                  "Sandbox provider not found",
+                );
+              let target = input.target;
+              if (provider.provider_type === "boxd") {
+                const issue = boxdConfigurationError(
+                  target,
+                  input.restrictedEgress,
+                );
+                if (issue) throw new HttpApiError("bad_request", issue);
+                target ??= DEFAULT_BOXD_REGION;
+              }
               const result = await tx.query(
                 `UPDATE oao.project_sandbox_providers
                  SET target=$3,restricted_egress=$4
@@ -4536,7 +4579,7 @@ function registerSandboxProviderRoutes(
                 [
                   actor.organizationId,
                   c.req.param("providerId"),
-                  input.target,
+                  target,
                   input.restrictedEgress,
                 ],
               );
@@ -4550,7 +4593,7 @@ function registerSandboxProviderRoutes(
                 resourceType: "sandbox_provider",
                 resourceId: c.req.param("providerId"),
                 detail: {
-                  targetConfigured: input.target !== null,
+                  targetConfigured: target !== null,
                   allowedDomainCount:
                     input.restrictedEgress.allowedDomains.length,
                   allowedCidrCount: input.restrictedEgress.allowedCidrs.length,

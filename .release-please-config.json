@@ -138,6 +138,16 @@
         },
         {
           "type": "json",
+          "path": "packages/sandbox-boxd/package.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
+          "path": "packages/sandbox-core/package.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
           "path": "packages/sandbox-daytona/package.json",
           "jsonpath": "$.version"
         },

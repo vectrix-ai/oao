@@ -405,7 +405,7 @@ export async function exportOrganizationConfiguration(
     org,
   );
   const sandboxProviders = await transaction.query<Row>(
-    `SELECT id,provider_key,display_name,target,restricted_egress,
+    `SELECT id,provider_key,display_name,provider_type,target,restricted_egress,
             credential_fingerprint
        FROM oao.project_sandbox_providers WHERE organization_id=$1
       ORDER BY created_at,id`,
@@ -521,7 +521,8 @@ export async function exportOrganizationConfiguration(
         id: String(row.id),
         key: String(row.provider_key),
         displayName: String(row.display_name),
-        providerType: "daytona" as const,
+        providerType:
+          row.provider_type as ConfigurationBackup["sandboxProviders"][number]["providerType"],
         target: (row.target as string | null) ?? null,
         restrictedEgress: {
           allowedDomains: egress.allowedDomains ?? [],
@@ -909,7 +910,7 @@ export async function planConfigurationRestore(
     )
   )
     warnings.push(
-      "Agents with a sandbox keep their Daytona snapshot IDs. Restore into the same Daytona account, or publish new versions with a snapshot from the new account.",
+      "Agents with a sandbox keep their snapshot or preset IDs. Restore into the same provider account, or publish new versions with a snapshot from the new account.",
     );
 
   const requiredCredentials: ConfigurationRestorePlan["requiredCredentials"] = [
@@ -1211,7 +1212,7 @@ async function restoreConnections(
         {
           organizationId: org,
           providerId: id,
-          providerType: "daytona",
+          providerType: provider.providerType,
           keyVersion: 1,
         },
       );
@@ -1220,7 +1221,7 @@ async function restoreConnections(
            (organization_id,id,provider_key,display_name,provider_type,
             encrypted_api_key,encryption_nonce,encryption_tag,encryption_key_version,
             credential_fingerprint,target,restricted_egress,created_by_principal_id)
-         VALUES ($1,$2,$3,$4,'daytona',$5,$6,$7,$8,$9,$10,$11,$12)`,
+         VALUES ($1,$2,$3,$4,$13,$5,$6,$7,$8,$9,$10,$11,$12)`,
         [
           org,
           id,
@@ -1234,6 +1235,7 @@ async function restoreConnections(
           provider.target,
           provider.restrictedEgress,
           actor.id,
+          provider.providerType,
         ],
       );
     });

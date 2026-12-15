@@ -1,4 +1,9 @@
-import { AUTHORIZATION_SCOPE_CATALOG } from "@oao/contracts";
+import {
+  BOXD_REGIONS,
+  DEFAULT_BOXD_REGION,
+  boxdConfigurationError,
+  AUTHORIZATION_SCOPE_CATALOG,
+} from "@oao/contracts";
 import {
   Boxes,
   CircleGauge,
@@ -15,6 +20,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { useLocation, useNavigate as useRouterNavigate } from "react-router";
 import { Link, useUrlProjectId } from "../components/project-link";
+import { boxdRegionLabels, boxdRegionLabel } from "../boxd-regions";
 import { useApi } from "../api/context";
 import { ConfigurationBackupPanel } from "./configuration-backup";
 import { EventWebhookConnections } from "./event-webhooks";
@@ -832,6 +838,7 @@ function SandboxConnections() {
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["sandbox-providers"] });
+      await queryClient.invalidateQueries({ queryKey: ["sandbox-snapshots"] });
       setAction(null);
       notify("Sandbox provider saved.");
     },
@@ -839,7 +846,7 @@ function SandboxConnections() {
   return (
     <Panel
       title="Provider connections"
-      description="Project-scoped sandbox credentials and network configuration. Daytona is the supported provider today."
+      description="Manage Daytona and boxd credentials and network settings shared across this organization."
       actions={
         <Button
           variant="primary"
@@ -880,7 +887,7 @@ function SandboxConnections() {
           ) : (
             <TableCard
               label="Sandbox providers table"
-              caption="Configured project sandbox providers"
+              caption="Configured organization sandbox providers"
             >
               <thead>
                 <tr>
@@ -908,7 +915,11 @@ function SandboxConnections() {
                       <br />
                       <small>version {provider.credentialVersion}</small>
                     </td>
-                    <td>{provider.target ?? "Provider default"}</td>
+                    <td>
+                      {provider.providerType === "boxd"
+                        ? boxdRegionLabel(provider.target)
+                        : (provider.target ?? "Provider default")}
+                    </td>
                     <td>
                       {provider.restrictedEgress.allowedDomains.length} domains
                       · {provider.restrictedEgress.allowedCidrs.length} CIDRs
@@ -976,6 +987,8 @@ function sandboxProviderTypeLabel(
   providerType: ProjectSandboxProvider["providerType"],
 ): string {
   switch (providerType) {
+    case "boxd":
+      return "boxd";
     case "daytona":
       return "Daytona";
   }
@@ -1024,14 +1037,22 @@ function SandboxConnectionDialog({
     isCredential && apiKey.length < 8
       ? `${sandboxProviderTypeLabel(provider?.providerType ?? providerType)} API key must contain at least 8 characters.`
       : undefined;
-  const invalid = Boolean(keyError || displayNameError || apiKeyError);
-  const configuration = (): UpdateSandboxProviderConfigurationInput => ({
-    target: target.trim() || null,
+  const isBoxd = (provider?.providerType ?? providerType) === "boxd";
+  const configuration: UpdateSandboxProviderConfigurationInput = {
+    target: isBoxd ? target || DEFAULT_BOXD_REGION : target.trim() || null,
     restrictedEgress: {
       allowedDomains: splitAllowlist(domains),
       allowedCidrs: splitAllowlist(cidrs),
     },
-  });
+  };
+  const issue =
+    isBoxd && action.mode !== "rotate"
+      ? boxdConfigurationError(
+          configuration.target,
+          configuration.restrictedEgress,
+        )
+      : undefined;
+  const invalid = Boolean(keyError || displayNameError || apiKeyError || issue);
   return (
     <Dialog
       title={
@@ -1054,8 +1075,8 @@ function SandboxConnectionDialog({
             displayName: displayName.trim(),
             providerType,
             apiKey,
-            target: target.trim() || null,
-            configuration: configuration(),
+            target: configuration.target,
+            configuration,
           });
         else if (action.mode === "rotate")
           onSubmit({ mode: "rotate", providerId: action.provider.id, apiKey });
@@ -1063,7 +1084,7 @@ function SandboxConnectionDialog({
           onSubmit({
             mode: "configure",
             providerId: action.provider.id,
-            configuration: configuration(),
+            configuration,
           });
       }}
       footer={
@@ -1092,14 +1113,17 @@ function SandboxConnectionDialog({
             <Select
               autoFocus
               value={providerType}
-              onChange={(event) =>
+              onChange={(event) => {
+                setTarget("");
+                setApiKey("");
                 setProviderType(
                   event.target
                     .value as CreateSandboxProviderInput["providerType"],
-                )
-              }
+                );
+              }}
             >
               <option value="daytona">Daytona</option>
+              <option value="boxd">boxd</option>
             </Select>
           </Field>
           <FieldRow>
@@ -1109,7 +1133,7 @@ function SandboxConnectionDialog({
             >
               <Input
                 value={key}
-                placeholder="daytona-primary"
+                placeholder={`${providerType}-primary`}
                 onChange={(event) => setKey(event.target.value)}
               />
             </Field>
@@ -1121,7 +1145,7 @@ function SandboxConnectionDialog({
             >
               <Input
                 value={displayName}
-                placeholder="Daytona primary"
+                placeholder={`${sandboxProviderTypeLabel(providerType)} primary`}
                 onChange={(event) => setDisplayName(event.target.value)}
               />
             </Field>
@@ -1144,16 +1168,39 @@ function SandboxConnectionDialog({
       ) : null}
       {action.mode !== "rotate" ? (
         <>
-          <Field
-            label="Target preference"
-            hint="Optional Daytona target. This is an adapter preference, not a residency guarantee."
-          >
-            <Input
-              value={target}
-              placeholder="Provider default"
-              onChange={(event) => setTarget(event.target.value)}
-            />
-          </Field>
+          {isBoxd ? (
+            <Field
+              label="Region"
+              hint={
+                provider && provider.target !== configuration.target
+                  ? "This change affects all agents using this connection. Start a new thread after saving. Existing workspaces stay in their original region."
+                  : "All agents using this connection run sandboxes in this region. Use a separate connection for each region."
+              }
+            >
+              <Select
+                value={configuration.target ?? DEFAULT_BOXD_REGION}
+                onChange={(event) => setTarget(event.target.value)}
+              >
+                {BOXD_REGIONS.map((region) => (
+                  <option key={region} value={region}>
+                    {boxdRegionLabels[region]}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          ) : (
+            <Field
+              label="Target preference"
+              hint="Optional Daytona target. This is an adapter preference, not a residency guarantee."
+            >
+              <Input
+                value={target}
+                placeholder="Provider default"
+                onChange={(event) => setTarget(event.target.value)}
+              />
+            </Field>
+          )}
+          {issue ? <FormError>{issue}</FormError> : null}
           <FieldRow>
             <Field
               label="Allowed domains"
@@ -1166,7 +1213,14 @@ function SandboxConnectionDialog({
                 onChange={(event) => setDomains(event.target.value)}
               />
             </Field>
-            <Field label="Allowed CIDRs" hint="One IPv4 or IPv6 CIDR per line.">
+            <Field
+              label="Allowed CIDRs"
+              hint={
+                isBoxd
+                  ? "One public IPv4 CIDR per line."
+                  : "One IPv4 or IPv6 CIDR per line."
+              }
+            >
               <Textarea
                 rows={5}
                 value={cidrs}
@@ -1272,7 +1326,7 @@ function StorageConnections() {
             <EmptyState
               icon="▤"
               title="No storage providers"
-              description="Without a default storage provider, file attachments are unavailable and Daytona filesystem changes are not recoverable after sandbox deletion."
+              description="Without a default storage provider, file attachments are unavailable and sandbox filesystem changes are not recoverable after sandbox deletion."
             />
           ) : (
             <TableCard

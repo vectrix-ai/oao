@@ -25,6 +25,7 @@ export interface ProviderCredentialContext {
     | "xai"
     | "bedrock"
     | "daytona"
+    | "boxd"
     | "s3"
     | "mcp"
     | "event_webhook";

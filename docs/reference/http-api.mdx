@@ -450,14 +450,13 @@ preset.
 
 Sandbox provider connections are organization-shared — every project uses
 the same pool, addressed through any project path — and require
-`project:admin` for writes. List reads use `agent:read`. `daytona` is the only supported
-`providerType` today; the connection and agent contracts keep provider type
-and provider key explicit so more adapters can be added later.
+`project:admin` for writes. List reads use `agent:read`. Supported values of
+`providerType` are `daytona` and `boxd`. Agent versions reference a connection by key.
 
 | Method | Path                                                         | Purpose                                       |
 | ------ | ------------------------------------------------------------ | --------------------------------------------- |
 | `GET`  | `/projects/{projectId}/sandbox-providers`                    | List safe connection and credential metadata  |
-| `GET`  | `/projects/{projectId}/sandbox-providers/{id}/snapshots`     | List all safe Daytona snapshot metadata       |
+| `GET`  | `/projects/{projectId}/sandbox-providers/{id}/snapshots`     | List Daytona snapshots or boxd presets        |
 | `POST` | `/projects/{projectId}/sandbox-providers`                    | Add an encrypted provider credential          |
 | `PUT`  | `/projects/{projectId}/sandbox-providers/{id}/credential`    | Rotate the write-only key                     |
 | `PUT`  | `/projects/{projectId}/sandbox-providers/{id}/configuration` | Change target and restricted-egress allowlist |
@@ -483,20 +482,30 @@ credential version, target, and allowlists. Rotate with `{ "apiKey": "..." }`.
 Update configuration with `{ target, restrictedEgress }`. All writes require
 an `Idempotency-Key`; no read route returns credential or encryption material.
 
-Snapshot discovery decrypts the selected connection only inside the API and
-uses it to query Daytona. The response returns every snapshot visible to that
+The discovery response contains `providerId`, `providerType`, and `data`.
+For [boxd](/sandboxes/boxd), discovery checks the credential, region, and secret scopes and
+returns clean machine presets. Each entry contains `id`, `providerType`, `name`,
+`state`, `available`, `cpu`, and `memoryGiB`. Set `target` to `fra` (Frankfurt, EU)
+or `nyc` (New York, US). An omitted target on creation or a `null` target on
+creation, configuration update, or restore stores `fra`. Other region codes
+return HTTP `400`. Discovery and execution require the selected region to be
+enabled. Changes apply to the shared connection. Start a new thread after a
+region change because existing workspaces stay in their original region.
+Use at most 256 hostnames and public IPv4 CIDRs
+combined. boxd rejects the `browser` capability.
+
+For Daytona, the API decrypts the selected connection and queries Daytona. The response returns every snapshot visible to that
 connection with safe identity, state, image, resource, region, class, and
 timestamp metadata. It excludes credentials, build logs, build details, and
 provider error payloads. `available` is true only when Daytona reports the
 snapshot as `active`.
 
 An agent version's sandbox object requires `enabled`, `provider`, `network`, and
-`capabilities`. When `enabled` is true, it also requires an active snapshot UUID
+`capabilities`. When `enabled` is true, it also requires an available snapshot or preset UUID
 as `snapshotId`.
 Capabilities are unique values from `filesystem_read`,
 `filesystem_write`, `shell`, and `browser`. Publishing an enabled sandbox
-rejects an unknown project provider, missing encryption setup, a snapshot that
-is not active for the selected Daytona connection, or a restricted network
+rejects an unknown project provider, missing encryption setup, an unavailable snapshot or preset, or a restricted network
 policy whose selected connection has no allowlist.
 
 ## Object storage providers
@@ -718,7 +727,7 @@ currently require UTF-8 `.md` content with `text/markdown`. Entry deletion uses
 `?path=references/customers&recursive=true` for a non-empty folder.
 
 Draft paths are package-relative. They never address the API host filesystem or
-a Daytona workspace. Published versions continue to use the existing direct
+a sandbox workspace. Published versions continue to use the existing direct
 create/version endpoints, so API clients do not need to migrate to drafts.
 
 Lifecycle accepts `{ "status": "deprecated" }` or
@@ -1309,7 +1318,7 @@ their shared workspace owner, downloads the archive and manifest from the
 workspace's bound persistent storage provider, verifies the recorded archive
 length and SHA-256, validates the complete tar stream, and streams only the
 requested regular file without writing it to the API host filesystem. It does
-not read from Daytona. Missing sessions or paths return `404`; missing,
+not read from a running sandbox. Missing sessions or paths return `404`; missing,
 changed, or invalid persistent backup data returns `409` and no bytes.
 
 The SDK exposes the same contract through `listSessionFiles(projectId,

@@ -3867,6 +3867,52 @@ describe("management console", () => {
     expect(screen.queryByLabelText("API key secret")).not.toBeInTheDocument();
   });
 
+  it("clears credentials on a provider change and checks boxd networking", async () => {
+    const user = userEvent.setup();
+    const { api } = renderConsole("/sandbox-providers");
+    await user.click(
+      await screen.findByRole("button", { name: "Add sandbox provider" }),
+    );
+    const dialog = within(
+      screen.getByRole("dialog", { name: "Add sandbox provider" }),
+    );
+    await user.type(dialog.getByLabelText("Daytona API key"), "previous-key");
+    await user.selectOptions(dialog.getByLabelText("Provider"), "boxd");
+    expect(dialog.getByLabelText("boxd API key")).toHaveValue("");
+    await user.type(dialog.getByLabelText("Connection key"), "boxd-main");
+    await user.type(dialog.getByLabelText("Display name"), "boxd main");
+    await user.type(dialog.getByLabelText("boxd API key"), "boxd-test-secret");
+    const region = dialog.getByLabelText("Region");
+    expect(region).toHaveValue("fra");
+    await user.selectOptions(region, "nyc");
+    const cidrs = dialog.getByLabelText("Allowed CIDRs");
+    await user.type(cidrs, "10.0.0.0/8");
+    const add = dialog.getByRole("button", { name: "Add provider" });
+    expect(add).toBeDisabled();
+    await user.clear(cidrs);
+    await user.click(add);
+    expect(await screen.findByText("boxd main")).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("boxd-test-secret");
+    expect(
+      (await api.listSandboxProviders()).data.find(
+        (entry) => entry.key === "boxd-main",
+      ),
+    ).toMatchObject({ providerType: "boxd", target: "nyc" });
+    const row = within(screen.getByText("boxd main").closest("tr")!);
+    expect(row.getByText("New York, United States (US)")).toBeInTheDocument();
+    await user.click(row.getByRole("button", { name: "Configure" }));
+    const edit = within(
+      screen.getByRole("dialog", { name: "Configure boxd main" }),
+    );
+    expect(edit.getByLabelText("Region")).toHaveValue("nyc");
+    await user.selectOptions(edit.getByLabelText("Region"), "fra");
+    expect(
+      edit.getByText(/Start a new thread after saving/u),
+    ).toBeInTheDocument();
+    await user.click(edit.getByRole("button", { name: "Save changes" }));
+    expect(await row.findByText("Frankfurt, Germany (EU)")).toBeInTheDocument();
+  });
+
   it("adds a project sandbox provider without redisplaying its secret", async () => {
     const user = userEvent.setup();
     renderConsole("/sandbox-providers");
@@ -4324,6 +4370,45 @@ describe("management console", () => {
       .getByText("workspace.tar.gz")
       .closest("tr") as HTMLElement;
     expect(highlighted.className).toContain("storage-row--highlight");
+  });
+
+  it("publishes a boxd preset without carrying Daytona browser access across", async () => {
+    const user = userEvent.setup();
+    const api = new DemoConsoleApi({ eventDelayMs: 60000 });
+    const provider = await api.createSandboxProvider({
+      key: "boxd-main",
+      displayName: "boxd",
+      providerType: "boxd",
+      target: "fra",
+      apiKey: "secret-test-key",
+      restrictedEgress: { allowedDomains: [], allowedCidrs: [] },
+    });
+    const preset = (await api.listSandboxSnapshots(provider.id)).data[0]!;
+    expect(preset.providerType).toBe("boxd");
+    renderConsole("/agents/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", api);
+    await openSection(user, "Sandbox policy");
+    await user.selectOptions(
+      await screen.findByLabelText("Sandbox provider"),
+      provider.key,
+    );
+    expect(
+      screen.getByRole("option", { name: /boxd · boxd · Frankfurt/u }),
+    ).toBeInTheDocument();
+    await screen.findByRole("option", { name: /boxd Linux · 1 CPU/u });
+    await user.selectOptions(
+      screen.getByLabelText("boxd machine preset"),
+      preset.id,
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Publish new version" }),
+    );
+    expect(await screen.findByText("Version 4")).toBeInTheDocument();
+    const updated = await api.getAgent("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+    expect(updated.versions[0]?.config.sandbox).toMatchObject({
+      provider: provider.key,
+      snapshotId: preset.id,
+      capabilities: ["filesystem_read", "filesystem_write", "shell"],
+    });
   });
 
   it("publishes the selected Daytona snapshot and exact tool capabilities", async () => {

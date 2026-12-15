@@ -1,10 +1,10 @@
 ---
 title: Daytona sandboxes
-description: Add an encrypted project connection and expose only the sandbox tools an agent version needs.
+description: Add an encrypted organization connection and expose only the sandbox tools an agent version needs.
 ---
 
 OAO can attach one persistent Daytona workspace to an agent thread. The
-project owns the encrypted connection; each immutable agent version selects a
+organization owns the encrypted connection. Each immutable agent version selects a
 connection key, network mode, and exact tool capabilities.
 
 ## Add a connection
@@ -27,7 +27,7 @@ target/allowlist do not require republishing an agent version.
 
 ## Select the sandbox on an agent
 
-When creating an agent, enable **Sandbox**, choose a project Daytona connection,
+When creating an agent, enable **Sandbox**, choose an organization Daytona connection,
 choose one of the active snapshots returned by Daytona, then choose `none` or
 `restricted` network access and the capabilities to publish. The same controls
 remain available on the latest agent version. OAO does not expose a local fake
@@ -110,7 +110,7 @@ with the current runtime configuration. Recovery ignores dead Daytona builds,
 restarts stopped workspaces, and keeps the requested target preference separate
 from the effective target reported by Daytona.
 
-With a default project storage provider, OAO asks Daytona for the active sandbox
+With a default organization storage provider, OAO asks Daytona for the active sandbox
 workdir and archives it at the awaited agent-finish seam. If Daytona has deleted
 the thread sandbox, the runtime creates a replacement and restores the verified
 archive into its workdir before exposing tools. See

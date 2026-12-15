@@ -66,10 +66,12 @@ import {
   type PlatformToolHandler,
 } from "@oao/runtime-flue";
 import {
-  createManagedDaytonaFlueSandbox,
-  createProjectDaytonaFlueSandbox,
+  createManagedFlueSandbox,
+  createProjectFlueSandbox,
   type FlueSandboxProviderPort,
-} from "@oao/sandbox-daytona";
+} from "@oao/sandbox-core";
+import { DaytonaManagedProvider } from "@oao/sandbox-daytona";
+import { BoxdManagedProvider } from "@oao/sandbox-boxd";
 import { PostgresToolBroker } from "@oao/tool-broker";
 import { Hono } from "hono";
 
@@ -289,15 +291,15 @@ export async function startRuntimeWorker(input: {
         const sandbox = initial.snapshot.sandbox;
         if (!sandbox.snapshotId)
           throw new Error(
-            "Sandbox-enabled agent versions must select a Daytona snapshot",
+            "Sandbox-enabled agent versions must select a snapshot or machine preset",
           );
         if (sandbox.provider === "local-fake") {
           throw new Error(
-            "The local-fake sandbox is no longer supported; publish a new agent version with a Daytona provider",
+            "The local-fake sandbox is no longer supported; publish a new agent version with a configured provider",
           );
         }
         if (input.daytonaProvider)
-          return createManagedDaytonaFlueSandbox({
+          return createManagedFlueSandbox({
             pool,
             provider: input.daytonaProvider,
             organizationId: initial.organizationId as OrganizationId,
@@ -322,7 +324,13 @@ export async function startRuntimeWorker(input: {
           throw new Error(
             "OAO_CREDENTIAL_ENCRYPTION_KEY is required for project sandbox providers",
           );
-        return createProjectDaytonaFlueSandbox({
+        return createProjectFlueSandbox({
+          resolveProvider(type, options, capabilities) {
+            if (type === "daytona") return new DaytonaManagedProvider(options);
+            if (capabilities.includes("browser"))
+              throw new Error("boxd does not support the browser capability");
+            return new BoxdManagedProvider(options);
+          },
           pool,
           credentialCipher,
           providerKey: sandbox.provider,
@@ -415,6 +423,7 @@ export async function startRuntimeWorker(input: {
           status: "ready",
           profile: "project-providers",
           sandbox: "daytona",
+          sandboxProviders: ["daytona", "boxd"],
         });
       } catch {
         return context.json({ status: "not_ready" }, 503);

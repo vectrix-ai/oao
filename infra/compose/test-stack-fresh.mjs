@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
 
@@ -159,8 +159,9 @@ async function main() {
     "POSTGRES_USER=postgres",
     "-e",
     "POSTGRES_PASSWORD=postgres",
-    "-P",
-    "--health-cmd=pg_isready -U postgres -d oao",
+    "-p",
+    "127.0.0.1::5432",
+    "--health-cmd=pg_isready -h 127.0.0.1 -U postgres -d oao",
     "--health-interval=1s",
     "--health-timeout=3s",
     "--health-retries=60",
@@ -175,6 +176,9 @@ async function main() {
   const runtimeOrigin = `http://127.0.0.1:${runtimePort}`;
   const commonEnvironment = {
     DATABASE_URL: databaseUrl,
+    OAO_CREDENTIAL_ENCRYPTION_KEY:
+      process.env.OAO_CREDENTIAL_ENCRYPTION_KEY ||
+      randomBytes(32).toString("base64"),
   };
 
   run("pnpm", ["--filter", "@oao/db-postgres", "migrate"], {
@@ -204,6 +208,7 @@ async function main() {
       env: {
         ...process.env,
         OAO_TEST_API_URL: apiOrigin,
+        OAO_TEST_RUNTIME_URL: runtimeOrigin,
       },
     },
   );

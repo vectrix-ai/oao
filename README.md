@@ -33,7 +33,7 @@ and stream their progress into your application.
   streams from any HTTP client, or use the typed JavaScript SDK in this
   repository.
 
-Daytona is required only for agents that enable a sandbox. Deterministic
+A Daytona or boxd connection is required only for agents that enable a sandbox. Deterministic
 provider doubles are confined to automated tests; a real model provider
 connection is required to run an agent.
 
@@ -188,7 +188,7 @@ The implemented local profile runs:
 - Flue runtime worker, which also delivers outbound event webhooks
 - PostgreSQL canonical/control/read-model storage and wake queue
 - Configurable development or WorkOS identity plus real project-scoped model
-  providers, with optional Daytona sandboxes
+  providers, with optional Daytona or boxd sandboxes
 
 See [docs/architecture.md](docs/architecture.md) for boundaries and implementation order.
 
@@ -249,7 +249,7 @@ provider credentials.
 
 There is no runnable fake model or sandbox profile. `.env.example` documents
 the platform encryption key used for encrypted project-scoped credentials. A
-model connection is required to run an agent. Daytona is required only when an
+model connection is required to run an agent. A Daytona or boxd connection is required only when an
 agent enables a sandbox, and S3-compatible storage is required only for run
 files and workspace backups.
 

@@ -2483,10 +2483,17 @@ export class HttpConsoleApi implements ConsoleApi {
 
   listSandboxSnapshots = async (
     providerId: string,
-  ): Promise<SandboxSnapshotList> =>
-    this.#projectRequest<SandboxSnapshotList>(
+  ): Promise<SandboxSnapshotList> => {
+    const catalog = await this.#projectRequest<SandboxSnapshotList>(
       `/sandbox-providers/${encodeURIComponent(providerId)}/snapshots`,
     );
+    if (
+      catalog.providerId !== providerId ||
+      catalog.data.some((entry) => entry.providerType !== catalog.providerType)
+    )
+      throw new Error("Sandbox catalog does not match the provider.");
+    return catalog;
+  };
 
   createSandboxProvider = async (
     input: CreateSandboxProviderInput,

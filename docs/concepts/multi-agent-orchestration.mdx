@@ -243,7 +243,7 @@ sequenceDiagram
   participant C as Coordinator session
   participant DB as PostgreSQL
   participant Child as Child session
-  participant WS as Shared Daytona workspace
+  participant WS as Shared sandbox workspace
 
   C->>DB: delegate_agent(key, prompt)
   DB->>DB: Create delegation, child thread/session/run

@@ -51,5 +51,6 @@ For isolated clean-room checks, use `pnpm test:postgres:fresh` and
 `pnpm test:stack:fresh`. The first applies migrations twice and runs all
 database/runtime integration suites. The second launches the real API and
 runtime processes and verifies that the runnable stack fails closed without a
-configured real model provider. Each command removes its temporary PostgreSQL
+configured real model provider. It also checks boxd configuration and
+credential rotation over HTTP without contacting boxd. Each command removes its temporary PostgreSQL
 container in an exit trap, including after failure or interruption.

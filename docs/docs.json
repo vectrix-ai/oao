@@ -56,6 +56,7 @@
           "concepts/multi-agent-orchestration",
           "concepts/skills",
           "sandboxes/daytona",
+          "sandboxes/boxd",
           "storage/workspace-backups"
         ]
       },

@@ -6,9 +6,10 @@ description: "Install, start, verify, stop, and troubleshoot the complete OAO de
 OAO's default development profile runs the console, API, runtime worker, and PostgreSQL on your machine. Development authentication is local, but executing an agent requires an OpenRouter, OpenRouter EU, OpenAI, Anthropic, xAI, or Amazon Bedrock connection.
 
 <Info>
-  PostgreSQL is the only application database in the local profile. Daytona is
-  needed only for sandbox-enabled agents. WorkOS, S3-compatible storage, and an
-  OTLP collector are optional for a sandbox-disabled first session.
+  PostgreSQL is the only application database in the local profile. A sandbox
+  provider is needed only for sandbox-enabled agents. WorkOS, S3-compatible
+  storage, and an OTLP collector are optional for a sandbox-disabled first
+  session.
 </Info>
 
 ## Prerequisites
@@ -254,7 +255,7 @@ A healthy default stack returns:
 {"status":"ok"}
 {"status":"ready"}
 {"status":"ok"}
-{"status":"ready","profile":"project-providers","sandbox":"daytona"}
+{"status":"ready","profile":"project-providers","sandbox":"daytona","sandboxProviders":["daytona","boxd"]}
 ```
 
 The final console request should return an HTTP `200` response. `/healthz` reports process liveness. `/readyz` additionally checks whether the service can use the required PostgreSQL state; the runtime response also identifies the active model profile and sandbox adapter.
@@ -287,9 +288,14 @@ and verifies conflicting publication requests are still rejected. Migration
 `0041_tool_publication_lock.sql` narrows the replay lock without changing the
 approval policy or claim/result fencing.
 
-`test:postgres:fresh` waits for TCP readiness so the temporary initialization
-server cannot trigger a premature test start. It creates a PostgreSQL container on a random host port,
-applies migrations twice, and runs the database and runtime integration suites.
+Both fresh checks wait for PostgreSQL to accept TCP connections so the
+temporary initialization server cannot trigger a premature test start.
+`test:postgres:fresh` applies migrations twice and runs the database and runtime
+integration suites. `test:stack:fresh` starts the API and worker, checks that
+an unconfigured agent is rejected, and uses the console HTTP client to test
+boxd credential rotation and region selection. This test uses a synthetic
+provider credential and makes no requests to boxd. When the local encryption
+key is absent, the harness generates a temporary one.
 Automated tests use explicit provider doubles at adapter boundaries; those
 doubles are never selectable in the runnable API or console. Both fresh checks
 remove their temporary container after success, failure, or interruption and do
@@ -350,7 +356,7 @@ Restart `pnpm dev:local` after editing `.env`. The console uses Vite's strict-po
 ## Configure runtime providers
 
 Runtime execution requires an organization-shared model provider and a
-organization-shared Daytona provider. There is no credential-free fake execution
+shared Daytona or boxd connection. There is no credential-free fake execution
 profile.
 
 ### OpenRouter, OpenRouter EU, OpenAI, Anthropic, xAI, and Amazon Bedrock models
@@ -393,6 +399,13 @@ OpenRouter's EU host; see [OpenRouter EU](/models/openrouter#openrouter-eu-in-re
   write-only console/API inputs and are never returned after encryption.
 </Warning>
 
+### boxd sandboxes
+
+Choose **boxd** in **Sandbox providers** and add a key for a dedicated
+organization. Select Frankfurt (EU, default) or New York (US). Use the same
+credential encryption key on the API and worker. Select a Linux preset when publishing the agent. See
+[boxd sandboxes](/sandboxes/boxd) for network restrictions and setup.
+
 ### Daytona sandboxes
 
 Use the same platform encryption key configured for hosted model providers,
@@ -400,7 +413,7 @@ restart the API and runtime, then open **Sandbox providers** in the console.
 Select **Add sandbox provider**, choose **Daytona**, and add the API key, an
 optional target preference, and the domain/CIDR allowlist agents may use with
 `network: "restricted"`. The key is a write-only input encrypted in PostgreSQL
-for the current project.
+for the current organization.
 
 Choose the connection, one of the active snapshots returned by Daytona, the
 network policy, and exact sandbox capabilities while creating an agent or
@@ -417,7 +430,7 @@ contracts.
 
 ### S3-compatible attachments and workspace backups
 
-To submit run attachments or preserve Daytona files after a sandbox is deleted,
+To submit run attachments or preserve sandbox files after a sandbox is deleted,
 open **Storage providers** and add an organization-shared S3-compatible
 connection.
 The API and runtime use the same `OAO_CREDENTIAL_ENCRYPTION_KEY` to protect its
@@ -425,7 +438,7 @@ write-only credentials. The first connection becomes the organization default
 automatically; you can explicitly select another default later. Attachment
 bytes go directly to this object store and are never persisted in PostgreSQL.
 
-OAO asks Daytona for the thread sandbox's active workdir, archives that directory
+OAO archives the thread sandbox's active workdir
 after each completed agent run, and restores the latest verified archive into a
 new replacement sandbox's workdir. No restart is required after adding or
 rotating a storage connection. See
@@ -564,7 +577,7 @@ The launcher stops the stack if the API, runtime worker, or console does not bec
 - API and runtime use the same canonical 32-byte
   `OAO_CREDENTIAL_ENCRYPTION_KEY`.
 - The project has a configured model provider, an approved model preset, and a
-  Daytona connection.
+  Daytona or boxd connection.
 - The selected immutable agent version references those project provider keys.
 
 Correct the provider configuration, restart `pnpm dev:local` if the platform

@@ -2,7 +2,10 @@ import {
   Client as McpClient,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
-import { AUTHORIZATION_SCOPE_CATALOG } from "@oao/contracts";
+import {
+  BOXD_MACHINE_PRESETS,
+  AUTHORIZATION_SCOPE_CATALOG,
+} from "@oao/contracts";
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
@@ -5504,7 +5507,12 @@ test(
             isApprovedModel: isApprovedCatalogModel,
           },
           sandboxSnapshotCatalog: {
-            listSnapshots: ({ apiKey, target }) => {
+            listSnapshots: ({ apiKey, target, providerType }) => {
+              if (providerType === "boxd") {
+                assert.equal(apiKey, "boxd-rotated-secret");
+                assert.equal(target, "nyc");
+                return Promise.resolve(BOXD_MACHINE_PRESETS);
+              }
               assert.equal(apiKey, "daytona-integration-rotated");
               assert.equal(target, "us");
               return Promise.resolve([
@@ -5941,6 +5949,100 @@ test(
         );
         assert.equal(sandboxAgent.status, 201);
 
+        const boxdCreated = await hosted.request(
+          `${projectPath}/sandbox-providers`,
+          jsonRequest(
+            {
+              key: "integration-boxd",
+              displayName: "boxd",
+              apiKey: "boxd-test-secret",
+              providerType: "boxd",
+            },
+            "boxd-create",
+          ),
+        );
+        assert.equal(boxdCreated.status, 201);
+        const boxdProvider = (await boxdCreated.json()) as {
+          id: string;
+          providerType: string;
+          target: string;
+        };
+        assert.equal(boxdProvider.target, "fra");
+        assert.equal(boxdProvider.providerType, "boxd");
+        assert.doesNotMatch(JSON.stringify(boxdProvider), /boxd-test-secret/u);
+        const url = `${projectPath}/sandbox-providers/${boxdProvider.id}`;
+        const rotated = await hosted.request(url + "/credential", {
+          ...jsonRequest({ apiKey: "boxd-rotated-secret" }, "boxd-rotate"),
+          method: "PUT",
+        });
+        assert.equal(rotated.status, 200);
+        const invalid = await hosted.request(url + "/configuration", {
+          ...jsonRequest(
+            { target: "all", restrictedEgress: {} },
+            "boxd-bad-target",
+          ),
+          method: "PUT",
+        });
+        assert.equal(invalid.status, 400);
+        const resetTarget = await hosted.request(url + "/configuration", {
+          ...jsonRequest(
+            { target: null, restrictedEgress: {} },
+            "boxd-default-target",
+          ),
+          method: "PUT",
+        });
+        assert.equal(resetTarget.status, 200);
+        assert.equal(
+          ((await resetTarget.json()) as { target: string }).target,
+          "fra",
+        );
+        const newYork = await hosted.request(url + "/configuration", {
+          ...jsonRequest(
+            { target: "nyc", restrictedEgress: {} },
+            "boxd-new-york",
+          ),
+          method: "PUT",
+        });
+        assert.equal(newYork.status, 200);
+        assert.equal(
+          ((await newYork.json()) as { target: string }).target,
+          "nyc",
+        );
+        const catalog = await hosted.request(url + "/snapshots");
+        assert.deepEqual(await catalog.json(), {
+          providerType: "boxd",
+          providerId: boxdProvider.id,
+          data: BOXD_MACHINE_PRESETS,
+        });
+        for (const [capability, status] of [
+          ["browser", 400],
+          ["shell", 201],
+        ] as const) {
+          const response = await hosted.request(
+            `${projectPath}/agents`,
+            jsonRequest(
+              {
+                key: "boxd-" + capability,
+                name: "boxd " + capability,
+                config: {
+                  systemPrompt: "Work in a sandbox.",
+                  modelPreset: baseModelPresetKey,
+                  tools: [],
+                  sandbox: {
+                    enabled: true,
+                    provider: "integration-boxd",
+                    snapshotId: BOXD_MACHINE_PRESETS[0]!.id,
+                    network: "none",
+                    capabilities: [capability],
+                  },
+                  limits: { maxTurns: 32, timeoutMs: 60000 },
+                },
+              },
+              "boxd-agent-" + capability,
+            ),
+          );
+          assert.equal(response.status, status, await response.text());
+        }
         const unavailableSnapshotAgent = await hosted.request(
           `${projectPath}/agents`,
           jsonRequest(
@@ -5976,7 +6078,7 @@ test(
         assert.match(auditText, /model_preset\.created/u);
         assert.doesNotMatch(
           auditText,
-          /OPENROUTER_API_KEY|daytona-integration|apiKey|authorization/iu,
+          /OPENROUTER_API_KEY|daytona-integration|boxd-rotated-secret|boxd-test-secret|apiKey|authorization/iu,
         );
 
         // A dedicated connection and preset, so removal cannot disturb the

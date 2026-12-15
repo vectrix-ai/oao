@@ -18,12 +18,13 @@ import {
 import { McpRemoteClient, allowPrivateMcpNetwork } from "@oao/mcp-remote";
 import { allowPrivateWebhookNetwork } from "@oao/event-webhooks";
 import { ProviderCredentialCipher } from "@oao/provider-credentials";
+import { listBoxdSnapshots } from "@oao/sandbox-boxd";
 import { listDaytonaSnapshots } from "@oao/sandbox-daytona";
 import { createApiApp } from "./app.js";
 import { composeAuthentication } from "./composition.js";
 import { loadServerConfiguration } from "./config.js";
 import { mountConsoleStatic } from "./console-static.js";
-import { apiErrorLogFields } from "./errors.js";
+import { HttpApiError, apiErrorLogFields } from "./errors.js";
 import { PostgresApiStore } from "./store.js";
 import { PostgresRuntimeCommandPort } from "./runtime-commands.js";
 
@@ -150,7 +151,15 @@ const app = createApiApp({
     promptCacheTtls: supportedPromptCacheTtls,
   },
   sandboxSnapshotCatalog: {
-    listSnapshots: listDaytonaSnapshots,
+    listSnapshots: (input) =>
+      input.providerType === "boxd"
+        ? listBoxdSnapshots(input).catch(() => {
+            throw new HttpApiError(
+              "bad_request",
+              "Check the boxd key and organization. The selected region must be enabled and the sandbox must have no inherited secrets.",
+            );
+          })
+        : listDaytonaSnapshots(input),
   },
   authConfiguration: {
     provider: configuration.authProvider,

@@ -101,7 +101,9 @@ function connectionLabel(entry: RequiredCredential): string {
     case "model_provider":
       return `${MODEL_PROVIDER_LABELS[entry.providerType ?? ""] ?? "Model"} model provider`;
     case "sandbox_provider":
-      return "Daytona sandbox provider";
+      return entry.providerType === "boxd"
+        ? "boxd sandbox provider"
+        : "Daytona sandbox provider";
     case "storage_provider":
       return "S3 storage provider";
     case "mcp_credential":

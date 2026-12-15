@@ -1,4 +1,7 @@
 import {
+  BOXD_MACHINE_PRESETS,
+  DEFAULT_BOXD_REGION,
+  boxdConfigurationError,
   CONFIGURATION_BACKUP_FORMAT,
   CONFIGURATION_BACKUP_FORMAT_VERSION,
   MODEL_PRESET_MAX_PROMPT_CACHE_PREFIX_CHARS_MAX,
@@ -1634,12 +1637,27 @@ export class DemoConsoleApi implements ConsoleApi {
       );
   }
 
+  #assertBoxdPolicy(sandbox: AgentVersionConfig["sandbox"]) {
+    if (!sandbox.enabled) return;
+    const provider = this.#sandboxProviders.find(
+      (entry) => entry.key === sandbox.provider,
+    );
+    if (provider?.providerType !== "boxd") return;
+    if (sandbox.capabilities.includes("browser"))
+      throw new Error("boxd does not support the browser capability");
+    if (
+      !BOXD_MACHINE_PRESETS.some((preset) => preset.id === sandbox.snapshotId)
+    )
+      throw new Error("Select an available boxd machine preset");
+  }
+
   async createAgent(input: {
     readonly name: string;
     readonly description: string;
     readonly initialConfig: AgentVersionConfig;
   }): Promise<AgentSummary> {
     this.#assertApprovedPreset(input.initialConfig.modelPreset);
+    this.#assertBoxdPolicy(input.initialConfig.sandbox);
     this.#counter += 1;
     const now = new Date().toISOString();
     const id = `dddddddd-dddd-4ddd-8ddd-${String(this.#counter).padStart(12, "0")}`;
@@ -1695,6 +1713,7 @@ export class DemoConsoleApi implements ConsoleApi {
     const agent = this.#agents.find((item) => item.id === id);
     if (!agent) throw new Error("Agent not found");
     this.#assertApprovedPreset(config.modelPreset);
+    this.#assertBoxdPolicy(config.sandbox);
     this.#assertDelegatesPublishable(agent, config);
     this.#assertFollowedSkillsAvailable(config);
     const version = (agent.version ?? 0) + 1;
@@ -3994,6 +4013,12 @@ export class DemoConsoleApi implements ConsoleApi {
       (entry) => entry.id === providerId,
     );
     if (!provider) throw new Error("Sandbox provider not found.");
+    if (provider.providerType === "boxd")
+      return {
+        data: structuredClone(BOXD_MACHINE_PRESETS),
+        providerId,
+        providerType: provider.providerType,
+      };
     return {
       data: [
         {
@@ -4042,6 +4067,13 @@ export class DemoConsoleApi implements ConsoleApi {
     input: CreateSandboxProviderInput,
   ): Promise<ProjectSandboxProvider> {
     this.#guard();
+    if (input.providerType === "boxd") {
+      const error = boxdConfigurationError(
+        input.target,
+        input.restrictedEgress,
+      );
+      if (error) throw new Error(error);
+    }
     this.#counter += 1;
     const now = new Date().toISOString();
     const created: ProjectSandboxProvider = {
@@ -4049,11 +4081,14 @@ export class DemoConsoleApi implements ConsoleApi {
       organizationId: ORG_ID,
       key: input.key,
       displayName: input.displayName,
-      providerType: "daytona",
+      providerType: input.providerType,
       credentialConfigured: true,
       credentialFingerprint: "c3d4e5f6a1b2",
       credentialVersion: 1,
-      target: input.target,
+      target:
+        input.providerType === "boxd"
+          ? (input.target ?? DEFAULT_BOXD_REGION)
+          : input.target,
       restrictedEgress: {
         allowedDomains: [...input.restrictedEgress.allowedDomains],
         allowedCidrs: [...input.restrictedEgress.allowedCidrs],
@@ -4097,9 +4132,19 @@ export class DemoConsoleApi implements ConsoleApi {
       (entry) => entry.id === providerId,
     );
     if (!current) throw new Error("Sandbox provider not found.");
+    if (current.providerType === "boxd") {
+      const error = boxdConfigurationError(
+        input.target,
+        input.restrictedEgress,
+      );
+      if (error) throw new Error(error);
+    }
     const updated = {
       ...current,
-      target: input.target,
+      target:
+        current.providerType === "boxd"
+          ? (input.target ?? DEFAULT_BOXD_REGION)
+          : input.target,
       restrictedEgress: {
         allowedDomains: [...input.restrictedEgress.allowedDomains],
         allowedCidrs: [...input.restrictedEgress.allowedCidrs],
@@ -5046,7 +5091,7 @@ export class DemoConsoleApi implements ConsoleApi {
       )
     )
       warnings.push(
-        "Agents with a sandbox keep their Daytona snapshot IDs. Restore into the same Daytona account, or publish new versions with a snapshot from the new account.",
+        "Agents with a sandbox keep their snapshot or preset IDs. Restore into the same provider account, or publish new versions with a snapshot from the new account.",
       );
 
     return {

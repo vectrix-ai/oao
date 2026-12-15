@@ -40,9 +40,8 @@ remain unsupported by the upload contract.
 
 The selected agent version must enable a sandbox. Text inputs require either
 `filesystem_read` or `shell`; binary inputs require `shell`. Choose a Daytona
-snapshot with the software needed for the formats the agent will receive. New
-sandbox-enabled agent versions cannot be published without selecting an active
-snapshot returned by Daytona. OAO does not substitute or build an image.
+snapshot or [boxd preset](/sandboxes/boxd) with the software needed for the
+formats the agent will receive. OAO does not install additional packages.
 
 The project must also have a default [S3-compatible storage
 provider](/storage/workspace-backups). OAO rejects a file submission before
@@ -271,7 +270,7 @@ manifest. This is an authoritative path comparison rather than an inference
 from shell command text.
 
 Every **Backed up** file also has a download action. It calls the authenticated
-session Files API, not Daytona and not a provider-specific public URL. The API
+session Files API, without a provider-specific public URL. The API
 reads the latest verified workspace archive from the persistent storage
 provider bound to that workspace.
 
@@ -305,7 +304,7 @@ requires `session:read`. The session, its shared workspace owner, and the
 storage-provider object are resolved inside the caller's organization and
 project. The API verifies the persistent archive and streams the requested
 regular file without writing it to the API host filesystem. It never reaches
-back into the live or stopped Daytona sandbox.
+back into the live or stopped sandbox.
 
 ## Runtime and event behavior
 

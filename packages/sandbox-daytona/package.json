@@ -30,6 +30,7 @@
     "@oao/domain": "workspace:*",
     "@oao/model-images": "workspace:*",
     "@oao/provider-credentials": "workspace:*",
+    "@oao/sandbox-core": "workspace:*",
     "typebox": "1.4.7"
   },
   "devDependencies": {

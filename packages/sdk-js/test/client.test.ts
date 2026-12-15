@@ -753,6 +753,47 @@ test("client publishes the exact managed-agent configuration contract", async ()
   assert.deepEqual(await request?.json(), config);
 });
 
+test("client sends boxd connections and reads machine presets on the sandbox routes", async () => {
+  const requests: Request[] = [];
+  const client = new OaoClient({
+    baseUrl: "https://api.example.test",
+    fetch: async (input, init) => {
+      const request = new Request(input, init);
+      requests.push(request);
+      return Response.json(
+        request.method === "POST"
+          ? { id: "boxd-test", providerType: "boxd" }
+          : {
+              providerId: "boxd-test",
+              providerType: "boxd",
+              data: [{ providerType: "boxd", cpu: 1, memoryGiB: 4 }],
+            },
+      );
+    },
+  });
+  const provider = await client.createSandboxProvider(
+    "project-1",
+    {
+      key: "boxd-test",
+      displayName: "boxd",
+      providerType: "boxd",
+      apiKey: "sample-key",
+      target: "nyc",
+    },
+    { idempotencyKey: "boxd-create" },
+  );
+  const body = (await requests[0]!.json()) as {
+    providerType: string;
+    target: string;
+  };
+  assert.equal(body.providerType, "boxd");
+  assert.equal(body.target, "nyc");
+  const catalog = await client.listSandboxSnapshots("project-1", provider.id);
+  assert.equal(catalog.providerType, "boxd");
+  assert.equal(catalog.data[0]?.cpu, 1);
+  assert.match(requests[1]!.url, /sandbox-providers\/boxd-test\/snapshots$/u);
+});
+
 test("client manages project Daytona connections without a credential read path", async () => {
   const requests: Request[] = [];
   const provider = {

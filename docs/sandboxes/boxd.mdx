@@ -1,0 +1,124 @@
+---
+title: boxd sandboxes
+description: Run file and shell tools in isolated Linux machines and keep a workspace across runs.
+---
+
+Each sandbox-enabled thread gets a boxd Linux machine. Delegates that share the
+coordinator's workspace use that same machine. For browser tools or custom
+images, choose [Daytona](/sandboxes/daytona).
+
+## Connect an account
+
+1. Configure the same `OAO_CREDENTIAL_ENCRYPTION_KEY` for the API and worker.
+2. Use a dedicated boxd organization with the desired region enabled.
+   Create an API key that can list regions and list, create,
+   start, resume, wake, hibernate, and delete machines, run commands, and
+   access the filesystem. It also needs to list organization and secret metadata
+   and enable HTTPS sign-in. Allow the API and worker to reach the boxd service.
+3. In **Sandbox providers**, select **Add sandbox provider** and choose **boxd**.
+   Enter a connection key such as `boxd-main`, a display name, and the API key.
+   Select **Frankfurt, Germany (EU)** or **New York, United States (US)**.
+   The key is encrypted and shared across the OAO organization.
+4. For restricted internet access, enter allowed hostnames, wildcard hostnames
+   such as `*.example.com`, or public IPv4 CIDRs. Leave these fields empty if
+   all agents will use `none`.
+5. In **Agents**, enable the sandbox, select the connection, and choose a
+   **boxd machine preset**. Select the network policy and capabilities, then
+   publish. The catalog checks the key and region. Account quotas and capacity
+   still apply when a machine starts.
+
+<Warning>
+  Use a dedicated organization without sensitive environment variables. OAO
+  checks personal and organization secret scopes at discovery, creation, and
+  reuse. Only unattached secrets are permitted because [host-bound
+  secrets](https://docs.boxd.sh/guides/egress) can allow additional
+  destinations. Keep these settings in place throughout a run. OAO disables SSH
+  and requires boxd sign-in on the default HTTPS route before exposing tools.
+</Warning>
+
+## Choose a sandbox region
+
+Frankfurt (`fra`) is the default. Choose New York (`nyc`) for US workloads.
+OAO pins every sandbox to the selected region regardless of the account
+default. If the region is unavailable or boxd cannot confirm a machine's
+placement, OAO stops the operation without trying another region.
+
+For agents in both regions, create two connections with distinct keys such as
+`boxd-eu` and `boxd-us`. Select the appropriate connection when publishing
+each agent. For EU-only workloads, keep the agent on the Frankfurt connection.
+
+Changing the region under **Configure** affects every agent using that
+connection. Existing workspaces stay in the original region. Start a new
+thread to use the new region, or restore the original setting to continue an
+existing workspace.
+
+[boxd's region guide](https://docs.boxd.sh/guides/regions) explains which
+data stays with a machine and which data is shared across regions.
+Machine data stays in its region. Account data, including API keys and secrets,
+is shared across regions the organization uses. The [privacy
+notice](https://boxd.sh/privacy) allows some account and billing processing
+outside the EU.
+
+For EU-only workloads, verify the location of the OAO services, model provider,
+workspace backup storage, and any allowed destinations separately. Use
+`network: "none"` unless you have verified the destinations.
+
+## Configure an agent through the API
+
+Create a connection through the [sandbox providers API](/reference/http-api#sandbox-providers)
+with this request body.
+
+```json
+{
+  "providerType": "boxd",
+  "key": "boxd-main",
+  "displayName": "boxd Frankfurt",
+  "apiKey": "replace-with-a-dedicated-key",
+  "target": "fra",
+  "restrictedEgress": {
+    "allowedDomains": ["api.example.com"],
+    "allowedCidrs": []
+  }
+}
+```
+
+Choose an available ID from the connection's `/snapshots` route. The example
+below selects 1 vCPU and 4 GiB of memory. Other presets offer 2/8, 4/16, and
+8/32 vCPU/GiB. The ID pins the size. The underlying boxd Linux image can change
+between machine creations.
+
+```json
+{
+  "sandbox": {
+    "enabled": true,
+    "provider": "boxd-main",
+    "snapshotId": "bc3bf353-375d-4632-8d7c-60382b55806b",
+    "network": "none",
+    "capabilities": ["filesystem_read", "filesystem_write", "shell"]
+  }
+}
+```
+
+OAO creates an [isolated machine](https://docs.boxd.sh/use-cases/sandboxes)
+with no shared networks. A saved boxd snapshot could merge earlier permissions
+into the [machine spec](https://docs.boxd.sh/guides/machine-specs), so OAO
+only offers clean presets. The `browser` capability is rejected.
+
+`none` sets the boxd egress list to `["none"]`. An empty boxd list would allow
+unrestricted internet access. `restricted` requires at least one entry and
+supports up to 256 total entries. Private IPv4 ranges and IPv6 CIDRs are
+unsupported. See [boxd egress rules](https://docs.boxd.sh/guides/egress-allowlist)
+for hostname matching and DNS behavior.
+
+## Workspace lifecycle
+
+OAO looks up a machine using a hash of the thread workspace identity. It checks
+the machine's identity, isolation, and egress before reuse. A policy mismatch
+fails the run. Start a new thread after changing network settings.
+OAO requests auto-suspend after 900 seconds and auto-destroy after 3,600
+seconds of inactivity. Provider charges and storage limits apply.
+
+Files under `/home/boxd/workspace` can be saved to
+[workspace backups](/storage/workspace-backups). Set up default storage before
+relying on recovery. Files outside that directory, installed system packages,
+and running processes are not restored on a replacement machine.

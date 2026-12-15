@@ -617,15 +617,22 @@ export class OaoClient {
     );
   }
 
-  listSandboxSnapshots(
+  /** List Daytona snapshots or isolated boxd machine presets for this connection. */
+  async listSandboxSnapshots(
     projectId: string,
     providerId: string,
     options?: RequestOptions,
   ): Promise<SandboxSnapshotList> {
-    return this.#request(
+    const catalog = await this.#request<SandboxSnapshotList>(
       this.routes.sandboxProviderSnapshots(projectId, providerId),
       options,
     );
+    if (
+      catalog.providerId !== providerId ||
+      catalog.data.some((entry) => entry.providerType !== catalog.providerType)
+    )
+      throw new Error("Sandbox catalog does not match the provider.");
+    return catalog;
   }
 
   createSandboxProvider(

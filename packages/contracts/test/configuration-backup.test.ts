@@ -481,3 +481,29 @@ test("backup reference checks reject OpenRouter apiFormat settings on direct pro
   };
   assert.deepEqual(checkConfigurationBackupReferences(savedPreset), []);
 });
+
+test("boxd restores preserve New York and default to Frankfurt", () => {
+  const backup = (target: string | null) => ({
+    ...fixture(),
+    sandboxProviders: [
+      {
+        id: id(91),
+        key: "boxd-main",
+        displayName: "boxd",
+        providerType: "boxd",
+        target,
+        restrictedEgress: { allowedDomains: [], allowedCidrs: [] },
+        credentialFingerprint: "0123456789ab",
+      },
+    ],
+  });
+  assert.equal(
+    parseConfigurationBackup(backup(null)).sandboxProviders[0]?.target,
+    "fra",
+  );
+  assert.equal(
+    parseConfigurationBackup(backup("nyc")).sandboxProviders[0]?.target,
+    "nyc",
+  );
+  assert.throws(() => parseConfigurationBackup(backup("all")));
+});

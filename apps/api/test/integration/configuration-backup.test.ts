@@ -310,6 +310,19 @@ async function seedSource(
   await call(
     app,
     "POST",
+    `${project}/sandbox-providers`,
+    {
+      key: "backup-boxd",
+      displayName: "Backup boxd",
+      providerType: "boxd",
+      target: "nyc",
+      apiKey: SECRETS.daytona,
+    },
+    201,
+  );
+  await call(
+    app,
+    "POST",
     `${project}/storage-providers`,
     {
       key: "backup-s3",
@@ -1225,6 +1238,7 @@ test(
           [
             ["model_provider", "backup-openrouter"],
             ["sandbox_provider", "backup-daytona"],
+            ["sandbox_provider", "backup-boxd"],
             ["storage_provider", "backup-s3"],
             ["mcp_credential", "backup-trace-token"],
             ["mcp_credential", "backup-extraction-oauth"],
