@@ -4375,6 +4375,19 @@ describe("management console", () => {
   it("publishes a boxd preset without carrying Daytona browser access across", async () => {
     const user = userEvent.setup();
     const api = new DemoConsoleApi({ eventDelayMs: 60000 });
+    await api.createStorageProvider({
+      key: "workspace-eu",
+      displayName: "Workspace EU",
+      providerType: "s3",
+      endpoint: "https://objects.example.test",
+      region: "eu-test-1",
+      bucket: "oao-workspaces",
+      prefix: "oao",
+      forcePathStyle: false,
+      setDefault: true,
+      accessKeyId: "access-key-value",
+      secretAccessKey: "secret-access-key-value",
+    });
     const provider = await api.createSandboxProvider({
       key: "boxd-main",
       displayName: "boxd",
@@ -4399,6 +4412,9 @@ describe("management console", () => {
       screen.getByLabelText("boxd machine preset"),
       preset.id,
     );
+    const retention = screen.getByLabelText("Sandbox retention (minutes)");
+    expect(retention).toHaveValue("");
+    await user.type(retention, "0");
     await user.click(
       screen.getByRole("button", { name: "Publish new version" }),
     );
@@ -4407,6 +4423,7 @@ describe("management console", () => {
     expect(updated.versions[0]?.config.sandbox).toMatchObject({
       provider: provider.key,
       snapshotId: preset.id,
+      retentionMinutes: 0,
       capabilities: ["filesystem_read", "filesystem_write", "shell"],
     });
   });

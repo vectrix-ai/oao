@@ -1,4 +1,5 @@
 import test from "node:test";
+import { NotFoundError } from "@boxd-sh/sdk";
 import assert from "node:assert/strict";
 import type {
   Boxd,
@@ -14,7 +15,11 @@ const preset = BOXD_MACHINE_PRESETS[0]!.id;
 const policy = { mode: "none" } as const;
 const root = "/home/boxd/workspace";
 
-function fixture(inheritsSecrets = false, target?: "fra" | "nyc") {
+function fixture(
+  inheritsSecrets = false,
+  target?: "fra" | "nyc",
+  destroyAfter = 3600,
+) {
   const machine = {
     name: "",
     id: "instance",
@@ -50,6 +55,7 @@ function fixture(inheritsSecrets = false, target?: "fra" | "nyc") {
       assert.equal(spec.size, "1x4");
       assert.equal(params.config?.ssh, false);
       assert.equal(params.config?.autoSuspendTimeout, 900);
+      assert.equal(params.config?.autoDestroyTimeout, destroyAfter);
       assert.equal(spec.base, undefined);
       Object.assign(machine, {
         name: params.name,
@@ -62,6 +68,7 @@ function fixture(inheritsSecrets = false, target?: "fra" | "nyc") {
       return [machine];
     },
     async get() {
+      if (lifecycle.includes("delete")) throw new NotFoundError("gone");
       return machine;
     },
     async delete() {
@@ -342,4 +349,27 @@ test("boxd redacts errors from the SDK", async () => {
   await assert.rejects(provider.findByCreationKey(key, policy, preset), {
     message: "boxd sandbox operation failed",
   });
+});
+
+test("managed retention disables boxd destruction and deletes the verified machine without waking it", async () => {
+  for (const retentionMinutes of [0, 240]) {
+    const { provider, machine, lifecycle, calls } = fixture(false, "fra", 0);
+    await provider.create({
+      creationKey: key,
+      snapshotId: preset,
+      egress: policy,
+      retentionMinutes,
+    });
+    machine.status = "hibernated";
+    assert.equal(
+      (await provider.findByCreationKey(key, policy, preset, "retire"))
+        ?.providerRef,
+      machine.id,
+    );
+    await assert.rejects(provider.destroy(machine.id, "other"));
+    await provider.destroy(machine.id, key);
+    await provider.destroy(machine.id, key);
+    assert.deepEqual(calls, []);
+    assert.equal(lifecycle.filter((action) => action === "delete").length, 1);
+  }
 });

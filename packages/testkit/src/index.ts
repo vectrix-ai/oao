@@ -199,3 +199,9 @@ export function pngDimensions(bytes: Uint8Array): {
     throw new TypeError("Not a PNG");
   return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
 }
+
+// A gzip tar containing output/result.csv with a 42-byte body.
+export const retainedArchive = Buffer.from(
+  "H4sIAAAAAAAC/+3NMQrCQBQE0H8UT6Abk3ifIHZCJLub82e1EawsRATfa2aYZuZabrUclkuu17I/5zU+LzWnYXhk85opjcdnv+9d1/dj7FJ8Qc1lWtp9/KfpbQEAAAAAAAAAAMAP2QDv5rkoACgAAA==",
+  "base64",
+);

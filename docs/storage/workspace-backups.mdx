@@ -37,6 +37,50 @@ Credentials can be rotated, and the project default can be changed.
   policy for your requirements.
 </Warning>
 
+## Sandbox retention
+
+Choose how long an agent keeps its live machine after a run. Configure default
+storage first, then open **Agents**, select the agent and open **Sandbox policy**.
+Set **Sandbox retention (minutes)** and publish a new version. The same field
+is available when creating an agent. Start a new session to use the new version.
+
+| Value       | Behavior                                                                                    |
+| ----------- | ------------------------------------------------------------------------------------------- |
+| Blank       | Inherit the provider timers. Workspace backups remain optional.                             |
+| 0           | Delete the machine as soon as the result is committed and the workspace is safe to release. |
+| 1 to 43,200 | Keep the machine for that many whole minutes after the last run settles, then delete it.    |
+
+For example, choose **0** for an extraction agent and **1440** for a coding
+agent that should keep its workspace for a day. They can use the same
+connection. Set the same value on all delegates that share a workspace. The
+setting controls machine deletion. Provider sleep timers can still pause the
+machine. Object storage retention and billing are independent.
+
+OAO records the deadline in PostgreSQL when the run settles. The runtime
+worker checks for due work every second when idle. New use resets the timer.
+Queued runs, active delegates, unsettled dispatches and pending approvals
+block cleanup across the entire workspace. An unfinished sandbox command
+also blocks cleanup until it completes or five minutes have passed since its
+run settled. This lets interrupted commands wind down without keeping a
+machine forever after a worker crash.
+After a restart the worker picks up outstanding deadlines and retries
+deletion by the retired machine's ID. Provider latency and worker load can
+delay release.
+
+Before retirement, OAO verifies the saved archive, its manifest, checksum
+and restore limits. If the run could not finish its backup or another run
+was still using the machine, the worker takes a fresh backup once idle.
+Missing or invalid backups block deletion. Check the session's sandbox
+diagnostics for `sandbox_backup_unverified` or `sandbox_deletion_failed`.
+Fix storage access, restore missing objects, or correct provider permissions.
+The worker retries failed cleanup after 30 seconds.
+
+A follow-up in the same session recreates a deleted machine and restores
+the workspace before tools run. Keep the configured image or preset, storage
+objects and provider access available. A missing or corrupt required archive
+blocks restoration. Processes, memory, packages installed outside the backed-up
+directory and other files outside that directory do not survive deletion.
+
 ## Backup lifecycle
 
 The first successful backup binds a thread to the selected storage provider.

@@ -1008,8 +1008,10 @@ describe("HTTP console adapter", () => {
           },
         ],
         sandbox: {
-          enabled: false,
-          provider: "local-fake",
+          enabled: true,
+          provider: "daytona-primary",
+          snapshotId: "77777777-7777-4777-8777-777777777777",
+          retentionMinutes: 0,
           network: "none",
           capabilities: ["filesystem_read", "filesystem_write", "shell"],
         },
@@ -1026,7 +1028,8 @@ describe("HTTP console adapter", () => {
     );
     expect(JSON.parse(String(createInit.body))).toMatchObject({
       name: "Local agent",
-      config: {
+      initialConfig: {
+        sandbox: { retentionMinutes: 0 },
         modelPreset: "local-default",
         harnessOperations: [
           expect.objectContaining({ key: "verify_order", timeoutMs: 120000 }),

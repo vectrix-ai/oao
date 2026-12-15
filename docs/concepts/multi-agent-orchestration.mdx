@@ -62,7 +62,8 @@ child from the coordinator's own agent definition. The platform tool names
 `delegate_agent` and `message_agent` are reserved.
 
 Because the workspace is shared, coordinator and child versions must select
-the same sandbox enabled state, provider key, snapshot, and network policy.
+the same sandbox enabled state, provider key, snapshot, network policy and
+[sandbox retention](/storage/workspace-backups#sandbox-retention).
 Their capability arrays may differ, so a child can receive a narrower set of
 filesystem, shell, or browser tools. Publication also rejects direct or
 indirect delegate cycles.
@@ -199,7 +200,7 @@ For example:
 {
   "error": {
     "code": "conflict",
-    "message": "Agent \"Shipment coordinator\" version 4: delegate shipment-extraction follows agent \"Shipment extraction\", whose latest version 8 uses a different sandbox enabled state, provider, snapshot, or network policy than the coordinator. Publish a compatible coordinator version, or pin a compatible version of the delegate.",
+    "message": "Agent \"Shipment coordinator\" version 4: delegate shipment-extraction follows agent \"Shipment extraction\", whose latest version 8 uses a different sandbox enabled state, provider, snapshot, network policy or retention than the coordinator. Publish a compatible coordinator version, or pin a compatible version of the delegate.",
     "requestId": "..."
   }
 }

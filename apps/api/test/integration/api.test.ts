@@ -409,6 +409,26 @@ test(
       ),
     );
     assert.equal(fileSandboxProviderResponse.status, 201);
+    await t.test("custom retention needs backup storage", async () => {
+      const response = await app.request(
+        `${projectPath}/agents`,
+        jsonRequest(
+          {
+            name: "Extraction",
+            initialConfig: {
+              systemPrompt: "Extract the input.",
+              modelPreset: baseModelPresetKey,
+              tools: [],
+              sandbox: { ...fileSandbox, retentionMinutes: 0 },
+              limits: { maxTurns: 32, timeoutMs: 60000 },
+            },
+          },
+          "no-retention-storage",
+        ),
+      );
+      assert.equal(response.status, 400);
+      assert.match(await response.text(), /default storage provider/u);
+    });
 
     await t.test("context, readiness and tenant/RLS route scope", async () => {
       assert.equal((await app.request("/readyz")).status, 200);
@@ -5938,6 +5958,7 @@ test(
                   enabled: true,
                   provider: "integration-daytona",
                   snapshotId: "77777777-7777-4777-8777-777777777777",
+                  retentionMinutes: 0,
                   network: "restricted",
                   capabilities: ["filesystem_read", "shell", "browser"],
                 },
@@ -5947,7 +5968,61 @@ test(
             "sandbox-agent-1",
           ),
         );
-        assert.equal(sandboxAgent.status, 201);
+        assert.equal(
+          sandboxAgent.status,
+          201,
+          await sandboxAgent.clone().text(),
+        );
+        const agent = (await sandboxAgent.json()) as {
+          id: string;
+          sandbox: { retentionMinutes: number };
+        };
+        assert.equal(agent.sandbox.retentionMinutes, 0);
+        const versions = await hosted.request(
+          `${projectPath}/agents/${agent.id}/versions`,
+        );
+        const first = (
+          (await versions.json()) as { data: { config: { sandbox: object } }[] }
+        ).data[0]!.config;
+        const republished = await hosted.request(
+          `${projectPath}/agents/${agent.id}/versions`,
+          jsonRequest(
+            { ...first, sandbox: { ...first.sandbox, retentionMinutes: 45 } },
+            "retention-version-2",
+          ),
+        );
+        assert.equal(republished.status, 201, await republished.clone().text());
+        assert.equal(
+          (
+            (await republished.json()) as {
+              config: { sandbox: { retentionMinutes: number } };
+            }
+          ).config.sandbox.retentionMinutes,
+          45,
+        );
+
+        const incompatible = await hosted.request(
+          `${projectPath}/agents`,
+          jsonRequest(
+            {
+              name: "Retention coordinator",
+              initialConfig: {
+                ...first,
+                delegates: [
+                  {
+                    agentId: agent.id,
+                    key: "extract",
+                    description: "Extract the input.",
+                    maxParallel: 1,
+                  },
+                ],
+              },
+            },
+            "retention-mismatch",
+          ),
+        );
+        assert.equal(incompatible.status, 400);
+        assert.match(await incompatible.text(), /retention must also match/u);
 
         const boxdCreated = await hosted.request(
           `${projectPath}/sandbox-providers`,
@@ -6031,6 +6106,7 @@ test(
                   sandbox: {
                     enabled: true,
                     provider: "integration-boxd",
+                    retentionMinutes: 15,
                     snapshotId: BOXD_MACHINE_PRESETS[0]!.id,
                     network: "none",
                     capabilities: [capability],

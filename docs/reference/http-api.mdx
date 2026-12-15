@@ -770,6 +770,30 @@ to make the same sandbox selection available in API-driven creation as in the
 console. `provider` must be a key returned by the sandbox provider list route;
 there is no public fake-sandbox provider.
 
+For both agent creation and version publication, `sandbox.retentionMinutes`
+is optional. Omit it for provider defaults. Set it to an integer from 0 to
+43,200 for worker-managed deletion after the workspace's last run settles.
+Zero requests immediate deletion once the result and verified backup are
+durable. Invalid values and enabled custom policies without default storage
+return `400`. Each version stores the setting and returns it in its sandbox
+policy. Existing sessions keep their version. See
+[Sandbox retention](/storage/workspace-backups#sandbox-retention).
+
+For example, publish a complete version with the JavaScript SDK using the
+current version's configuration and an enabled sandbox.
+
+```ts
+await client.publishAgentVersion(
+  projectId,
+  agentId,
+  {
+    ...config,
+    sandbox: { ...config.sandbox, retentionMinutes: 0 },
+  },
+  { idempotencyKey: "extractor-immediate-release-v1" },
+);
+```
+
 Set `config.skillVersionIds` to a unique array of active, exact Skill version
 UUIDs from the same project whose Skills are enabled and not removed. The
 server records immutable agent-version bindings; the array is not a reference
@@ -810,7 +834,7 @@ when each session starts. An entry names exactly one of `agentVersionId` and
 maximum is 32 bindings and `maxParallel` is 1–8. The reserved platform tools
 `delegate_agent` and `message_agent` are supplied by OAO and must not appear in
 `config.tools`. Coordinator and child versions must have the same sandbox
-enabled state, provider, snapshot, and network policy; for a followed agent
+enabled state, provider, snapshot, network policy and retention. For a followed agent
 the check uses its latest version. A followed agent must be live and published
 and must not be the coordinator itself. Cycles are rejected, walking followed
 agents through their latest versions. Each violation returns a `bad_request`

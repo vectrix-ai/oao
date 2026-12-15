@@ -1836,6 +1836,7 @@ function sharedSandboxPolicy(
     ...(sandbox.snapshotId === undefined
       ? {}
       : { snapshotId: sandbox.snapshotId }),
+    retentionMinutes: sandbox.retentionMinutes,
     network: sandbox.network,
   });
 }
@@ -1935,7 +1936,7 @@ async function assertAgentDelegatesCompatible(
       )
         throw new HttpApiError(
           "bad_request",
-          `Delegate ${agent.name} must use the same sandbox enabled state, provider, snapshot, and network policy as the coordinator; its latest version ${agent.version} does not, so publish a compatible child version first`,
+          `Delegate ${agent.name} must use the same sandbox enabled state, provider, snapshot, and network policy as the coordinator. Sandbox retention must also match. Publish a compatible child version to replace version ${agent.version} first`,
         );
       continue;
     }
@@ -1955,7 +1956,7 @@ async function assertAgentDelegatesCompatible(
     )
       throw new HttpApiError(
         "bad_request",
-        `Delegate ${child.name} must use the same sandbox enabled state, provider, snapshot, and network policy as the coordinator; publish a compatible child version first`,
+        `Delegate ${child.name} must use the same sandbox enabled state, provider, snapshot, and network policy as the coordinator. Sandbox retention must also match. Publish a compatible child version first`,
       );
   }
   if (agentDefinitionId) {
@@ -2153,6 +2154,17 @@ async function assertSandboxProviderApproved(
       "bad_request",
       "config.sandbox.snapshotId is required when the sandbox is enabled",
     );
+  if (config.retentionMinutes !== undefined) {
+    const storage = await transaction.query(
+      "SELECT 1 FROM oao.project_storage_providers WHERE organization_id=$1 AND is_default",
+      [actor.organizationId],
+    );
+    if (!storage.rowCount)
+      throw new HttpApiError(
+        "bad_request",
+        "Sandbox retention requires a default storage provider for workspace backups",
+      );
+  }
   if (!projectProvidersEnabled)
     throw new HttpApiError(
       "bad_request",

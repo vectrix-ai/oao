@@ -852,12 +852,17 @@ empty. Capabilities map to tools as follows: `filesystem_read` adds `read`;
 `glob`; and on Daytona `browser` adds `browser_navigate`, `browser_snapshot`, and
 `browser_interact`.
 
-The selected provider, snapshot, network policy, and capabilities are immutable
+For **Sandbox retention (minutes)**, leave the field blank for provider defaults,
+enter **0** to delete after each run and verified backup, or enter a whole
+number up to **43,200** to keep an idle machine. Custom retention requires
+[workspace backups](/storage/workspace-backups#sandbox-retention).
+
+The selected provider, snapshot, network policy, retention and capabilities are immutable
 version data. The API key, target, and allowlist remain mutable organization
 connection configuration. See [Daytona](/sandboxes/daytona) and [boxd](/sandboxes/boxd).
 
 When a coordinator version has delegates, its sandbox enabled state, provider,
-snapshot, and network policy must match every selected child version because
+snapshot, network policy and retention must match every selected child version because
 their threads share one workspace sandbox. A followed delegate is checked
 against its agent's latest version at publication and again when each session
 starts. After changing the coordinator snapshot, publish compatible child

@@ -35,6 +35,8 @@ export function createRoutes(apiPrefix = "/v1") {
     `${api}/projects/${segment(projectId)}`;
   const sandboxProvider = (projectId: string, providerId: string) =>
     `${project(projectId)}/sandbox-providers/${segment(providerId)}`;
+  const agentVersions = (projectId: string, agentId: string) =>
+    `${project(projectId)}/agents/${segment(agentId)}/versions`;
   const run = (projectId: string, runId: string) =>
     `${project(projectId)}/runs/${segment(runId)}`;
   const toolCall = (projectId: string, toolCallId: string) =>
@@ -169,10 +171,9 @@ export function createRoutes(apiPrefix = "/v1") {
     agents: (projectId: string) => `${project(projectId)}/agents`,
     agent: (projectId: string, agentId: string) =>
       `${project(projectId)}/agents/${segment(agentId)}`,
-    agentVersions: (projectId: string, agentId: string) =>
-      `${project(projectId)}/agents/${segment(agentId)}/versions`,
+    agentVersions,
     agentVersion: (projectId: string, agentId: string, versionId: string) =>
-      `${project(projectId)}/agents/${segment(agentId)}/versions/${segment(versionId)}`,
+      `${agentVersions(projectId, agentId)}/${segment(versionId)}`,
     sessions: (projectId: string) => `${project(projectId)}/sessions`,
     session: (projectId: string, sessionId: string) =>
       `${project(projectId)}/sessions/${segment(sessionId)}`,

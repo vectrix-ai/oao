@@ -1336,6 +1336,7 @@ export class OaoClient {
     );
   }
 
+  /** Publish a complete version. Omit sandbox.retentionMinutes to inherit provider timers. */
   publishAgentVersion(
     projectId: string,
     agentId: string,

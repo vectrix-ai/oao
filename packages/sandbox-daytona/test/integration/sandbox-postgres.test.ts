@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
 import {
   ProjectWorkspaceBackupResolver,
@@ -22,10 +22,11 @@ import {
   type ThreadId,
 } from "@oao/domain";
 import { ProviderCredentialCipher } from "@oao/provider-credentials";
-import { createTestPng } from "@oao/testkit";
+import { createTestPng, retainedArchive } from "@oao/testkit";
 import {
   FakeSandboxProvider,
   ManagedSandboxLifecycle,
+  releaseDueSandboxes,
   PostgresSandboxRepository,
   createManagedDaytonaFlueSandbox,
   createProjectFlueSandbox,
@@ -441,41 +442,7 @@ test(
       assert.equal(correlation.rows[0]?.target_preference, "provider-default");
       assert.equal(correlation.rows[0]?.provider_target, "provider-default");
 
-      const storageProviderId = "00000000-0000-4000-8000-000000000306";
-      const cipher = new ProviderCredentialCipher(Buffer.alloc(32, 6));
-      const encrypted = cipher.encrypt(
-        JSON.stringify({
-          accessKeyId: "test-access-key",
-          secretAccessKey: "test-secret-access-key",
-        }),
-        {
-          organizationId: tenant.organizationId,
-          providerId: storageProviderId,
-          providerType: "s3",
-          keyVersion: 1,
-        },
-      );
-      await withTenantTransaction(pool, tenant, (transaction) =>
-        transaction.query(
-          `INSERT INTO oao.project_storage_providers (
-             organization_id,id,provider_key,display_name,provider_type,
-             endpoint,region,bucket,object_prefix,force_path_style,is_default,
-             encrypted_credential,encryption_nonce,encryption_tag,encryption_key_version,
-             credential_fingerprint,created_by_principal_id
-           ) VALUES ($1,$2,'workspace-test','Workspace test','s3',NULL,'test-1',
-                     'workspace-bucket','integration',true,true,$3,$4,$5,$6,$7,$8)`,
-          [
-            tenant.organizationId,
-            storageProviderId,
-            encrypted.ciphertext,
-            encrypted.nonce,
-            encrypted.tag,
-            encrypted.keyVersion,
-            encrypted.fingerprint,
-            "00000000-0000-4000-8000-000000000003",
-          ],
-        ),
-      );
+      const cipher = await seedStorage(pool);
       const objectClient = new MemoryS3Client();
       const backupResolver = new ProjectWorkspaceBackupResolver(
         pool,
@@ -727,3 +694,308 @@ test(
     }
   },
 );
+
+async function seedStorage(pool: ReturnType<typeof createPool>) {
+  const storageProviderId = "00000000-0000-4000-8000-000000000306";
+  const cipher = new ProviderCredentialCipher(Buffer.alloc(32, 6));
+  const encrypted = cipher.encrypt(
+    JSON.stringify({
+      accessKeyId: "test-access-key",
+      secretAccessKey: "test-secret-access-key",
+    }),
+    {
+      organizationId: tenant.organizationId,
+      providerId: storageProviderId,
+      providerType: "s3",
+      keyVersion: 1,
+    },
+  );
+  await withTenantTransaction(pool, tenant, (transaction) =>
+    transaction.query(
+      `INSERT INTO oao.project_storage_providers (
+             organization_id,id,provider_key,display_name,provider_type,
+             endpoint,region,bucket,object_prefix,force_path_style,is_default,
+             encrypted_credential,encryption_nonce,encryption_tag,encryption_key_version,
+             credential_fingerprint,created_by_principal_id
+           ) VALUES ($1,$2,'workspace-test','Workspace test','s3',NULL,'test-1',
+                     'workspace-bucket','integration',true,true,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING`,
+      [
+        tenant.organizationId,
+        storageProviderId,
+        encrypted.ciphertext,
+        encrypted.nonce,
+        encrypted.tag,
+        encrypted.keyVersion,
+        encrypted.fingerprint,
+        "00000000-0000-4000-8000-000000000003",
+      ],
+    ),
+  );
+  return cipher;
+}
+
+for (const providerType of ["boxd", "daytona"] as const) {
+  test(
+    `${providerType} retirement requires quiescence, durable files and an exact generation`,
+    { skip: !databaseUrl },
+    async (t) => {
+      const pool = createPool(databaseUrl!);
+      t.after(() => pool.end());
+      const runId = randomUUID() as RunId;
+      const threadId = randomUUID() as ThreadId;
+      const sessionId = randomUUID() as SessionId;
+      const providerId = randomUUID();
+      await seedSandboxRun(pool, runId, threadId, sessionId);
+      const credentialCipher = await seedStorage(pool);
+      const storage = new MemoryS3Client();
+      const workspaceBackupResolver = new ProjectWorkspaceBackupResolver(
+        pool,
+        credentialCipher,
+        () => storage,
+      );
+      const encrypted = credentialCipher.encrypt("synthetic", {
+        organizationId: tenant.organizationId,
+        providerId,
+        providerType,
+        keyVersion: 1,
+      });
+      await pool.query(
+        `INSERT INTO oao.project_sandbox_providers (
+          organization_id,id,provider_key,display_name,provider_type,target,
+          encrypted_api_key,encryption_nonce,encryption_tag,encryption_key_version,
+          credential_fingerprint,created_by_principal_id
+        ) VALUES ($1,$2,$3,'Retention',$4,'fra',$5,$6,$7,$8,$9,$10)`,
+        [
+          tenant.organizationId,
+          providerId,
+          "retention-" + providerType,
+          providerType,
+          encrypted.ciphertext,
+          encrypted.nonce,
+          encrypted.tag,
+          encrypted.keyVersion,
+          encrypted.fingerprint,
+          "00000000-0000-4000-8000-000000000003",
+        ],
+      );
+      class Provider extends WorkspaceSandboxProvider {
+        readonly providerType = providerType;
+        override async restoreWorkspace(
+          handle: SandboxHandle,
+          archive: Uint8Array,
+        ) {
+          // A slow restore must not serialize unrelated project events.
+          await pool.query(
+            "SELECT 1 FROM oao.project_event_positions WHERE organization_id=$1 AND project_id=$2 FOR UPDATE NOWAIT",
+            [tenant.organizationId, tenant.projectId],
+          );
+          await super.restoreWorkspace(handle, archive);
+        }
+        failCapture = false;
+        failDestroy = false;
+        deleted: string[] = [];
+        override async captureWorkspace() {
+          if (this.failCapture) throw new Error("failed backup");
+          return retainedArchive;
+        }
+        async destroy(id: string, key: string) {
+          assert.equal(id, "fake:" + key);
+          if (this.failDestroy) throw new Error("ambiguous response");
+          this.deleted.push(id);
+        }
+      }
+      const provider = new Provider();
+      const options = {
+        pool,
+        credentialCipher,
+        workspaceBackupResolver,
+        resolveProvider: () => provider,
+      };
+      const retentionMinutes = providerType === "daytona" ? 0 : 120;
+      const factory = (id: RunId) =>
+        createProjectFlueSandbox({
+          ...tenant,
+          ...options,
+          runId: id,
+          threadId,
+          sessionId,
+          retentionMinutes,
+          providerKey: "retention-" + providerType,
+          snapshotId: BOXD_MACHINE_PRESETS[0]!.id,
+          network: "none",
+          capabilities: ["shell"],
+        });
+      const settle = async (id: RunId) => {
+        await pool.query("UPDATE oao.runs SET state='running' WHERE id=$1", [
+          id,
+        ]);
+        await pool.query("UPDATE oao.runs SET state='completed' WHERE id=$1", [
+          id,
+        ]);
+      };
+      const expire = () =>
+        pool.query(
+          "UPDATE oao.sandbox_instances SET release_at=now() WHERE thread_id=$1",
+          [threadId],
+        );
+      const read = async () =>
+        (
+          await pool.query<{
+            state: string;
+            provider_ref: string;
+            code: string | null;
+            remaining: number;
+          }>(
+            "SELECT state,provider_ref,safe_error->>'code' AS code,extract(epoch from release_at-now())::int AS remaining FROM oao.sandbox_instances WHERE thread_id=$1",
+            [threadId],
+          )
+        ).rows[0]!;
+      const first = factory(runId);
+      const workspace = await first.createSandbox({ id: threadId });
+      const shell = first
+        .tools?.(workspace, { subagents: {} })
+        .find((tool) => tool.name === "bash");
+      assert.ok(shell);
+      await shell.execute(randomUUID(), { command: "pwd" });
+      await first.persistWorkspace(workspace);
+      const original = await read();
+      await releaseDueSandboxes(options);
+      assert.deepEqual(provider.deleted, []);
+      await settle(runId);
+      await assert.rejects(
+        shell.execute(randomUUID(), { command: "pwd" }),
+        /Stale sandbox command/u,
+      );
+      if (retentionMinutes) {
+        assert.ok((await read()).remaining > 7100);
+        await releaseDueSandboxes(options);
+        assert.deepEqual(provider.deleted, []);
+        await expire();
+      }
+      // An admitted follow-up wins over a stale timer and cancels it on reuse.
+      const resumed = randomUUID() as RunId;
+      await seedSandboxRun(pool, resumed, threadId, sessionId);
+      await releaseDueSandboxes(options);
+      assert.deepEqual(provider.deleted, []);
+      const next = factory(resumed);
+      const second = await next.createSandbox({ id: threadId });
+      assert.equal((await read()).remaining, null);
+      assert.equal((await read()).provider_ref, original.provider_ref);
+      provider.failCapture = true;
+      await assert.rejects(next.persistWorkspace(second));
+      await settle(resumed);
+      await expire();
+      await releaseDueSandboxes(options);
+      assert.equal((await read()).code, "sandbox_backup_unverified");
+      assert.deepEqual(provider.deleted, []);
+      provider.failCapture = false;
+      // A queued delegate and an unresolved approval both keep the shared machine.
+      const childThread = randomUUID() as ThreadId;
+      const child = randomUUID() as RunId;
+      await pool.query(
+        "INSERT INTO oao.threads (organization_id,project_id,id,title) VALUES ($1,$2,$3,'Child')",
+        [tenant.organizationId, tenant.projectId, childThread],
+      );
+      await pool.query(
+        `INSERT INTO oao.thread_workspace_bindings (organization_id,project_id,thread_id,workspace_id,role)
+    VALUES ($1,$2,$3,$4,'child')`,
+        [tenant.organizationId, tenant.projectId, childThread, threadId],
+      );
+      await seedSandboxRun(pool, child, childThread, randomUUID() as SessionId);
+      await expire();
+      await releaseDueSandboxes(options);
+      assert.deepEqual(provider.deleted, []);
+      await settle(child);
+      await pool.query(
+        "INSERT INTO oao.approvals (organization_id,project_id,id,run_id,summary) VALUES ($1,$2,$3,$4,'Pending')",
+        [tenant.organizationId, tenant.projectId, randomUUID(), child],
+      );
+      await expire();
+      await releaseDueSandboxes(options);
+      assert.deepEqual(provider.deleted, []);
+      await pool.query(
+        "UPDATE oao.approvals SET status='expired',resolved_at=now() WHERE run_id=$1",
+        [child],
+      );
+      // Simulate a process dying before its final command audit write.
+      // Give a winding-down command time, then ignore the orphaned row.
+      await pool.query(
+        "UPDATE oao.sandbox_commands SET state='running',completed_at=NULL WHERE run_id=$1",
+        [runId],
+      );
+      await expire();
+      await releaseDueSandboxes(options);
+      assert.equal((await read()).state, "running");
+      assert.deepEqual(provider.deleted, []);
+      await pool.query(
+        "UPDATE oao.runs SET settled_at=now()-interval '6 minutes' WHERE id=$1",
+        [runId],
+      );
+      provider.failDestroy = true;
+      await expire();
+      await releaseDueSandboxes(options);
+      assert.equal((await read()).state, "stopping");
+      assert.equal((await read()).code, "sandbox_deletion_failed");
+      provider.failDestroy = false;
+      await expire();
+      await Promise.all([
+        releaseDueSandboxes({ ...options }),
+        releaseDueSandboxes({ ...options }),
+      ]);
+      assert.deepEqual(provider.deleted, [original.provider_ref]);
+      assert.equal((await read()).state, "stopped");
+      const followup = randomUUID() as RunId;
+      await seedSandboxRun(pool, followup, threadId, sessionId);
+      const key = [...storage.objects.keys()].find((key) =>
+        key.endsWith("workspace.tar.gz"),
+      )!;
+      const object = storage.objects.get(key)!;
+      storage.objects.delete(key);
+      await assert.rejects(
+        factory(followup).createSandbox({ id: threadId }),
+        /restoration failed/u,
+      );
+      assert.equal((await read()).code, "sandbox_creation_failed");
+      storage.objects.set(key, object);
+      const replacement = factory(followup);
+      const sandbox = await replacement.createSandbox({ id: threadId });
+      assert.deepEqual(Buffer.from(provider.restoredArchive!), retainedArchive);
+      assert.notEqual((await read()).provider_ref, original.provider_ref);
+      await assert.rejects(
+        first.persistWorkspace(workspace),
+        /Stale sandbox backup/u,
+      );
+      await replacement.persistWorkspace(sandbox);
+      await settle(followup);
+      storage.objects.delete(key);
+      await expire();
+      await releaseDueSandboxes(options);
+      assert.equal((await read()).state, "running");
+      assert.equal((await read()).code, "sandbox_backup_unverified");
+      storage.objects.set(key, object);
+      await expire();
+      await releaseDueSandboxes(options);
+      assert.equal((await read()).state, "stopped");
+      assert.equal(provider.deleted.length, 2);
+
+      // An interrupted restore leaves a disposable, unexposed generation.
+      // Retire that machine without replacing the required backup with an
+      // empty archive, even after the failed run has settled.
+      const interrupted = randomUUID() as RunId;
+      await seedSandboxRun(pool, interrupted, threadId, sessionId);
+      storage.objects.delete(key);
+      await assert.rejects(
+        factory(interrupted).createSandbox({ id: threadId }),
+        /restoration failed/u,
+      );
+      await pool.query("UPDATE oao.runs SET state='failed' WHERE id=$1", [
+        interrupted,
+      ]);
+      await expire();
+      await releaseDueSandboxes(options);
+      assert.equal((await read()).state, "stopped");
+      assert.equal(provider.deleted.length, 3);
+      assert.ok(!storage.objects.has(key));
+    },
+  );
+}

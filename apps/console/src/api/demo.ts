@@ -1,5 +1,6 @@
 import {
   BOXD_MACHINE_PRESETS,
+  MAX_SANDBOX_RETENTION_MINUTES,
   DEFAULT_BOXD_REGION,
   boxdConfigurationError,
   CONFIGURATION_BACKUP_FORMAT,
@@ -207,6 +208,7 @@ function demoSandboxPolicy(sandbox: AgentVersionConfig["sandbox"]): string {
     enabled: sandbox.enabled,
     provider: sandbox.provider,
     snapshotId: sandbox.snapshotId ?? null,
+    retentionMinutes: sandbox.retentionMinutes,
     network: sandbox.network,
   });
 }
@@ -1637,8 +1639,23 @@ export class DemoConsoleApi implements ConsoleApi {
       );
   }
 
-  #assertBoxdPolicy(sandbox: AgentVersionConfig["sandbox"]) {
+  #assertSandboxPolicy(sandbox: AgentVersionConfig["sandbox"]) {
+    const minutes = sandbox.retentionMinutes;
+    if (
+      minutes !== undefined &&
+      (!Number.isInteger(minutes) ||
+        minutes < 0 ||
+        minutes > MAX_SANDBOX_RETENTION_MINUTES)
+    )
+      throw new Error("Invalid sandbox retention");
     if (!sandbox.enabled) return;
+    if (
+      sandbox.retentionMinutes !== undefined &&
+      !this.#storageProviders.some((p) => p.default)
+    )
+      throw new Error(
+        "Sandbox retention requires a default storage provider for workspace backups",
+      );
     const provider = this.#sandboxProviders.find(
       (entry) => entry.key === sandbox.provider,
     );
@@ -1657,7 +1674,7 @@ export class DemoConsoleApi implements ConsoleApi {
     readonly initialConfig: AgentVersionConfig;
   }): Promise<AgentSummary> {
     this.#assertApprovedPreset(input.initialConfig.modelPreset);
-    this.#assertBoxdPolicy(input.initialConfig.sandbox);
+    this.#assertSandboxPolicy(input.initialConfig.sandbox);
     this.#counter += 1;
     const now = new Date().toISOString();
     const id = `dddddddd-dddd-4ddd-8ddd-${String(this.#counter).padStart(12, "0")}`;
@@ -1713,7 +1730,7 @@ export class DemoConsoleApi implements ConsoleApi {
     const agent = this.#agents.find((item) => item.id === id);
     if (!agent) throw new Error("Agent not found");
     this.#assertApprovedPreset(config.modelPreset);
-    this.#assertBoxdPolicy(config.sandbox);
+    this.#assertSandboxPolicy(config.sandbox);
     this.#assertDelegatesPublishable(agent, config);
     this.#assertFollowedSkillsAvailable(config);
     const version = (agent.version ?? 0) + 1;
@@ -1809,7 +1826,7 @@ export class DemoConsoleApi implements ConsoleApi {
         demoSandboxPolicy(config.sandbox)
       )
         throw new Error(
-          `Delegate ${followed.name} must use the same sandbox enabled state, provider, snapshot, and network policy as the coordinator; its latest version ${latest.version} does not, so publish a compatible child version first`,
+          `Delegate ${followed.name} must use the same sandbox enabled state, provider, snapshot, network policy and retention as the coordinator; its latest version ${latest.version} does not, so publish a compatible child version first`,
         );
     }
     // A followed delegate whose own roster leads back to this agent would
@@ -1928,7 +1945,7 @@ export class DemoConsoleApi implements ConsoleApi {
             demoSandboxPolicy(config.sandbox)
         )
           throw new Error(
-            `${link} follows agent ${JSON.stringify(child.agent.name)}, whose latest version ${child.version.version} uses a different sandbox enabled state, provider, snapshot, or network policy than the coordinator. Publish a compatible coordinator version, or pin a compatible version of the delegate.`,
+            `${link} follows agent ${JSON.stringify(child.agent.name)}, whose latest version ${child.version.version} uses a different sandbox enabled state, provider, snapshot, network policy or retention than the coordinator. Publish a compatible coordinator version, or pin a compatible version of the delegate.`,
           );
         delegates.push({
           key: delegate.key,

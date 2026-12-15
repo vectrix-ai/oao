@@ -1,3 +1,4 @@
+import { MAX_SANDBOX_RETENTION_MINUTES } from "@oao/contracts";
 import {
   Bot,
   Braces,
@@ -223,6 +224,40 @@ function snapshotLabel(snapshot: SandboxSnapshotEntry): string {
   return `${snapshot.name}${image} · ${resources}${snapshot.available ? "" : ` · ${snapshot.state}`}`;
 }
 
+function validRetention(value: string) {
+  return (
+    value === "" ||
+    (/^\d+$/u.test(value) && Number(value) <= MAX_SANDBOX_RETENTION_MINUTES)
+  );
+}
+
+function SandboxRetentionField({
+  value,
+  onChange,
+  disabled,
+}: {
+  readonly value: string;
+  readonly onChange: (value: string) => void;
+  readonly disabled: boolean;
+}) {
+  return (
+    <Field
+      label="Sandbox retention (minutes)"
+      hint="Leave blank for provider defaults. Enter 0 to delete after backup or 1–43,200 to keep the machine for that many idle minutes. Both options require default storage."
+    >
+      <Input
+        type="text"
+        inputMode="numeric"
+        placeholder="Provider default"
+        value={value}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.value)}
+        aria-invalid={!validRetention(value)}
+      />
+    </Field>
+  );
+}
+
 function delegateSandboxMismatch(
   coordinator: AgentVersionConfig["sandbox"],
   child: AgentVersionConfig["sandbox"] | null | undefined,
@@ -236,6 +271,8 @@ function delegateSandboxMismatch(
     return `sandbox provider ${child.provider} does not match coordinator provider ${coordinator.provider}`;
   if ((coordinator.snapshotId ?? null) !== (child.snapshotId ?? null))
     return "the sandbox image does not match the coordinator snapshot";
+  if (coordinator.retentionMinutes !== child.retentionMinutes)
+    return "sandbox retention does not match the coordinator";
   if (coordinator.network !== child.network)
     return `network policy ${child.network} does not match coordinator policy ${coordinator.network}`;
   return undefined;
@@ -362,8 +399,8 @@ function DelegatePickerDialog({
     >
       <Alert tone="info" role="status">
         A child can be selected only when its latest version has the same
-        sandbox enabled state, provider, snapshot, and network policy as this
-        coordinator. Tool capabilities may differ.
+        sandbox enabled state, provider, snapshot, network policy and retention
+        as this coordinator. Tool capabilities may differ.
       </Alert>
       <SearchField value={search} onChange={setSearch} label="Search agents" />
       {unlinked.length === 0 ? (
@@ -764,6 +801,7 @@ function CreateAgentDialog({
   readonly onSubmit: (input: CreateAgentInput) => void;
 }) {
   const [modelPreset, setModelPreset] = useState("");
+  const [retention, setRetention] = useState("");
   const [sandboxEnabled, setSandboxEnabled] = useState(false);
   const [sandboxProvider, setSandboxProvider] = useState("");
   const [snapshotId, setSnapshotId] = useState("");
@@ -800,7 +838,8 @@ function CreateAgentDialog({
     !modelPresetsError &&
     availablePresets.some((preset) => preset.key === modelPreset) &&
     (!sandboxEnabled ||
-      (!sandboxProvidersPending &&
+      (validRetention(retention) &&
+        !sandboxProvidersPending &&
         !sandboxProvidersError &&
         sandboxProviders.some((provider) => provider.key === sandboxProvider) &&
         snapshotId.length > 0 &&
@@ -825,6 +864,9 @@ function CreateAgentDialog({
             enabled: sandboxEnabled,
             provider: sandboxEnabled ? sandboxProvider : "not-configured",
             ...(sandboxEnabled && snapshotId ? { snapshotId } : {}),
+            ...(sandboxEnabled && retention !== ""
+              ? { retentionMinutes: Number(retention) }
+              : {}),
             network,
             capabilities: sandboxCapabilities,
           },
@@ -1031,6 +1073,11 @@ function CreateAgentDialog({
             </Select>
           </Field>
         </FieldRow>
+        <SandboxRetentionField
+          value={retention}
+          onChange={setRetention}
+          disabled={pending || !sandboxEnabled}
+        />
         {snapshots.isError ? (
           <Alert tone="danger" role="alert">
             <strong>Sandbox options could not be loaded.</strong>
@@ -1233,6 +1280,9 @@ function AgentEditor({
   const [sandboxEnabled, setSandboxEnabled] = useState(
     baseConfig.sandbox.enabled,
   );
+  const [retention, setRetention] = useState(
+    String(baseConfig.sandbox.retentionMinutes ?? ""),
+  );
   const [network, setNetwork] = useState(baseConfig.sandbox.network);
   const [sandboxProvider, setSandboxProvider] = useState(
     baseConfig.sandbox.provider,
@@ -1345,6 +1395,7 @@ function AgentEditor({
     setSandboxEnabled(next.config.sandbox.enabled);
     setSandboxProvider(next.config.sandbox.provider);
     setSnapshotId(next.config.sandbox.snapshotId ?? "");
+    setRetention(String(next.config.sandbox.retentionMinutes ?? ""));
     setNetwork(next.config.sandbox.network);
     setSandboxCapabilities(next.config.sandbox.capabilities);
     setTimeoutValue(next.config.limits.timeoutMs);
@@ -1378,6 +1429,9 @@ function AgentEditor({
       enabled: sandboxEnabled,
       provider: sandboxProvider,
       ...(snapshotId ? { snapshotId } : {}),
+      ...(sandboxEnabled && retention !== ""
+        ? { retentionMinutes: Number(retention) }
+        : {}),
       network,
       capabilities: sandboxCapabilities,
     },
@@ -1495,6 +1549,10 @@ function AgentEditor({
   if (sandboxEnabled && sandboxProvidersError)
     validation.push("Sandbox connections could not be verified.");
   if (sandboxEnabled) {
+    if (!validRetention(retention))
+      validation.push(
+        "Enter a whole number from 0 to 43,200 for sandbox retention or leave it blank.",
+      );
     if (!snapshotId)
       validation.push(
         isBoxd
@@ -2463,6 +2521,11 @@ function AgentEditor({
               </Select>
             </Field>
           </FieldRow>
+          <SandboxRetentionField
+            value={retention}
+            onChange={setRetention}
+            disabled={!isLatest || !sandboxEnabled}
+          />
           <div className="stack">
             <p className="muted">
               Model-facing sandbox tools are derived from these immutable

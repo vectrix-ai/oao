@@ -285,6 +285,16 @@ test("sandbox publication and Daytona connections expose only safe policy", () =
     "browser",
   ]);
   assert.equal(config.sandbox.snapshotId, id);
+  assert.ok(!("retentionMinutes" in config.sandbox));
+  const parseRetention = (retentionMinutes: unknown) =>
+    parseManagedAgentSnapshotForPublication({
+      ...config,
+      sandbox: { ...config.sandbox, retentionMinutes },
+    }).sandbox.retentionMinutes;
+  for (const minutes of [0, 1, 43200])
+    assert.equal(parseRetention(minutes), minutes);
+  for (const invalid of [-1, 0.5, 43201, null, "0", Number.NaN])
+    assert.throws(() => parseRetention(invalid));
   // Prompt suggestions are off unless a version turns them on, and a config
   // without the setting keeps its shape.
   assert.ok(!("promptSuggestions" in config));

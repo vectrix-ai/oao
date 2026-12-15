@@ -739,7 +739,9 @@ test("client publishes the exact managed-agent configuration contract", async ()
     publishTextBeforeToolCalls: true,
     promptSuggestions: true,
     sandbox: {
-      enabled: false,
+      enabled: true,
+      snapshotId: "77777777-7777-4777-8777-777777777777",
+      retentionMinutes: 0,
       provider: "daytona-primary",
       network: "none" as const,
     },

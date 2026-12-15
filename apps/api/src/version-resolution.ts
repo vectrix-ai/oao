@@ -155,6 +155,7 @@ function sandboxPolicy(sandbox: unknown): string {
     enabled: value.enabled,
     provider: value.provider,
     ...(value.snapshotId === undefined ? {} : { snapshotId: value.snapshotId }),
+    retentionMinutes: value.retentionMinutes,
     network: value.network,
   });
 }
@@ -220,7 +221,7 @@ export async function resolveSessionVersions(
         sandboxPolicy(child.sandbox) !== sandboxPolicy(row.sandbox)
       )
         throw unavailable(
-          `${link} follows agent ${JSON.stringify(child.agent_name)}, whose latest version ${child.version} uses a different sandbox enabled state, provider, snapshot, or network policy than the coordinator. Publish a compatible coordinator version, or pin a compatible version of the delegate.`,
+          `${link} follows agent ${JSON.stringify(child.agent_name)}, whose latest version ${child.version} uses a different sandbox enabled state, provider, snapshot, network policy or retention than the coordinator. Publish a compatible coordinator version, or pin a compatible version of the delegate.`,
         );
       delegates.push({
         key: delegate.key,

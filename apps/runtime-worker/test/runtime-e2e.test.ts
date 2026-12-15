@@ -29,7 +29,10 @@ import {
   runtimeTesting,
   type PlatformToolHandler,
 } from "@oao/runtime-flue";
-import { FakeSandboxProvider } from "@oao/sandbox-daytona";
+import { ProviderCredentialCipher } from "@oao/provider-credentials";
+import { retainedArchive } from "@oao/testkit";
+import type { S3ObjectBody, S3ObjectClient } from "@oao/artifact-s3";
+import { FakeSandboxProvider, type SandboxHandle } from "@oao/sandbox-daytona";
 import { startRuntimeWorker, type RuntimeWorkerHandle } from "../src/main.js";
 import {
   runIsolatedScenario,
@@ -363,6 +366,7 @@ async function seedFixture(
     readonly maxTurns?: number;
     readonly timeoutMs?: number;
     readonly sandboxEnabled?: boolean;
+    readonly retentionMinutes?: number;
     readonly sandboxProvider?: string;
     readonly harnessOperations?: readonly Record<string, unknown>[];
     readonly skillVersionIds?: readonly string[];
@@ -385,6 +389,7 @@ async function seedFixture(
       delegates: options.delegates ?? [],
       sandbox: {
         enabled: options.sandboxEnabled ?? false,
+        retentionMinutes: options.retentionMinutes,
         provider: options.sandboxProvider ?? "test-daytona",
         ...((options.sandboxEnabled ?? false)
           ? { snapshotId: uuid(`${label}:snapshot`) }
@@ -1541,14 +1546,97 @@ async function runRuntimeScenario() {
 
     await worker.stop();
     worker = undefined;
-    const fakeDaytona = new FakeSandboxProvider();
+    const key = Buffer.alloc(32, 7);
+    const cipher = new ProviderCredentialCipher(key);
+    const providerId = uuid("retained-provider");
+    const storageId = uuid("retained-storage");
+    const encrypted = cipher.encrypt("synthetic", {
+      organizationId: tenant.organizationId,
+      providerType: "daytona",
+      providerId,
+      keyVersion: 1,
+    });
+    await admin.query(
+      `INSERT INTO oao.project_sandbox_providers (
+      organization_id,id,provider_key,display_name,provider_type,encrypted_api_key,encryption_nonce,encryption_tag,encryption_key_version,credential_fingerprint,created_by_principal_id)
+      VALUES ($1,$2,'test-daytona','Test Daytona','daytona',$3,$4,$5,1,$6,$7)`,
+      [
+        tenant.organizationId,
+        providerId,
+        encrypted.ciphertext,
+        encrypted.nonce,
+        encrypted.tag,
+        encrypted.fingerprint,
+        human,
+      ],
+    );
+    const storage = cipher.encrypt(
+      JSON.stringify({ accessKeyId: "test", secretAccessKey: "synthetic" }),
+      {
+        organizationId: tenant.organizationId,
+        providerType: "s3",
+        providerId: storageId,
+        keyVersion: 1,
+      },
+    );
+    await admin.query(
+      `INSERT INTO oao.project_storage_providers(
+      organization_id,id,provider_key,display_name,provider_type,region,bucket,is_default,
+      encrypted_credential,encryption_nonce,encryption_tag,encryption_key_version,credential_fingerprint,created_by_principal_id)
+      VALUES ($1,$2,'test-backup','Test storage','s3','test','test',true,$3,$4,$5,1,$6,$7)`,
+      [
+        tenant.organizationId,
+        storageId,
+        storage.ciphertext,
+        storage.nonce,
+        storage.tag,
+        storage.fingerprint,
+        human,
+      ],
+    );
+    const objects = new Map<string, S3ObjectBody>();
+    const workspaceBackupClient: S3ObjectClient = {
+      async putObject(input) {
+        objects.set(input.key, input);
+        return {};
+      },
+      async getObject(input) {
+        return objects.get(input.key);
+      },
+      async headObject() {
+        throw new Error("unexpected head");
+      },
+      async listObjects() {
+        throw new Error("unexpected list");
+      },
+      async deleteObject() {
+        throw new Error("unexpected delete");
+      },
+    };
+    class RetainedDaytona extends FakeSandboxProvider {
+      restored = 0;
+      deleted: string[] = [];
+      async captureWorkspace() {
+        return retainedArchive;
+      }
+      async restoreWorkspace(_sandbox: SandboxHandle, bytes: Uint8Array) {
+        assert.deepEqual(Buffer.from(bytes), retainedArchive);
+        this.restored++;
+      }
+      async destroy(id: string) {
+        this.deleted.push(id);
+      }
+    }
+    const fakeDaytona = new RetainedDaytona();
     worker = await startRuntimeWorker({
       databaseUrl,
       listen: false,
       env: {
         ...process.env,
         OAO_RUNTIME_SERVICE_PRINCIPAL_ID: service,
+        OAO_CREDENTIAL_ENCRYPTION_KEY: key.toString("base64"),
       },
+      workspaceBackupClient,
       daytonaProvider: fakeDaytona,
       fakeResponses,
       platformTools,
@@ -1653,6 +1741,45 @@ async function runRuntimeScenario() {
       [tenant.organizationId, tenant.projectId, daytona.threadId],
     );
     assert.equal(workspaces.rows[0]?.count, "1");
+    assert.deepEqual(fakeDaytona.deleted, []);
+    const extracted = await seedFixture(
+      admin,
+      "retained-first",
+      "daytona exact extract",
+      [],
+      { sandboxEnabled: true, retentionMinutes: 0 },
+    );
+    await enqueue(worker, extracted);
+    await waitRun(admin, extracted.runId, "completed");
+    await waitFor(
+      admin,
+      `SELECT s.state,b.generation,m.redacted_content FROM oao.sandbox_instances s
+      JOIN oao.thread_workspace_backups b USING(organization_id,project_id,thread_id)
+      JOIN oao.messages m USING(organization_id,project_id,thread_id)
+      WHERE s.thread_id=$1 AND m.role='assistant'`,
+      [extracted.threadId],
+      (rows) =>
+        rows[0]?.state === "stopped" &&
+        rows[0].redacted_content === "daytona:ok",
+    );
+    assert.equal(fakeDaytona.deleted.length, 1);
+    const continued = await seedFixture(
+      admin,
+      "retained-second",
+      "daytona exact continue",
+      [],
+      { existing: extracted },
+    );
+    await enqueue(worker, continued);
+    await waitRun(admin, continued.runId, "completed");
+    assert.equal(fakeDaytona.restored, 1);
+    await waitFor(
+      admin,
+      "SELECT state FROM oao.sandbox_instances WHERE thread_id=$1",
+      [extracted.threadId],
+      (rows) => rows[0]?.state === "stopped",
+    );
+    assert.equal(new Set(fakeDaytona.deleted).size, 2);
   }, [
     async () => {
       releasePlatform?.();
