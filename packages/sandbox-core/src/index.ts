@@ -183,6 +183,8 @@ export interface SandboxProviderPort {
     readonly timeoutMs: number;
   }): Promise<{ readonly exitCode: number; readonly redactedOutput: string }>;
   stop(sandbox: SandboxHandle): Promise<void>;
+  /** Confirm permanent loss by ID without waking a stopped machine. */
+  isMissing?(providerRef: string): Promise<boolean>;
   /** Permanently delete this exact generation without starting it. */
   destroy?(providerRef: string, creationKey: string): Promise<void>;
 }
@@ -844,6 +846,16 @@ export class ManagedSandboxLifecycle {
         input.egress,
         input.snapshotId,
       );
+      // A lookup miss during reuse must never provision a replacement in
+      // the old generation. Only a committed recovery reservation may do so.
+      if (
+        input.retentionMinutes !== undefined &&
+        record.providerRef &&
+        existing?.providerRef !== record.providerRef
+      )
+        throw new SandboxPolicyError(
+          "Retained sandbox changed during initialization",
+        );
       if (existing) handle = existing;
       else {
         created = true;
@@ -863,11 +875,7 @@ export class ManagedSandboxLifecycle {
       await this.repository.markFailed(record);
       throw safeSandboxError(error, "Sandbox creation failed");
     }
-    const restoreRequired =
-      record.restoreRequired ||
-      (input.retentionMinutes !== undefined &&
-        Boolean(record.providerRef) &&
-        record.providerRef !== handle.providerRef);
+    const restoreRequired = record.restoreRequired;
     record = await this.repository.markRunning(record, handle);
     return {
       record: restoreRequired ? { ...record, restoreRequired: true } : record,
@@ -1650,7 +1658,7 @@ export function createProjectFlueSandbox(input: {
           ? { targetPreference: configuration.target }
           : {}),
       };
-      const lock = (tx: PgClient) =>
+      const lock = (tx: PgClient, phase: "reserve" | "initialize") =>
         lockRetainedWorkspace(
           tx,
           owner,
@@ -1658,9 +1666,10 @@ export function createProjectFlueSandbox(input: {
           provider,
           providerId,
           configuration.target,
+          phase,
         );
       const initialize = async (transaction?: PgClient) => {
-        if (transaction) await lock(transaction);
+        if (transaction) await lock(transaction, "initialize");
         const workspaceBackupStore =
           await input.workspaceBackupResolver?.resolve(owner, transaction);
         if (
@@ -1688,7 +1697,7 @@ export function createProjectFlueSandbox(input: {
         input.pool,
         input,
         async (tx) => {
-          await lock(tx);
+          await lock(tx, "reserve");
           const repository = new PostgresSandboxRepository(
             input.pool,
             provider.providerType,

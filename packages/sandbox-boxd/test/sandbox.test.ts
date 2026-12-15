@@ -366,8 +366,10 @@ test("managed retention disables boxd destruction and deletes the verified machi
         ?.providerRef,
       machine.id,
     );
+    assert.equal(await provider.isMissing(machine.id), false);
     await assert.rejects(provider.destroy(machine.id, "other"));
     await provider.destroy(machine.id, key);
+    assert.equal(await provider.isMissing(machine.id), true);
     await provider.destroy(machine.id, key);
     assert.deepEqual(calls, []);
     assert.equal(lifecycle.filter((action) => action === "delete").length, 1);

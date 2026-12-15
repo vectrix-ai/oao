@@ -793,6 +793,14 @@ for (const providerType of ["boxd", "daytona"] as const) {
         }
         failCapture = false;
         failDestroy = false;
+        lostRef?: string;
+        async isMissing(id: string) {
+          return id === this.lostRef;
+        }
+        override async findByCreationKey(key: string) {
+          const handle = await super.findByCreationKey(key);
+          return handle?.providerRef === this.lostRef ? undefined : handle;
+        }
         deleted: string[] = [];
         override async captureWorkspace() {
           if (this.failCapture) throw new Error("failed backup");
@@ -995,6 +1003,37 @@ for (const providerType of ["boxd", "daytona"] as const) {
       await releaseDueSandboxes(options);
       assert.equal((await read()).state, "stopped");
       assert.equal(provider.deleted.length, 3);
+      assert.ok(!storage.objects.has(key));
+
+      // The provider can also remove a live machine before its deadline.
+      // If the replacement fails to restore, cleanup must find the new
+      // machine even after the initializing transaction rolls back.
+      storage.objects.set(key, object);
+      const warm = randomUUID() as RunId;
+      await seedSandboxRun(pool, warm, threadId, sessionId);
+      const live = factory(warm);
+      const machine = await live.createSandbox({ id: threadId });
+      await live.persistWorkspace(machine);
+      await settle(warm);
+      provider.lostRef = (await read()).provider_ref;
+      const lost = randomUUID() as RunId;
+      await seedSandboxRun(pool, lost, threadId, sessionId);
+      storage.objects.delete(key);
+      await assert.rejects(
+        factory(lost).createSandbox({ id: threadId }),
+        /restoration failed/u,
+      );
+      const replacementKey = provider.calls
+        .findLast((call) => call.startsWith("create:"))!
+        .slice(7);
+      assert.notEqual("fake:" + replacementKey, provider.lostRef);
+      await pool.query("UPDATE oao.runs SET state='failed' WHERE id=$1", [
+        lost,
+      ]);
+      await expire();
+      await releaseDueSandboxes(options);
+      assert.equal(provider.deleted.at(-1), "fake:" + replacementKey);
+      assert.equal((await read()).state, "stopped");
       assert.ok(!storage.objects.has(key));
     },
   );

@@ -370,6 +370,18 @@ export class BoxdManagedProvider implements FlueSandboxProviderPort {
       }
     });
   }
+  async isMissing(providerRef: string) {
+    return this.#run(async (machines) => {
+      try {
+        const machine = await machines.get(providerRef);
+        assertMachineRegion(machine, this.#region);
+        return machine.status === "destroyed";
+      } catch (error) {
+        if (error instanceof NotFoundError) return true;
+        throw error;
+      }
+    });
+  }
   async destroy(providerRef: string, creationKey: string) {
     await this.#run(async (machines) => {
       try {

@@ -335,6 +335,17 @@ export class DaytonaManagedProvider implements FlueSandboxProviderPort {
     await this.native(sandbox).stop();
   }
 
+  async isMissing(providerRef: string) {
+    try {
+      return (
+        (await this.#client.get(providerRef)).state === SandboxState.DESTROYED
+      );
+    } catch (error) {
+      if (error instanceof DaytonaNotFoundError) return true;
+      throw safeSandboxError(error, "Daytona sandbox lookup failed");
+    }
+  }
+
   async destroy(providerRef: string, creationKey: string) {
     try {
       const sandbox = await this.#client.get(providerRef);

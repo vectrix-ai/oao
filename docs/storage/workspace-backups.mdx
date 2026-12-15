@@ -76,7 +76,10 @@ Fix storage access, restore missing objects, or correct provider permissions.
 The worker retries failed cleanup after 30 seconds.
 
 A follow-up in the same session recreates a deleted machine and restores
-the workspace before tools run. Keep the configured image or preset, storage
+the workspace before tools run. If a machine disappears before its deadline,
+OAO checks its ID and requires a current backup before replacing it. The
+worker can clean up a failed replacement without overwriting that backup.
+Keep the configured image or preset, storage
 objects and provider access available. A missing or corrupt required archive
 blocks restoration. Processes, memory, packages installed outside the backed-up
 directory and other files outside that directory do not survive deletion.

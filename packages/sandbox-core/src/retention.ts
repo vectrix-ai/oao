@@ -185,6 +185,7 @@ export async function lockRetainedWorkspace(
   provider: FlueSandboxProviderPort,
   providerId: string,
   target: string | null,
+  phase: "reserve" | "initialize",
 ) {
   const result = await tx.query<ReleaseRow>(
     `SELECT * FROM oao.sandbox_instances WHERE organization_id=$1 AND project_id=$2
@@ -197,13 +198,29 @@ export async function lockRetainedWorkspace(
   );
   if (!active.rowCount) throw new Error("Cannot reopen a settled sandbox run");
   const row = result.rows[0];
-  if (row?.state === "stopping") {
+  if (
+    row?.state === "stopping" ||
+    (row?.state === "running" && phase === "reserve")
+  ) {
     if (
       row.provider_id !== providerId ||
       (row.provider === "boxd" && row.provider_target !== target)
     )
       throw new Error("Workspace provider mismatch");
-    await finishRetirement(tx, owner, row, provider);
+    if (row.state === "stopping") {
+      await finishRetirement(tx, owner, row, provider);
+    } else if (await provider.isMissing?.(row.provider_ref)) {
+      // The exact machine vanished outside OAO. Enter the same recovery
+      // path as a normal deletion before any replacement is provisioned.
+      if (row.backup_generation === null)
+        throw new Error("Missing sandbox has no current workspace backup");
+      await tx.query(
+        `UPDATE oao.sandbox_instances SET state='stopped',provider_ref=NULL,
+          stopped_at=clock_timestamp(),release_at=NULL
+          WHERE organization_id=$1 AND project_id=$2 AND id=$3`,
+        [owner.organizationId, owner.projectId, row.id],
+      );
+    }
   }
 }
 

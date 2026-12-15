@@ -687,8 +687,10 @@ test("Daytona keeps inherited timers, disables native deletion for managed reten
     )?.providerRef,
     sandbox.id,
   );
+  assert.equal(await provider.isMissing(sandbox.id), false);
   await assert.rejects(provider.destroy(sandbox.id, "other"));
   await provider.destroy(sandbox.id, "workspace");
+  assert.equal(await provider.isMissing(sandbox.id), true);
   await provider.destroy(sandbox.id, "workspace");
   assert.deepEqual(deleted, [[60, true]]);
 });
