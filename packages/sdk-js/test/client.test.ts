@@ -778,14 +778,16 @@ test("client sends boxd connections and reads machine presets on the sandbox rou
       displayName: "boxd",
       providerType: "boxd",
       apiKey: "sample-key",
-      target: "fra",
+      target: "nyc",
     },
     { idempotencyKey: "boxd-create" },
   );
-  assert.equal(
-    ((await requests[0]!.json()) as { providerType: string }).providerType,
-    "boxd",
-  );
+  const body = (await requests[0]!.json()) as {
+    providerType: string;
+    target: string;
+  };
+  assert.equal(body.providerType, "boxd");
+  assert.equal(body.target, "nyc");
   const catalog = await client.listSandboxSnapshots("project-1", provider.id);
   assert.equal(catalog.providerType, "boxd");
   assert.equal(catalog.data[0]?.cpu, 1);

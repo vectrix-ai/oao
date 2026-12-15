@@ -3305,8 +3305,13 @@ export const BOXD_MACHINE_PRESETS = [
   available: true,
 }));
 
-/** The only boxd cluster OAO permits for sandbox workloads. */
-export const BOXD_REGION = "fra" as const;
+export const BOXD_REGIONS = ["fra", "nyc"] as const;
+export type BoxdRegion = (typeof BOXD_REGIONS)[number];
+export const DEFAULT_BOXD_REGION = "fra" satisfies BoxdRegion;
+
+export function isBoxdRegion(target: string): target is BoxdRegion {
+  return BOXD_REGIONS.some((region) => region === target);
+}
 
 export function boxdConfigurationError(
   target: string | null,
@@ -3315,8 +3320,8 @@ export function boxdConfigurationError(
     readonly allowedCidrs?: readonly string[];
   },
 ): string | undefined {
-  if (target !== null && target !== BOXD_REGION)
-    return "boxd requires the EU region Frankfurt (fra)";
+  if (target !== null && !isBoxdRegion(target))
+    return "Choose Frankfurt (fra) or New York (nyc) for boxd";
   const domains = egress.allowedDomains ?? [];
   const cidrs = egress.allowedCidrs ?? [];
   if (domains.length + cidrs.length > 256)
@@ -3428,7 +3433,9 @@ export const CreateProjectSandboxProviderInputSchema = v.pipe(
     "Invalid boxd region or egress policy",
   ),
   v.transform((input) =>
-    input.providerType === "boxd" ? { ...input, target: BOXD_REGION } : input,
+    input.providerType === "boxd"
+      ? { ...input, target: input.target ?? DEFAULT_BOXD_REGION }
+      : input,
   ),
 );
 
@@ -4437,7 +4444,9 @@ const BackupSandboxProviderSchema = v.pipe(
     "Invalid boxd region or egress policy",
   ),
   v.transform((input) =>
-    input.providerType === "boxd" ? { ...input, target: BOXD_REGION } : input,
+    input.providerType === "boxd"
+      ? { ...input, target: input.target ?? DEFAULT_BOXD_REGION }
+      : input,
   ),
 );
 

@@ -315,7 +315,7 @@ async function seedSource(
       key: "backup-boxd",
       displayName: "Backup boxd",
       providerType: "boxd",
-      target: "fra",
+      target: "nyc",
       apiKey: SECRETS.daytona,
     },
     201,

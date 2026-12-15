@@ -10,15 +10,15 @@ images, choose [Daytona](/sandboxes/daytona).
 ## Connect an account
 
 1. Configure the same `OAO_CREDENTIAL_ENCRYPTION_KEY` for the API and worker.
-2. Use a dedicated boxd organization with Frankfurt enabled.
+2. Use a dedicated boxd organization with the desired region enabled.
    Create an API key that can list regions and list, create,
    start, resume, wake, hibernate, and delete machines, run commands, and
    access the filesystem. It also needs to list organization and secret metadata
    and enable HTTPS sign-in. Allow the API and worker to reach the boxd service.
 3. In **Sandbox providers**, select **Add sandbox provider** and choose **boxd**.
    Enter a connection key such as `boxd-main`, a display name, and the API key.
-   The region is fixed to Frankfurt, Germany (EU). The key is encrypted and shared
-   across the OAO organization.
+   Select **Frankfurt, Germany (EU)** or **New York, United States (US)**.
+   The key is encrypted and shared across the OAO organization.
 4. For restricted internet access, enter allowed hostnames, wildcard hostnames
    such as `*.example.com`, or public IPv4 CIDRs. Leave these fields empty if
    all agents will use `none`.
@@ -36,18 +36,21 @@ images, choose [Daytona](/sandboxes/daytona).
   and requires boxd sign-in on the default HTTPS route before exposing tools.
 </Warning>
 
-## EU sandbox placement
+## Choose a sandbox region
 
-OAO always requests Frankfurt (`fra`) for sandbox workloads. Your boxd
-organization can also have New York enabled. Its default region does not
-change where OAO creates machines.
+Frankfurt (`fra`) is the default. Choose New York (`nyc`) for US workloads.
+OAO pins every sandbox to the selected region regardless of the account
+default. If the region is unavailable or boxd cannot confirm a machine's
+placement, OAO stops the operation without trying another region.
 
-OAO checks that Frankfurt is enabled before listing presets and running
-sandbox operations. The worker verifies each machine's region before
-workspace access, including before waking a machine. If Frankfurt is
-unavailable or boxd cannot confirm placement, OAO stops the operation.
-There is no fallback to another region. The worker reports placement and
-network policy failures with fixed messages and hides raw provider errors.
+For agents in both regions, create two connections with distinct keys such as
+`boxd-eu` and `boxd-us`. Select the appropriate connection when publishing
+each agent. For EU-only workloads, keep the agent on the Frankfurt connection.
+
+Changing the region under **Configure** affects every agent using that
+connection. Existing workspaces stay in the original region. Start a new
+thread to use the new region, or restore the original setting to continue an
+existing workspace.
 
 [boxd's region guide](https://docs.boxd.sh/guides/regions) explains which
 data stays with a machine and which data is shared across regions.

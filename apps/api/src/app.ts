@@ -61,7 +61,7 @@ import {
   type SandboxSnapshotEntry,
   type SandboxProviderType,
   boxdConfigurationError,
-  BOXD_REGION,
+  DEFAULT_BOXD_REGION,
   type SessionDetailSection,
   type SessionPromptCache,
   type ToolResultEnvelope,
@@ -4569,7 +4569,7 @@ function registerSandboxProviderRoutes(
                   input.restrictedEgress,
                 );
                 if (issue) throw new HttpApiError("bad_request", issue);
-                target = BOXD_REGION;
+                target ??= DEFAULT_BOXD_REGION;
               }
               const result = await tx.query(
                 `UPDATE oao.project_sandbox_providers

@@ -165,7 +165,7 @@ and should shape integrations:
 - **OpenAI preset text format is plain text only.** The preset stores the
   Responses `text.format` choice, but JSON Schema authoring and structured
   output validation are not part of this control yet.
-- **[boxd](/sandboxes/boxd) supports clean Linux presets and file and shell tools.** Saved boxd snapshots, browser tools, private ranges, and IPv6 allowlists are unsupported. OAO runs boxd sandboxes in Frankfurt and verifies machine placement. Other regions can remain enabled. Account and billing processing can occur outside the EU.
+- **[boxd](/sandboxes/boxd) supports clean Linux presets and file and shell tools.** Saved boxd snapshots, browser tools, private ranges, and IPv6 allowlists are unsupported. Each connection uses Frankfurt (default) or New York. Existing workspaces cannot switch regions. Account and billing processing can occur outside the EU.
 - **Daytona target selection is not an EU-residency guarantee.** Strict EU
   controls and evidence are deferred beyond the MVP.
 - **Daytona browser tools require Chromium in the sandbox image.** The runtime

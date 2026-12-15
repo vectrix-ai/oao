@@ -3882,11 +3882,9 @@ describe("management console", () => {
     await user.type(dialog.getByLabelText("Connection key"), "boxd-main");
     await user.type(dialog.getByLabelText("Display name"), "boxd main");
     await user.type(dialog.getByLabelText("boxd API key"), "boxd-test-secret");
-    expect(dialog.getByLabelText("Region")).toHaveValue(
-      "Frankfurt, Germany (EU)",
-    );
-    expect(dialog.getByLabelText("Region")).toHaveAttribute("readonly");
-    expect(dialog.queryByText("New York")).not.toBeInTheDocument();
+    const region = dialog.getByLabelText("Region");
+    expect(region).toHaveValue("fra");
+    await user.selectOptions(region, "nyc");
     const cidrs = dialog.getByLabelText("Allowed CIDRs");
     await user.type(cidrs, "10.0.0.0/8");
     const add = dialog.getByRole("button", { name: "Add provider" });
@@ -3899,7 +3897,20 @@ describe("management console", () => {
       (await api.listSandboxProviders()).data.find(
         (entry) => entry.key === "boxd-main",
       ),
-    ).toMatchObject({ providerType: "boxd", target: "fra" });
+    ).toMatchObject({ providerType: "boxd", target: "nyc" });
+    const row = within(screen.getByText("boxd main").closest("tr")!);
+    expect(row.getByText("New York, United States (US)")).toBeInTheDocument();
+    await user.click(row.getByRole("button", { name: "Configure" }));
+    const edit = within(
+      screen.getByRole("dialog", { name: "Configure boxd main" }),
+    );
+    expect(edit.getByLabelText("Region")).toHaveValue("nyc");
+    await user.selectOptions(edit.getByLabelText("Region"), "fra");
+    expect(
+      edit.getByText(/Start a new thread after saving/u),
+    ).toBeInTheDocument();
+    await user.click(edit.getByRole("button", { name: "Save changes" }));
+    expect(await row.findByText("Frankfurt, Germany (EU)")).toBeInTheDocument();
   });
 
   it("adds a project sandbox provider without redisplaying its secret", async () => {
@@ -4380,6 +4391,9 @@ describe("management console", () => {
       await screen.findByLabelText("Sandbox provider"),
       provider.key,
     );
+    expect(
+      screen.getByRole("option", { name: /boxd · boxd · Frankfurt/u }),
+    ).toBeInTheDocument();
     await screen.findByRole("option", { name: /boxd Linux · 1 CPU/u });
     await user.selectOptions(
       screen.getByLabelText("boxd machine preset"),

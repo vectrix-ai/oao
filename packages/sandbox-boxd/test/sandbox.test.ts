@@ -14,7 +14,7 @@ const preset = BOXD_MACHINE_PRESETS[0]!.id;
 const policy = { mode: "none" } as const;
 const root = "/home/boxd/workspace";
 
-function fixture(inheritsSecrets = false) {
+function fixture(inheritsSecrets = false, target?: "fra" | "nyc") {
   const machine = {
     name: "",
     id: "instance",
@@ -23,7 +23,7 @@ function fixture(inheritsSecrets = false) {
     ssh: false,
     source: null,
     status: "running",
-    region: "fra" as string | null,
+    region: (target ?? "fra") as string | null,
     networking: { networks: [], isolated: true },
     egressAllow: [] as string[],
   };
@@ -44,7 +44,7 @@ function fixture(inheritsSecrets = false) {
       },
     },
     async create(params: MachineCreateFromSpecParams) {
-      assert.equal(params.region, "fra");
+      assert.equal(params.region, target ?? "fra");
       const spec = (params.spec as MachineSpecBuilder).resolve();
       assert.equal(spec.isolated, true);
       assert.equal(spec.size, "1x4");
@@ -116,17 +116,23 @@ function fixture(inheritsSecrets = false) {
       },
     },
   };
-  const provider = new BoxdManagedProvider({ apiKey: "test-value" }, () => ({
-    machines: machines as unknown as Machines,
-    regions: { list: async () => regions } as unknown as Boxd["regions"],
-    orgs: {
-      list: async () => [{ slug: "dedicated" }],
-    } as unknown as Boxd["orgs"],
-    secrets: {
-      list: async () => (inheritsSecrets ? [{ scope: "all" }] : []),
-    } as unknown as Boxd["secrets"],
-    close: async () => {},
-  }));
+  const provider = new BoxdManagedProvider(
+    { apiKey: "test-value", ...(target ? { target } : {}) },
+    (options) => {
+      assert.equal(options.target, target ?? "fra");
+      return {
+        machines: machines as unknown as Machines,
+        regions: { list: async () => regions } as unknown as Boxd["regions"],
+        orgs: {
+          list: async () => [{ slug: "dedicated" }],
+        } as unknown as Boxd["orgs"],
+        secrets: {
+          list: async () => (inheritsSecrets ? [{ scope: "all" }] : []),
+        } as unknown as Boxd["secrets"],
+        close: async () => {},
+      };
+    },
+  );
   return { machine, calls, provider, regions, lifecycle, machines };
 }
 
@@ -255,10 +261,38 @@ test("boxd pins workloads to Frankfurt when both regions are enabled", async () 
   assert.equal(result.exitCode, 0);
 });
 
-test("boxd refuses other targets and never falls back when Frankfurt is unavailable", async () => {
+test("New York uses its own region for creation and reuse, even with Frankfurt disabled", async () => {
+  const { provider, regions, machine, calls } = fixture(false, "nyc");
+  regions[0]!.orgState = "available";
+  const input = {
+    creationKey: key,
+    snapshotId: preset,
+    egress: policy,
+    targetPreference: "nyc",
+  };
+  const handle = await provider.create(input);
+  assert.equal(handle.target, "nyc");
+  machine.status = "hibernated";
+  assert.deepEqual(
+    await provider.findByCreationKey(key, policy, preset),
+    handle,
+  );
+  assert.deepEqual(calls, ["wake"]);
+  machine.region = "fra";
+  await assert.rejects(
+    provider.findByCreationKey(key, policy, preset),
+    /placement in nyc/u,
+  );
+  assert.deepEqual(calls, ["wake"]);
+  regions[0]!.orgState = "enabled";
+  regions[1]!.orgState = "available";
+  await assert.rejects(provider.create(input), /nyc.*must be enabled/u);
+});
+
+test("boxd refuses unknown or conflicting targets and never falls back when Frankfurt is unavailable", async () => {
   assert.throws(
-    () => new BoxdManagedProvider({ apiKey: "test-value", target: "nyc" }),
-    /Frankfurt/u,
+    () => new BoxdManagedProvider({ apiKey: "test-value", target: "all" }),
+    /Invalid boxd region/u,
   );
   const input = { creationKey: key, snapshotId: preset, egress: policy };
   const { provider, regions, machine, calls } = fixture();
@@ -268,10 +302,10 @@ test("boxd refuses other targets and never falls back when Frankfurt is unavaila
   machine.status = "hibernated";
   for (const state of ["available", "requested", "unknown"]) {
     regions[0]!.orgState = state;
-    await assert.rejects(provider.create(input), /Frankfurt must be enabled/u);
+    await assert.rejects(provider.create(input), /fra.*must be enabled/u);
     await assert.rejects(
       provider.findByCreationKey(key, policy, preset),
-      /Frankfurt must be enabled/u,
+      /fra.*must be enabled/u,
     );
   }
   regions.shift();
@@ -287,10 +321,7 @@ test("boxd rejects unverified machine regions before setup or wake", async () =>
   for (const region of ["nyc", null]) {
     const { machine, provider, calls, lifecycle, machines } = fixture();
     machine.region = region;
-    await assert.rejects(
-      provider.create(input),
-      /machine placement in Frankfurt/u,
-    );
+    await assert.rejects(provider.create(input), /machine placement in fra/u);
     assert.deepEqual(lifecycle, ["delete"]);
     machine.status = "hibernated";
     await assert.rejects(provider.findByCreationKey(key, policy, preset));

@@ -1,3 +1,4 @@
+export type { BoxdRegion } from "@oao/contracts";
 import type {
   AgentDefinition,
   AgentVersion,
@@ -603,6 +604,7 @@ export interface CreateProjectSandboxProviderInput {
   readonly displayName: string;
   readonly providerType: SandboxProviderType;
   readonly apiKey: string;
+  /** boxd accepts "fra" (default) or "nyc". Daytona accepts its own target names. */
   readonly target?: string | null;
   readonly restrictedEgress?: {
     readonly allowedDomains: readonly string[];
@@ -615,6 +617,7 @@ export interface RotateProjectSandboxProviderCredentialInput {
 }
 
 export interface UpdateProjectSandboxProviderConfigurationInput {
+  /** boxd accepts "fra" (default) or "nyc". Daytona accepts its own target names. */
   readonly target: string | null;
   readonly restrictedEgress: {
     readonly allowedDomains: readonly string[];

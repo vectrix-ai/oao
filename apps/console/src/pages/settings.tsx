@@ -1,5 +1,6 @@
 import {
-  BOXD_REGION,
+  BOXD_REGIONS,
+  DEFAULT_BOXD_REGION,
   boxdConfigurationError,
   AUTHORIZATION_SCOPE_CATALOG,
 } from "@oao/contracts";
@@ -19,6 +20,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { useLocation, useNavigate as useRouterNavigate } from "react-router";
 import { Link, useUrlProjectId } from "../components/project-link";
+import { boxdRegionLabels, boxdRegionLabel } from "../boxd-regions";
 import { useApi } from "../api/context";
 import { ConfigurationBackupPanel } from "./configuration-backup";
 import { EventWebhookConnections } from "./event-webhooks";
@@ -836,6 +838,7 @@ function SandboxConnections() {
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["sandbox-providers"] });
+      await queryClient.invalidateQueries({ queryKey: ["sandbox-snapshots"] });
       setAction(null);
       notify("Sandbox provider saved.");
     },
@@ -913,9 +916,8 @@ function SandboxConnections() {
                       <small>version {provider.credentialVersion}</small>
                     </td>
                     <td>
-                      {provider.providerType === "boxd" &&
-                      provider.target === BOXD_REGION
-                        ? "Frankfurt (EU)"
+                      {provider.providerType === "boxd"
+                        ? boxdRegionLabel(provider.target)
                         : (provider.target ?? "Provider default")}
                     </td>
                     <td>
@@ -1037,7 +1039,7 @@ function SandboxConnectionDialog({
       : undefined;
   const isBoxd = (provider?.providerType ?? providerType) === "boxd";
   const configuration: UpdateSandboxProviderConfigurationInput = {
-    target: isBoxd ? BOXD_REGION : target.trim() || null,
+    target: isBoxd ? target || DEFAULT_BOXD_REGION : target.trim() || null,
     restrictedEgress: {
       allowedDomains: splitAllowlist(domains),
       allowedCidrs: splitAllowlist(cidrs),
@@ -1169,9 +1171,22 @@ function SandboxConnectionDialog({
           {isBoxd ? (
             <Field
               label="Region"
-              hint="Sandboxes always run in Frankfurt, even when other regions are enabled. Use an organization without inherited secrets."
+              hint={
+                provider && provider.target !== configuration.target
+                  ? "This change affects all agents using this connection. Start a new thread after saving. Existing workspaces stay in their original region."
+                  : "All agents using this connection run sandboxes in this region. Use a separate connection for each region."
+              }
             >
-              <Input value="Frankfurt, Germany (EU)" readOnly />
+              <Select
+                value={configuration.target ?? DEFAULT_BOXD_REGION}
+                onChange={(event) => setTarget(event.target.value)}
+              >
+                {BOXD_REGIONS.map((region) => (
+                  <option key={region} value={region}>
+                    {boxdRegionLabels[region]}
+                  </option>
+                ))}
+              </Select>
             </Field>
           ) : (
             <Field

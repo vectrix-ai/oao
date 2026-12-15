@@ -8,7 +8,9 @@ import {
 } from "@flue/runtime";
 import {
   BOXD_MACHINE_PRESETS,
-  BOXD_REGION,
+  DEFAULT_BOXD_REGION,
+  isBoxdRegion,
+  type BoxdRegion,
   boxdConfigurationError,
   type SandboxCapability,
 } from "@oao/contracts";
@@ -31,34 +33,39 @@ const ROOT = "/home/boxd/workspace";
 type Connection = { readonly apiKey: string; readonly target?: string };
 type MachineRecord = Awaited<ReturnType<Machines["get"]>>;
 
+function connectionRegion({
+  target = DEFAULT_BOXD_REGION,
+}: Connection): BoxdRegion {
+  if (!isBoxdRegion(target)) throw new Error("Invalid boxd region");
+  return target;
+}
+
 function client(options: Connection) {
-  if (!options.apiKey || boxdConfigurationError(options.target ?? null, {}))
-    throw new Error("Invalid boxd connection");
+  if (!options.apiKey) throw new Error("Invalid boxd connection");
   return new Boxd({
     apiKey: options.apiKey,
     // Pin both the home endpoint and machine region. The SDK otherwise
     // honors process-wide endpoint and region overrides.
     baseURL: "https://boxd.sh:9443",
-    region: BOXD_REGION,
+    region: connectionRegion(options),
     timeout: 300_000,
   });
 }
 
 type Client = Pick<Boxd, "machines" | "close" | "orgs" | "secrets" | "regions">;
 
-// The organization can use other regions. Sandbox requests always target fra.
-async function assertFrankfurtEnabled(sdk: Client) {
+async function assertRegionEnabled(sdk: Client, region: BoxdRegion) {
   const regions = await sdk.regions.list();
-  if (!regions.some((r) => r.id === BOXD_REGION && r.orgState === "enabled"))
+  if (!regions.some((r) => r.id === region && r.orgState === "enabled"))
     throw new SandboxPolicyError(
-      "Frankfurt must be enabled for boxd sandboxes",
+      `The selected boxd region (${region}) must be enabled`,
     );
 }
 
-function assertEuMachine(machine: MachineRecord) {
-  if (machine.region !== BOXD_REGION)
+function assertMachineRegion(machine: MachineRecord, region: BoxdRegion) {
+  if (machine.region !== region)
     throw new SandboxPolicyError(
-      "Unable to verify boxd machine placement in Frankfurt",
+      `Unable to verify boxd machine placement in ${region}`,
     );
 }
 
@@ -85,12 +92,16 @@ async function assertCleanAccount(sdk: Client) {
 }
 
 export async function listBoxdSnapshots(options: Connection) {
+  const region = connectionRegion(options);
   const sdk = client(options);
   try {
-    await assertFrankfurtEnabled(sdk);
+    await assertRegionEnabled(sdk, region);
     await assertCleanAccount(sdk);
     // Authenticate and check region access without exposing account machines.
-    await sdk.machines.list({ labels: { "oao-workspace": "catalog-probe" } });
+    await sdk.machines.list({
+      region,
+      labels: { "oao-workspace": "catalog-probe" },
+    });
     return BOXD_MACHINE_PRESETS;
   } catch {
     throw new Error(
@@ -130,8 +141,9 @@ function checkMachine(
   key: string,
   policy: SandboxEgressPolicy,
   preset: string,
+  region: BoxdRegion,
 ) {
-  assertEuMachine(machine);
+  assertMachineRegion(machine, region);
   const { hash, name } = identity(key);
   if (
     machine.name !== name ||
@@ -236,18 +248,19 @@ function driver(id: string, run: WithMachines): SandboxDriver {
 export class BoxdManagedProvider implements FlueSandboxProviderPort {
   readonly providerType = "boxd";
   readonly #run: WithMachines;
+  readonly #region: BoxdRegion;
   constructor(
     options: Connection,
     connect: (options: Connection) => Client = client,
   ) {
-    if (options.target !== undefined && options.target !== BOXD_REGION)
-      throw new Error("boxd requires the EU region Frankfurt (fra)");
+    this.#region = connectionRegion(options);
+    const connection = { apiKey: options.apiKey, target: this.#region };
     // Flue can recreate factories between tool calls and finish hooks. Scope the
     // transport to each operation so abandoned factories don't leak gRPC channels.
     this.#run = async (fn) => {
-      const sdk = connect(options);
+      const sdk = connect(connection);
       try {
-        await assertFrankfurtEnabled(sdk);
+        await assertRegionEnabled(sdk, this.#region);
         return await fn(sdk.machines, sdk);
       } catch (error) {
         throw safeSandboxError(error, "boxd sandbox operation failed");
@@ -262,14 +275,19 @@ export class BoxdManagedProvider implements FlueSandboxProviderPort {
     preset: string,
   ) {
     return this.#run(async (m, sdk) => {
-      const matches = (
-        await m.list({ labels: { "oao-workspace": identity(key).hash } })
-      ).filter((machine) => machine.status !== "destroyed");
+      const matches =
+        // The client is pinned. Passing a list override would let the SDK
+        // substitute it for missing region metadata before the wake check.
+        (
+          await m.list({
+            labels: { "oao-workspace": identity(key).hash },
+          })
+        ).filter((machine) => machine.status !== "destroyed");
       if (!matches.length) return undefined;
       if (matches.length !== 1)
         throw new SandboxPolicyError("Ambiguous boxd workspace");
       const machine = matches[0]!;
-      checkMachine(machine, key, policy, preset);
+      checkMachine(machine, key, policy, preset, this.#region);
       await assertCleanAccount(sdk);
       await requirePrivateProxy(m, machine.id);
       switch (machine.status) {
@@ -296,16 +314,18 @@ export class BoxdManagedProvider implements FlueSandboxProviderPort {
     preset: string,
   ) {
     const machine = await m.waitUntilReady(id);
-    checkMachine(machine, key, policy, preset);
+    checkMachine(machine, key, policy, preset, this.#region);
     await m.fs.mkdir(id, ROOT);
-    return { providerRef: id, target: BOXD_REGION };
+    return { providerRef: id, target: this.#region };
   }
   async create(input: Parameters<FlueSandboxProviderPort["create"]>[0]) {
     if (
       input.targetPreference !== undefined &&
-      input.targetPreference !== BOXD_REGION
+      input.targetPreference !== this.#region
     )
-      throw new Error("boxd requires the EU region Frankfurt (fra)");
+      throw new SandboxPolicyError(
+        "The requested region does not match the boxd connection",
+      );
     const preset = BOXD_MACHINE_PRESETS.find((p) => p.id === input.snapshotId);
     if (!preset) throw new Error("Unknown boxd machine preset");
     const { name, hash } = identity(input.creationKey);
@@ -318,7 +338,7 @@ export class BoxdManagedProvider implements FlueSandboxProviderPort {
     return this.#run(async (m, sdk) => {
       await assertCleanAccount(sdk);
       const machine = await m.create({
-        region: BOXD_REGION,
+        region: this.#region,
         name,
         spec,
         config: {
@@ -328,7 +348,7 @@ export class BoxdManagedProvider implements FlueSandboxProviderPort {
         },
       });
       try {
-        assertEuMachine(machine);
+        assertMachineRegion(machine, this.#region);
         await requirePrivateProxy(m, machine.id);
         return await this.ready(
           m,

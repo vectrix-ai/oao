@@ -374,6 +374,13 @@ export class PostgresSandboxRepository implements SandboxRepository {
         row = reconciled.rows[0] as Record<string, unknown>;
       }
       if (
+        this.providerType === "boxd" &&
+        row.target_preference !== requestedTarget
+      )
+        throw new SandboxPolicyError(
+          "This workspace uses a different region. Start a new thread or restore the original boxd region.",
+        );
+      if (
         row.thread_id !== input.threadId ||
         row.session_id !== input.sessionId ||
         row.target_preference !== requestedTarget ||

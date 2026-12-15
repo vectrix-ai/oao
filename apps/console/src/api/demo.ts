@@ -1,6 +1,6 @@
 import {
   BOXD_MACHINE_PRESETS,
-  BOXD_REGION,
+  DEFAULT_BOXD_REGION,
   boxdConfigurationError,
   CONFIGURATION_BACKUP_FORMAT,
   CONFIGURATION_BACKUP_FORMAT_VERSION,
@@ -4085,7 +4085,10 @@ export class DemoConsoleApi implements ConsoleApi {
       credentialConfigured: true,
       credentialFingerprint: "c3d4e5f6a1b2",
       credentialVersion: 1,
-      target: input.providerType === "boxd" ? BOXD_REGION : input.target,
+      target:
+        input.providerType === "boxd"
+          ? (input.target ?? DEFAULT_BOXD_REGION)
+          : input.target,
       restrictedEgress: {
         allowedDomains: [...input.restrictedEgress.allowedDomains],
         allowedCidrs: [...input.restrictedEgress.allowedCidrs],
@@ -4138,7 +4141,10 @@ export class DemoConsoleApi implements ConsoleApi {
     }
     const updated = {
       ...current,
-      target: current.providerType === "boxd" ? BOXD_REGION : input.target,
+      target:
+        current.providerType === "boxd"
+          ? (input.target ?? DEFAULT_BOXD_REGION)
+          : input.target,
       restrictedEgress: {
         allowedDomains: [...input.restrictedEgress.allowedDomains],
         allowedCidrs: [...input.restrictedEgress.allowedCidrs],

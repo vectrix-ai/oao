@@ -262,10 +262,10 @@ agent versions select that connection by key plus a network mode and exact
 file, shell, and browser capabilities. The older deployment-wide
 `DAYTONA_API_KEY`/`DAYTONA_TARGET` path remains a compatibility fallback.
 Daytona uses the provider default when the target is omitted. For boxd, OAO
-stores Frankfurt (`fra`), checks that Frankfurt is enabled, and verifies
-machine placement before workspace access. This check
-covers boxd machines only. Other services and account processing require
-separate residency review.
+stores Frankfurt (`fra`, the default) or New York (`nyc`) on each connection
+and checks that the chosen region is enabled. It verifies machine placement
+before workspace access and rejects a region change for an existing workspace.
+Other services and account processing require separate residency review.
 
 The MVP publication contract accepts a single platform turn cap of 32 and rejects any other per-agent value. Runtime enforces that cap before provider calls. Each immutable agent snapshot also carries a durable product deadline; expiry aborts the Flue submission and settles the product run as `timed_out`.
 

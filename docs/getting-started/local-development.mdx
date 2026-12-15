@@ -293,7 +293,7 @@ temporary initialization server cannot trigger a premature test start.
 `test:postgres:fresh` applies migrations twice and runs the database and runtime
 integration suites. `test:stack:fresh` starts the API and worker, checks that
 an unconfigured agent is rejected, and uses the console HTTP client to test
-boxd credential rotation and Frankfurt enforcement. This test uses a synthetic
+boxd credential rotation and region selection. This test uses a synthetic
 provider credential and makes no requests to boxd. When the local encryption
 key is absent, the harness generates a temporary one.
 Automated tests use explicit provider doubles at adapter boundaries; those
@@ -402,8 +402,8 @@ OpenRouter's EU host; see [OpenRouter EU](/models/openrouter#openrouter-eu-in-re
 ### boxd sandboxes
 
 Choose **boxd** in **Sandbox providers** and add a key for a dedicated
-organization with Frankfurt (EU) enabled. Use the same credential encryption key on the API and
-worker. Select a Linux preset when publishing the agent. See
+organization. Select Frankfurt (EU, default) or New York (US). Use the same
+credential encryption key on the API and worker. Select a Linux preset when publishing the agent. See
 [boxd sandboxes](/sandboxes/boxd) for network restrictions and setup.
 
 ### Daytona sandboxes

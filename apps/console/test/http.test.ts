@@ -40,6 +40,28 @@ function jsonResponse(body: unknown, status = 200): Response {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("HTTP console adapter", () => {
+  it("sends the selected boxd region on configuration changes", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(CONTEXT))
+      .mockResolvedValueOnce(
+        jsonResponse({ providerType: "boxd", target: "nyc" }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    const api = new HttpConsoleApi();
+    const update = {
+      target: "nyc",
+      restrictedEgress: { allowedDomains: [], allowedCidrs: [] },
+    };
+    expect(
+      (await api.updateSandboxProviderConfiguration("connection", update))
+        .target,
+    ).toBe("nyc");
+    expect(fetchMock.mock.calls[1]?.[1]).toMatchObject({
+      method: "PUT",
+      body: JSON.stringify(update),
+    });
+  });
   it("checks boxd catalog identity before offering machine presets", async () => {
     const catalog = {
       providerId: "connection",

@@ -166,8 +166,9 @@ The preview warns, without blocking, when:
 - An agent has a sandbox. Its versions keep their Daytona snapshot or boxd
   preset IDs. Restore Daytona into the same account or publish new versions
   using snapshots from the new account. For [boxd](/sandboxes/boxd), restore
-  accepts only Frankfurt (`fra`) or `null`, which resolves to Frankfurt.
-  Reconnect with a key from an organization with Frankfurt enabled.
+  preserves Frankfurt (`fra`) or New York (`nyc`). A `null` target resolves to
+  Frankfurt. Reconnect with a key from an organization with the saved region
+  enabled.
 
 Restore also checks every event webhook endpoint against the server's endpoint
 rules. An endpoint the server does not accept, such as a private-network

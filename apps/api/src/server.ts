@@ -156,7 +156,7 @@ const app = createApiApp({
         ? listBoxdSnapshots(input).catch(() => {
             throw new HttpApiError(
               "bad_request",
-              "Check the boxd key and organization. Frankfurt (EU) must be enabled and the sandbox must have no inherited secrets.",
+              "Check the boxd key and organization. The selected region must be enabled and the sandbox must have no inherited secrets.",
             );
           })
         : listDaytonaSnapshots(input),

@@ -349,8 +349,12 @@ test("sandbox publication and Daytona connections expose only safe policy", () =
     parseCreateProjectSandboxProviderInput({ ...boxd, target: null }).target,
     "fra",
   );
+  assert.equal(
+    parseCreateProjectSandboxProviderInput({ ...boxd, target: "nyc" }).target,
+    "nyc",
+  );
   assert.throws(() =>
-    parseCreateProjectSandboxProviderInput({ ...boxd, target: "nyc" }),
+    parseCreateProjectSandboxProviderInput({ ...boxd, target: "all" }),
   );
   for (const cidr of [
     "::1/128",

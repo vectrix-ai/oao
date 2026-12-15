@@ -193,6 +193,7 @@ export interface CreateSandboxProviderInput {
   readonly displayName: string;
   readonly providerType: ProjectSandboxProvider["providerType"];
   readonly apiKey: string;
+  /** boxd accepts "fra" (default) or "nyc". Daytona accepts its own target names. */
   readonly target: string | null;
   readonly restrictedEgress: {
     readonly allowedDomains: readonly string[];
@@ -201,6 +202,7 @@ export interface CreateSandboxProviderInput {
 }
 
 export interface UpdateSandboxProviderConfigurationInput {
+  /** boxd accepts "fra" (default) or "nyc". Daytona accepts its own target names. */
   readonly target: string | null;
   readonly restrictedEgress: {
     readonly allowedDomains: readonly string[];

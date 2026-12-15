@@ -17,6 +17,7 @@ import {
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { useParams } from "react-router";
 import { Link, useNavigate } from "../components/project-link";
+import { boxdRegionLabel } from "../boxd-regions";
 import { useApi } from "../api/context";
 import { listAllPages } from "../api/paginate";
 import type {
@@ -975,6 +976,9 @@ function CreateAgentDialog({
               {sandboxProviders.map((provider) => (
                 <option key={provider.id} value={provider.key}>
                   {provider.displayName} · {provider.providerType}
+                  {provider.providerType === "boxd"
+                    ? " · " + boxdRegionLabel(provider.target)
+                    : ""}
                 </option>
               ))}
             </Select>
@@ -2395,6 +2399,9 @@ function AgentEditor({
                 {sandboxProviders.map((provider) => (
                   <option key={provider.id} value={provider.key}>
                     {provider.displayName} · {provider.providerType}
+                    {provider.providerType === "boxd"
+                      ? " · " + boxdRegionLabel(provider.target)
+                      : ""}
                   </option>
                 ))}
               </Select>

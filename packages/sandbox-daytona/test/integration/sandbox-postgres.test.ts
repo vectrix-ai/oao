@@ -306,6 +306,7 @@ test(
         }
       }
       const provider = new TestBoxdProvider();
+      let expectedRegion = "fra";
       const factory = createProjectFlueSandbox({
         ...tenant,
         pool,
@@ -320,7 +321,7 @@ test(
         resolveProvider(type, options) {
           assert.equal(type, "boxd");
           assert.equal(options.apiKey, "synthetic-boxd-key");
-          assert.equal(options.target, "fra");
+          assert.equal(options.target, expectedRegion);
           return provider;
         },
       });
@@ -342,6 +343,19 @@ test(
       assert.deepEqual(instances.rows, [
         { provider: "boxd", provider_target: "fra", state: "running" },
       ]);
+      await withTenantTransaction(pool, tenant, (tx) =>
+        tx.query(
+          "UPDATE oao.project_sandbox_providers SET target='nyc' WHERE organization_id=$1 AND id=$2",
+          [tenant.organizationId, providerId],
+        ),
+      );
+      expectedRegion = "nyc";
+      const before = [...provider.calls];
+      await assert.rejects(
+        factory.createSandbox({ id: "boxd" }),
+        /different region/u,
+      );
+      assert.deepEqual(provider.calls, before);
     } finally {
       await pool.end();
     }

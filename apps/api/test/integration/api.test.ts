@@ -5510,7 +5510,7 @@ test(
             listSnapshots: ({ apiKey, target, providerType }) => {
               if (providerType === "boxd") {
                 assert.equal(apiKey, "boxd-rotated-secret");
-                assert.equal(target, "fra");
+                assert.equal(target, "nyc");
                 return Promise.resolve(BOXD_MACHINE_PRESETS);
               }
               assert.equal(apiKey, "daytona-integration-rotated");
@@ -5978,7 +5978,7 @@ test(
         assert.equal(rotated.status, 200);
         const invalid = await hosted.request(url + "/configuration", {
           ...jsonRequest(
-            { target: "nyc", restrictedEgress: {} },
+            { target: "all", restrictedEgress: {} },
             "boxd-bad-target",
           ),
           method: "PUT",
@@ -5995,6 +5995,18 @@ test(
         assert.equal(
           ((await resetTarget.json()) as { target: string }).target,
           "fra",
+        );
+        const newYork = await hosted.request(url + "/configuration", {
+          ...jsonRequest(
+            { target: "nyc", restrictedEgress: {} },
+            "boxd-new-york",
+          ),
+          method: "PUT",
+        });
+        assert.equal(newYork.status, 200);
+        assert.equal(
+          ((await newYork.json()) as { target: string }).target,
+          "nyc",
         );
         const catalog = await hosted.request(url + "/snapshots");
         assert.deepEqual(await catalog.json(), {

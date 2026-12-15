@@ -47,7 +47,7 @@ test(
 );
 
 test(
-  "the console can configure a Frankfurt-only boxd connection on the running stack",
+  "the console defaults boxd to Frankfurt and can select New York on the running stack",
   {
     skip:
       apiOrigin && process.env.OAO_TEST_RUNTIME_URL
@@ -84,17 +84,22 @@ test(
       rotated.credentialFingerprint,
       created.credentialFingerprint,
     );
+    const updated = await api.updateSandboxProviderConfiguration(created.id, {
+      target: "nyc",
+      restrictedEgress,
+    });
+    assert.equal(updated.target, "nyc");
     await assert.rejects(
       api.updateSandboxProviderConfiguration(created.id, {
-        target: "nyc",
+        target: "all",
         restrictedEgress,
       }),
-      /Frankfurt/u,
+      /Frankfurt.*New York/u,
     );
     const listed = await api.listSandboxProviders();
     assert.equal(listed.credentialEncryptionConfigured, true);
     assert.equal(listed.data.length, 1);
-    assert.equal(listed.data[0]?.target, "fra");
+    assert.equal(listed.data[0]?.target, "nyc");
     assert.equal(
       listed.data[0]?.credentialFingerprint,
       rotated.credentialFingerprint,
