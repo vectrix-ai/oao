@@ -40,7 +40,11 @@ metadata; only snapshots in `active` state are selectable. OAO stores the
 selected snapshot UUID as immutable `sandbox.snapshotId` version data. The API
 re-queries Daytona during publication and rejects a missing, unknown, or
 inactive selection. Runtime creation always sends that snapshot ID to Daytona;
-there is no image-based fallback or OAO-owned package. Daytona-managed default
+there is no image-based fallback. Workers can add
+[shared shell software](/sandboxes/software) after startup. For LibreOffice
+conversions, use an account defined in the guest with a writable home directory.
+A numeric UID without a user record can prevent LibreOffice from starting.
+Daytona-managed default
 snapshots and custom snapshots are treated identically. See [Daytona's snapshot
 documentation](https://www.daytona.io/docs/en/snapshots/) for their lifecycle
 and contents.
@@ -81,7 +85,7 @@ and never converted to prompt text. Image attachments are additionally shown to
 models that accept image input; see [Images](/integrations/files#images). Text
 files need `filesystem_read` or `shell`; Excel, Office, PDF, email, image, and
 other binary formats need `shell` plus the corresponding software in the
-selected image or snapshot.
+[worker bundle](/sandboxes/software) or selected snapshot.
 
 The `read` tool detects file types from their first bytes. It returns PNG,
 JPEG, WebP, GIF, and TIFF files as image content downscaled to at most 2000 px
@@ -92,8 +96,8 @@ a pointer to `bash` instead of garbled text. See
 Every hosted sandbox tool call reserves a fenced `sandbox_commands` record and
 emits safe start/completion/failure events. The record keeps the model-facing
 arguments and result, and the session transcript renders them in an expandable
-tool row alongside the full execution duration. Named credential fields and
-obvious authorization values are masked before persistence; image data in tool
+tool row alongside the full execution duration. OAO masks browser form input values, named credential fields, and
+obvious authorization values in stored arguments. Image data in tool
 results, including browser screenshots and images returned by `read`, is
 replaced by `[image data omitted]`, and provider credentials are not copied into
 the transcript. NUL characters and unpaired UTF-16 surrogates, which PostgreSQL

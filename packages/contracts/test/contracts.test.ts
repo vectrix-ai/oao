@@ -351,6 +351,18 @@ test("sandbox publication and Daytona connections expose only safe policy", () =
   });
   assert.equal(provider.providerType, "daytona");
   const boxd = { ...provider, providerType: "boxd", target: "fra" };
+  assert.deepEqual(
+    parseManagedAgentSnapshotForPublication({
+      ...config,
+      sandbox: {
+        ...config.sandbox,
+        provider: "boxd-eu",
+        network: "none",
+        capabilities: ["browser"],
+      },
+    }).sandbox.capabilities,
+    ["browser"],
+  );
   assert.equal(
     parseCreateProjectSandboxProviderInput(boxd).providerType,
     "boxd",

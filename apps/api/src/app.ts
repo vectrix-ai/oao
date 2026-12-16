@@ -2215,14 +2215,6 @@ async function assertSandboxProviderApproved(
       },
     ),
   );
-  if (
-    provider.provider_type === "boxd" &&
-    config.capabilities.includes("browser")
-  )
-    throw new HttpApiError(
-      "bad_request",
-      "boxd does not support the browser capability",
-    );
   const snapshots = await snapshotCatalog.listSnapshots({
     providerType: provider.provider_type,
     apiKey,

@@ -1,5 +1,22 @@
 # syntax=docker/dockerfile:1
 
+# The archive targets the Linux x86-64 guest, independent of the worker host.
+ARG SANDBOX_PLATFORM=linux/amd64
+FROM --platform=$SANDBOX_PLATFORM debian:bookworm-slim AS toolchain-build
+COPY infra/sandbox-tools/install.sh /build/install.sh
+RUN sh /build/install.sh
+COPY infra/sandbox-tools/package.sh infra/sandbox-tools/launch.sh /build/
+RUN sh /build/package.sh
+
+FROM --platform=$SANDBOX_PLATFORM debian:bookworm-slim AS toolchain-test
+COPY --from=toolchain-build /out/ /out/
+COPY infra/sandbox-tools/verify.sh /verify.sh
+USER nobody
+RUN --network=none sh /verify.sh
+
+FROM scratch AS sandbox-tools
+COPY --from=toolchain-test /out/ /
+
 FROM node:22.22.2-bookworm-slim AS build
 
 # Keep the promoted image provider-neutral. The API receives AUTH_PROVIDER at
@@ -27,6 +44,8 @@ RUN pnpm install --offline --frozen-lockfile \
 FROM node:22.22.2-bookworm-slim AS runtime
 
 ENV NODE_ENV=production
+COPY --from=sandbox-tools / /opt/oao-sandbox-tools/
+ENV OAO_SANDBOX_TOOLS=/opt/oao-sandbox-tools/tools.tar.gz
 
 WORKDIR /app
 

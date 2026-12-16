@@ -1004,14 +1004,6 @@ function CreateAgentDialog({
               disabled={pending}
               onChange={(event) => {
                 setSandboxProvider(event.target.value);
-                if (
-                  sandboxProviders.find(
-                    (provider) => provider.key === event.target.value,
-                  )?.providerType === "boxd"
-                )
-                  setSandboxCapabilities((current) =>
-                    current.filter((capability) => capability !== "browser"),
-                  );
                 setSnapshotId("");
               }}
             >
@@ -1029,7 +1021,7 @@ function CreateAgentDialog({
             label={isBoxd ? "boxd machine preset" : "Daytona snapshot"}
             hint={
               isBoxd
-                ? "Start from a clean Linux machine. Browser tools are unavailable."
+                ? "Choose the CPU and memory for the Linux machine."
                 : "Select an active snapshot returned by the connected Daytona account."
             }
           >
@@ -1114,24 +1106,22 @@ function CreateAgentDialog({
           </Alert>
         ) : null}
         <div className="field-row">
-          {sandboxCapabilityOptions
-            .filter(([name]) => !isBoxd || name !== "browser")
-            .map(([capability, label, description]) => (
-              <CheckboxRow
-                key={capability}
-                label={label}
-                description={description}
-                checked={sandboxCapabilities.includes(capability)}
-                disabled={pending || !sandboxEnabled}
-                onChange={(event) =>
-                  setSandboxCapabilities((current) =>
-                    event.target.checked
-                      ? [...current, capability]
-                      : current.filter((entry) => entry !== capability),
-                  )
-                }
-              />
-            ))}
+          {sandboxCapabilityOptions.map(([capability, label, description]) => (
+            <CheckboxRow
+              key={capability}
+              label={label}
+              description={description}
+              checked={sandboxCapabilities.includes(capability)}
+              disabled={pending || !sandboxEnabled}
+              onChange={(event) =>
+                setSandboxCapabilities((current) =>
+                  event.target.checked
+                    ? [...current, capability]
+                    : current.filter((entry) => entry !== capability),
+                )
+              }
+            />
+          ))}
         </div>
       </div>
       {error ? <FormError>{error.message}</FormError> : null}
@@ -2442,14 +2432,6 @@ function AgentEditor({
                 value={sandboxProvider}
                 onChange={(event) => {
                   setSandboxProvider(event.target.value);
-                  if (
-                    sandboxProviders.find(
-                      (provider) => provider.key === event.target.value,
-                    )?.providerType === "boxd"
-                  )
-                    setSandboxCapabilities((current) =>
-                      current.filter((capability) => capability !== "browser"),
-                    );
                   setSnapshotId("");
                 }}
                 disabled={!isLatest}
@@ -2468,7 +2450,7 @@ function AgentEditor({
               label={isBoxd ? "boxd machine preset" : "Daytona snapshot"}
               hint={
                 isBoxd
-                  ? "The machine size is saved in this version. Browser tools are unavailable."
+                  ? "The machine size is saved in this version."
                   : "Snapshot identity is frozen into the new agent version."
               }
             >
@@ -2533,9 +2515,8 @@ function AgentEditor({
               <Link to="/sandbox-providers">Sandbox providers</Link>.
             </p>
             <div className="field-row">
-              {sandboxCapabilityOptions
-                .filter(([name]) => !isBoxd || name !== "browser")
-                .map(([capability, label, description]) => (
+              {sandboxCapabilityOptions.map(
+                ([capability, label, description]) => (
                   <CheckboxRow
                     key={capability}
                     label={label}
@@ -2550,7 +2531,8 @@ function AgentEditor({
                       )
                     }
                   />
-                ))}
+                ),
+              )}
             </div>
           </div>
         </Panel>

@@ -1,5 +1,6 @@
 import { type Daytona, DaytonaNotFoundError, SandboxState } from "@daytona/sdk";
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 
 import test from "node:test";
@@ -148,6 +149,17 @@ test("sandbox tool transcript keeps content while masking credentials", () => {
   });
   assert.doesNotMatch(JSON.stringify(secretCommand), /do-not-store/u);
 
+  assert.deepEqual(
+    safeSandboxToolCommand("browser_interact", {
+      action: "set_value",
+      nodeId: "e1",
+      value: "private text",
+    }),
+    {
+      toolName: "browser_interact",
+      arguments: { action: "set_value", nodeId: "e1", value: "[REDACTED]" },
+    },
+  );
   const navigation = safeSandboxToolCommand("browser_navigate", {
     url: "https://user:password@example.test/private?token=do-not-store",
   });
@@ -693,4 +705,84 @@ test("Daytona keeps inherited timers, disables native deletion for managed reten
   assert.equal(await provider.isMissing(sandbox.id), true);
   await provider.destroy(sandbox.id, "workspace");
   assert.deepEqual(deleted, [[60, true]]);
+});
+
+test("Daytona provisions only shell tools and preserves native command options", async () => {
+  const commands: string[] = [];
+  const archive = fileURLToPath(import.meta.url);
+  const uploads: string[] = [];
+  const native = {
+    async getWorkDir() {
+      return "/workspace";
+    },
+    fs: {
+      async uploadFile(local: string, remote: string) {
+        assert.equal(local, archive);
+        uploads.push(remote);
+      },
+    },
+    process: {
+      async executeCommand(command: string, cwd?: string) {
+        commands.push(command);
+        if (command.startsWith("export PATH=")) assert.equal(cwd, "/workspace");
+        return {
+          exitCode: command.startsWith("test -f") ? 1 : 0,
+          result: "ok",
+        };
+      },
+    },
+  };
+  const provider = new DaytonaManagedProvider({
+    apiKey: "test-key",
+    toolsArchive: archive,
+  });
+  const handle = { providerRef: "test", target: "test", native };
+  const factory = provider.flueFactory(handle, {
+    capabilities: ["shell", "browser"],
+    egress: { mode: "none" },
+  });
+  const sandbox = await factory.createSandbox({ id: "test" });
+  const tools = factory.tools?.(sandbox);
+  assert.deepEqual(
+    tools?.map((t) => t.name),
+    [
+      "bash",
+      "grep",
+      "glob",
+      "browser_navigate",
+      "browser_snapshot",
+      "browser_interact",
+    ],
+  );
+  assert.equal(uploads.length, 0);
+  await sandbox.exec("python3 -V", { cwd: "/workspace" });
+  await sandbox.exec("soffice --version", { cwd: "/workspace" });
+  assert.equal(uploads.length, 1);
+  assert.match(uploads[0]!, /^\/var\/tmp\/oao-tools-/u);
+  assert.match(
+    commands.at(-1)!,
+    /^export PATH="\$PATH:\/var\/tmp\/oao-tools-.*\/bin"\nsoffice --version$/u,
+  );
+
+  // The same worker can serve custom images without GNU libc.
+  const incompatible = {
+    ...native,
+    process: {
+      async executeCommand(command: string) {
+        commands.push(command);
+        return {
+          exitCode: command.includes("GNU_LIBC_VERSION") ? 1 : 0,
+          result: "native",
+        };
+      },
+    },
+  };
+  const custom = provider.flueFactory(
+    { ...handle, native: incompatible },
+    { capabilities: ["shell"], egress: { mode: "none" } },
+  );
+  const guest = await custom.createSandbox({ id: "custom" });
+  await guest.exec("python3 -V");
+  assert.equal(commands.at(-1), "python3 -V");
+  assert.equal(uploads.length, 1);
 });

@@ -484,7 +484,9 @@ an `Idempotency-Key`; no read route returns credential or encryption material.
 
 The discovery response contains `providerId`, `providerType`, and `data`.
 For [boxd](/sandboxes/boxd), discovery checks the credential, region, and secret scopes and
-returns clean machine presets. Each entry contains `id`, `providerType`, `name`,
+returns machine presets. The `snapshotId` selects a size. Internal
+[tool snapshots](/sandboxes/boxd#automatic-tool-snapshots) are excluded from
+the catalog. Each entry contains `id`, `providerType`, `name`,
 `state`, `available`, `cpu`, and `memoryGiB`. Set `target` to `fra` (Frankfurt, EU)
 or `nyc` (New York, US). An omitted target on creation or a `null` target on
 creation, configuration update, or restore stores `fra`. Other region codes
@@ -492,7 +494,8 @@ return HTTP `400`. Discovery and execution require the selected region to be
 enabled. Changes apply to the shared connection. Start a new thread after a
 region change because existing workspaces stay in their original region.
 Use at most 256 hostnames and public IPv4 CIDRs
-combined. boxd rejects the `browser` capability.
+combined. Both providers accept `browser` independently of `shell`. See
+[boxd browser and shell tools](/sandboxes/boxd#browser-and-shell-tools).
 
 For Daytona, the API decrypts the selected connection and queries Daytona. The response returns every snapshot visible to that
 connection with safe identity, state, image, resource, region, class, and

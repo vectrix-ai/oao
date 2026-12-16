@@ -270,10 +270,14 @@ async function main() {
     APP_ORIGIN: appOrigin,
     PORT: apiPort,
   });
+  const tools = resolve(repositoryRoot, ".oao/tools/tools.tar.gz");
   startChild("runtime worker", ["--filter", "@oao/runtime-worker", "dev"], {
     DATABASE_URL: databaseUrl,
     NODE_ENV: nodeEnvironment,
     PORT: runtimePort,
+    ...(!("OAO_SANDBOX_TOOLS" in process.env) && existsSync(tools)
+      ? { OAO_SANDBOX_TOOLS: tools }
+      : {}),
     // Agents granted OAO tools call the local API.
     OAO_API_URL: process.env.OAO_API_URL ?? `http://127.0.0.1:${apiPort}`,
   });

@@ -13,6 +13,7 @@
     "build": "turbo run build",
     "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm test:scripts && pnpm build",
     "dev": "turbo run dev --parallel",
+    "sandbox:tools": "docker build --target sandbox-tools --output type=local,dest=.oao/tools .",
     "dev:local": "infra/compose/dev-local.sh",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

@@ -214,7 +214,7 @@ created_at ASC, id ASC`) so an interrupt jumps ahead of already-queued
   re-encode rules for native model image input, shared by run delivery and the
   sandbox `read` tool.
 - `@oao/sandbox-core` owns thread workspaces, organization connection resolution, capability-filtered tools, backup orchestration, and durable tool audit.
-- `@oao/sandbox-daytona` implements Daytona snapshots and browser controls. `@oao/sandbox-boxd` implements isolated Linux presets, file and shell tools, and machine recovery.
+- `@oao/sandbox-daytona` implements Daytona snapshots and browser controls. `@oao/sandbox-boxd` implements isolated Linux presets, browser controls, and machine recovery. Both adapters share browser URL checks, tool composition, and offline shell software provisioning in `@oao/sandbox-core`.
 - `@oao/artifact-s3`: tenant-keyed S3 artifact adapter plus encrypted project storage resolution and latest-thread workspace backup records.
 - `@oao/mcp-remote`: pinned MCP client adapter plus TLS-only, DNS/IP-pinned,
   exact-origin credential egress and bounded schema/result handling.
@@ -266,6 +266,17 @@ stores Frankfurt (`fra`, the default) or New York (`nyc`) on each connection
 and checks that the chosen region is enabled. It verifies machine placement
 before workspace access and rejects a region change for an existing workspace.
 Other services and account processing require separate residency review.
+
+For shell-enabled boxd machines, the worker can save a verified offline tool
+installation from a dedicated isolated builder. PostgreSQL records the trusted
+snapshot ID and version per organization, provider, region, preset, and archive
+digest. A short transaction grants a 45-second build lease for that key.
+The worker releases its database connection during remote provisioning,
+renews every 10 seconds, and registers the snapshot only if it still owns
+the lease. Other workers wait up to 16 minutes for a slow build and can
+take over an expired lease after a crash.
+Existing machines must match registered provenance even after a bundle upgrade.
+Workspace backups remain separate from these software snapshots.
 
 The MVP publication contract accepts a single platform turn cap of 32 and rejects any other per-agent value. Runtime enforces that cap before provider calls. Each immutable agent snapshot also carries a durable product deadline; expiry aborts the Flue submission and settles the product run as `timed_out`.
 

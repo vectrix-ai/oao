@@ -159,7 +159,9 @@ The same `files` field is accepted by
 ## Inspect an Excel file with pandas
 
 The runtime places every file under a deterministic per-run path. An agent with
-the `shell` capability can use pandas directly:
+the `shell` capability and [shared sandbox software](/sandboxes/software) can run
+this example with `oao-python`. That selects the bundled pandas installation
+even when a Daytona image provides its own Python interpreter.
 
 ```python
 import pandas as pd
@@ -239,8 +241,8 @@ its name:
   U+FFFD.
 
 OAO does not render scanned or image-only PDF pages for the model. An agent
-whose snapshot includes a renderer, such as `pdftoppm` from poppler-utils, can
-render the pages itself and read the results:
+with `pdftoppm` from the worker bundle or snapshot can render the pages
+itself and read the results.
 
 ```bash
 pdftoppm -r 150 -png ".oao/attachments/<run-id>/scan.pdf" /tmp/scan

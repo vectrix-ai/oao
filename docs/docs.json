@@ -57,6 +57,7 @@
           "concepts/skills",
           "sandboxes/daytona",
           "sandboxes/boxd",
+          "sandboxes/software",
           "storage/workspace-backups"
         ]
       },

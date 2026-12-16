@@ -1,3 +1,4 @@
+import { createReadStream } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import { Boxd, Machine, NotFoundError, type Machines } from "@boxd-sh/sdk";
@@ -18,9 +19,13 @@ import {
   type FlueSandboxProviderPort,
   type SandboxEgressPolicy,
   type SandboxHandle,
+  type ToolSnapshot,
+  type ToolSnapshotStore,
   SandboxPolicyError,
   safeSandboxError,
   composeSandboxTools,
+  sandboxShell,
+  provisionSandboxTools,
   isReservedWorkspaceSkillPath,
   throwIfAborted,
   MAX_WORKSPACE_ARCHIVE_BYTES,
@@ -28,6 +33,9 @@ import {
   MAX_WORKSPACE_MANIFEST_DEPTH,
   MAX_WORKSPACE_MANIFEST_FILES,
 } from "@oao/sandbox-core";
+
+import { sameSize, resolveToolSnapshot } from "./snapshots.js";
+import { BoxdBrowserController } from "./browser.js";
 
 const ROOT = "/home/boxd/workspace";
 type Connection = { readonly apiKey: string; readonly target?: string };
@@ -52,7 +60,10 @@ function client(options: Connection) {
   });
 }
 
-type Client = Pick<Boxd, "machines" | "close" | "orgs" | "secrets" | "regions">;
+type Client = Pick<
+  Boxd,
+  "machines" | "snapshots" | "close" | "orgs" | "secrets" | "regions"
+>;
 
 async function assertRegionEnabled(sdk: Client, region: BoxdRegion) {
   const regions = await sdk.regions.list();
@@ -142,15 +153,29 @@ function checkMachine(
   policy: SandboxEgressPolicy,
   preset: string,
   region: BoxdRegion,
+  snapshot?: ToolSnapshot,
 ) {
   assertMachineRegion(machine, region);
+  if (snapshot) {
+    const size = BOXD_MACHINE_PRESETS.find((p) => p.id === preset);
+    if (
+      !size ||
+      !sameSize(machine.resources, size) ||
+      machine.shared ||
+      machine.source?.kind !== "snapshot" ||
+      machine.source.id !== snapshot.id ||
+      machine.source.version !== snapshot.version ||
+      machine.source.name !== snapshot.name
+    )
+      throw new SandboxPolicyError("Unverified boxd snapshot source");
+  } else if (machine.source)
+    throw new SandboxPolicyError("Unexpected boxd machine source");
   const { hash, name } = identity(key);
   if (
     machine.name !== name ||
     machine.labels["oao-workspace"] !== hash ||
     machine.labels["oao-preset"] !== preset ||
     machine.os !== "linux" ||
-    machine.source ||
     machine.ssh ||
     !machine.networking.isolated ||
     machine.networking.networks.length ||
@@ -179,7 +204,33 @@ type WithMachines = <T>(
   fn: (machines: Machines, sdk: Client) => Promise<T>,
 ) => Promise<T>;
 
-function driver(id: string, run: WithMachines): SandboxDriver {
+function toolTransport(
+  id: string,
+  run: WithMachines,
+): Parameters<typeof sandboxShell>[1] {
+  return {
+    execute: (command) =>
+      run(
+        async (m) => (await m.exec(id, { command, timeout: 180_000 })).exitCode,
+      ),
+    upload: (local, remote) =>
+      run(async (m) => {
+        await m.fs.write(
+          id,
+          remote,
+          createReadStream(local, { highWaterMark: 1024 * 1024 }),
+          { mode: 0o600 },
+        );
+      }),
+  };
+}
+
+function driver(
+  id: string,
+  run: WithMachines,
+  archive?: string,
+): SandboxDriver {
+  const prepare = sandboxShell(archive, toolTransport(id, run));
   return {
     async readFile(path) {
       return new TextDecoder().decode(
@@ -227,9 +278,11 @@ function driver(id: string, run: WithMachines): SandboxDriver {
     },
     async exec(command, options) {
       throwIfAborted(options?.signal);
+      const prepared = await prepare(command);
+      throwIfAborted(options?.signal);
       const result = await run((m) =>
         m.exec(id, {
-          command,
+          command: prepared,
           cwd: options?.cwd ?? ROOT,
           ...(options?.env ? { env: options.env } : {}),
           ...(options?.timeoutMs ? { timeout: options.timeoutMs } : {}),
@@ -249,11 +302,21 @@ export class BoxdManagedProvider implements FlueSandboxProviderPort {
   readonly providerType = "boxd";
   readonly #run: WithMachines;
   readonly #region: BoxdRegion;
+  readonly #archive: string | undefined;
+  readonly #snapshots: ToolSnapshotStore | undefined;
+  readonly #useToolSnapshots: boolean;
   constructor(
-    options: Connection,
+    options: Connection & {
+      readonly toolsArchive?: string;
+      readonly snapshots?: ToolSnapshotStore;
+      readonly useToolSnapshots?: boolean;
+    },
     connect: (options: Connection) => Client = client,
   ) {
     this.#region = connectionRegion(options);
+    this.#archive = options.toolsArchive;
+    this.#snapshots = options.snapshots;
+    this.#useToolSnapshots = options.useToolSnapshots ?? false;
     const connection = { apiKey: options.apiKey, target: this.#region };
     // Flue can recreate factories between tool calls and finish hooks. Scope the
     // transport to each operation so abandoned factories don't leak gRPC channels.
@@ -294,7 +357,23 @@ export class BoxdManagedProvider implements FlueSandboxProviderPort {
           throw new SandboxPolicyError("boxd workspace identity mismatch");
         return { providerRef: machine.id, target: this.#region };
       }
-      checkMachine(machine, key, policy, preset, this.#region);
+      let snapshot: ToolSnapshot | undefined;
+      if (machine.source) {
+        const { id, name, version, kind } = machine.source;
+        if (
+          kind !== "snapshot" ||
+          !id ||
+          !version ||
+          !(await this.#snapshots?.trusted(this.#region, preset, {
+            id,
+            name,
+            version,
+          }))
+        )
+          throw new SandboxPolicyError("Untrusted boxd snapshot source");
+        snapshot = { id, name, version };
+      }
+      checkMachine(machine, key, policy, preset, this.#region, snapshot);
       await assertCleanAccount(sdk);
       await requirePrivateProxy(m, machine.id);
       switch (machine.status) {
@@ -310,7 +389,7 @@ export class BoxdManagedProvider implements FlueSandboxProviderPort {
         case "failed":
           throw new SandboxPolicyError("Failed boxd workspace");
       }
-      return this.ready(m, machine.id, key, policy, preset);
+      return this.ready(m, machine.id, key, policy, preset, snapshot);
     });
   }
   private async ready(
@@ -319,11 +398,42 @@ export class BoxdManagedProvider implements FlueSandboxProviderPort {
     key: string,
     policy: SandboxEgressPolicy,
     preset: string,
+    snapshot?: ToolSnapshot,
   ) {
     const machine = await m.waitUntilReady(id);
-    checkMachine(machine, key, policy, preset, this.#region);
+    checkMachine(machine, key, policy, preset, this.#region, snapshot);
     await m.fs.mkdir(id, ROOT);
     return { providerRef: id, target: this.#region };
+  }
+  private async toolSnapshot(
+    sdk: Client,
+    preset: (typeof BOXD_MACHINE_PRESETS)[number],
+  ) {
+    const archive = this.#archive;
+    if (!this.#snapshots || !archive || !this.#useToolSnapshots) return;
+    return resolveToolSnapshot(
+      sdk,
+      this.#snapshots,
+      this.#region,
+      preset,
+      archive,
+      async (id) => {
+        await provisionSandboxTools(
+          archive,
+          toolTransport(id, (fn) => fn(sdk.machines, sdk)),
+        );
+      },
+      () => assertCleanAccount(sdk),
+    );
+  }
+  async prepareCreation(snapshotId: string) {
+    if (!this.#snapshots || !this.#archive || !this.#useToolSnapshots) return;
+    const preset = BOXD_MACHINE_PRESETS.find((p) => p.id === snapshotId);
+    if (!preset) throw new Error("Unknown boxd machine preset");
+    await this.#run(async (_, sdk) => {
+      await assertCleanAccount(sdk);
+      await this.toolSnapshot(sdk, preset);
+    });
   }
   async create(input: Parameters<FlueSandboxProviderPort["create"]>[0]) {
     if (
@@ -336,33 +446,64 @@ export class BoxdManagedProvider implements FlueSandboxProviderPort {
     const preset = BOXD_MACHINE_PRESETS.find((p) => p.id === input.snapshotId);
     if (!preset) throw new Error("Unknown boxd machine preset");
     const { name, hash } = identity(input.creationKey);
-    const spec = Machine.spec()
-      .size(`${preset.cpu}x${preset.memoryGiB}`)
-      .isolated()
-      .label("oao-workspace", hash)
-      .label("oao-preset", preset.id)
-      .egress(...allowed(input.egress));
+    const entries = allowed(input.egress);
+    const labels = { "oao-workspace": hash, "oao-preset": preset.id };
+    const config = {
+      ssh: false,
+      autoSuspendTimeout: 900,
+      autoDestroyTimeout: input.retentionMinutes === undefined ? 3600 : 0,
+    };
     return this.#run(async (m, sdk) => {
       await assertCleanAccount(sdk);
-      const machine = await m.create({
-        region: this.#region,
-        name,
-        spec,
-        config: {
-          ssh: false,
-          autoSuspendTimeout: 900,
-          autoDestroyTimeout: input.retentionMinutes === undefined ? 3600 : 0,
-        },
-      });
+      const snapshot = await this.toolSnapshot(sdk, preset);
+      const machine = snapshot
+        ? await m.create({
+            region: this.#region,
+            name,
+            config,
+            labels,
+            isolated: true,
+            fromSnapshot: snapshot.id,
+            snapshotVersion: snapshot.version,
+          })
+        : await m.create({
+            region: this.#region,
+            name,
+            config,
+            spec: Machine.spec()
+              .size(`${preset.cpu}x${preset.memoryGiB}`)
+              .isolated()
+              .label(labels)
+              .egress(...entries),
+          });
       try {
         assertMachineRegion(machine, this.#region);
+        if (snapshot) {
+          // Restore with the captured deny-all policy. Never merge allowlists.
+          checkMachine(
+            machine,
+            input.creationKey,
+            { mode: "none" },
+            preset.id,
+            this.#region,
+            snapshot,
+          );
+          if (
+            machine.deleteAt ||
+            machine.idle.destroyAfter !== config.autoDestroyTimeout
+          )
+            throw new SandboxPolicyError("Unexpected boxd restore timers");
+        }
         await requirePrivateProxy(m, machine.id);
+        if (snapshot && input.egress.mode === "restricted")
+          await m.setEgressAllow(machine.id, entries);
         return await this.ready(
           m,
           machine.id,
           input.creationKey,
           input.egress,
           preset.id,
+          snapshot,
         );
       } catch (error) {
         await m.delete(machine.id).catch(() => undefined);
@@ -402,9 +543,13 @@ export class BoxdManagedProvider implements FlueSandboxProviderPort {
     await this.#run((m) => m.hibernate(sandbox.providerRef));
   }
   async execute(input: Parameters<FlueSandboxProviderPort["execute"]>[0]) {
+    const command = await sandboxShell(
+      this.#archive,
+      toolTransport(input.sandbox.providerRef, this.#run),
+    )(input.command);
     const result = await this.#run((m) =>
       m.exec(input.sandbox.providerRef, {
-        command: input.command,
+        command,
         cwd: ROOT,
         timeout: input.timeoutMs,
       }),
@@ -416,15 +561,28 @@ export class BoxdManagedProvider implements FlueSandboxProviderPort {
   }
   flueFactory(
     sandbox: SandboxHandle,
-    options: { readonly capabilities: readonly SandboxCapability[] },
+    options: {
+      readonly capabilities: readonly SandboxCapability[];
+      readonly egress?: SandboxEgressPolicy;
+    },
   ): SandboxFactory {
-    if (options.capabilities.includes("browser"))
-      throw new Error("boxd does not support the browser capability");
+    const browser = new BoxdBrowserController(
+      sandbox.providerRef,
+      this.#run,
+      options.egress ?? { mode: "none" },
+    );
     return {
       createSandbox: async () =>
-        sandboxFromDriver(driver(sandbox.providerRef, this.#run), ROOT),
+        sandboxFromDriver(
+          driver(
+            sandbox.providerRef,
+            this.#run,
+            options.capabilities.includes("shell") ? this.#archive : undefined,
+          ),
+          ROOT,
+        ),
       tools: (workspace) =>
-        composeSandboxTools(workspace, options.capabilities),
+        composeSandboxTools(workspace, options.capabilities, browser),
     };
   }
   async captureWorkspace({ providerRef: id }: SandboxHandle) {
