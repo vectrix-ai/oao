@@ -176,33 +176,46 @@ function renderConsole(
   };
 }
 
+async function renderIapMembers(
+  role: "owner" | "admin",
+  { isIapDefaultProject = false } = {},
+) {
+  const api = new DemoConsoleApi({ eventDelayMs: 60_000 });
+  const settings = await api.getSettings();
+  vi.spyOn(api, "getSettings").mockResolvedValue({
+    ...settings,
+    authProvider: "iap",
+    canManageIapMembers: true,
+    canGrantIapOwner: role === "owner",
+    isIapDefaultProject,
+    members: settings.members.map((member) => ({
+      ...member,
+      organizationRole: member.current ? role : "member",
+    })),
+  });
+
+  renderConsole(`${DEMO_PROJECT}/members`, api);
+  // The first jsdom render can exceed Testing Library's 1s default in CI.
+  await screen.findByRole(
+    "columnheader",
+    { name: "Organization role" },
+    { timeout: 5_000 },
+  );
+  return api;
+}
+
 describe("management console", () => {
   it.each(["owner", "admin"] as const)(
     "lets an IAP organization %s grant only the allowed roles through Members",
     async (role) => {
       const user = userEvent.setup();
-      const api = new DemoConsoleApi({ eventDelayMs: 60_000 });
-      const settings = await api.getSettings();
-      vi.spyOn(api, "getSettings").mockResolvedValue({
-        ...settings,
-        authProvider: "iap",
-        canManageIapMembers: true,
-        canGrantIapOwner: role === "owner",
-        members: settings.members.map((member) => ({
-          ...member,
-          organizationRole: member.current ? role : "member",
-        })),
-      });
+      const api = await renderIapMembers(role);
       const add = vi.spyOn(api, "addMember").mockResolvedValue();
       const update = vi.spyOn(api, "updateMemberRole").mockResolvedValue();
       const removeFromProject = vi
         .spyOn(api, "removeMemberFromProject")
         .mockResolvedValue();
-      renderConsole("/members", api);
-      const select = await screen.findByLabelText("Role for Review Operator");
-      expect(
-        screen.getByRole("columnheader", { name: "Organization role" }),
-      ).toBeInTheDocument();
+
       await user.click(screen.getByRole("button", { name: "Add member" }));
       const addDialog = within(
         screen.getByRole("dialog", { name: "Add project member" }),
@@ -215,19 +228,18 @@ describe("management console", () => {
       await waitFor(() =>
         expect(add).toHaveBeenCalledWith({ email: "new.user@example.test" }),
       );
+      const select = screen.getByLabelText("Role for Review Operator");
       expect(
         within(select).queryByRole("option", { name: "Owner" }) !== null,
       ).toBe(role === "owner");
-      await user.selectOptions(select, role === "owner" ? "owner" : "admin");
+      await user.selectOptions(select, role);
       await waitFor(() =>
         expect(update).toHaveBeenCalledWith(
           "34343434-3434-4343-8343-343434343434",
-          role === "owner" ? "owner" : "admin",
+          role,
         ),
       );
-      const reviewRow = screen.getByText("Review Operator").closest("tr");
-      expect(reviewRow).not.toBeNull();
-      if (!reviewRow) throw new Error("Review Operator row was not rendered");
+      const reviewRow = screen.getByRole("row", { name: /Review Operator/u });
       await user.click(
         within(reviewRow).getByRole("button", { name: "Remove from project" }),
       );
@@ -247,26 +259,8 @@ describe("management console", () => {
   );
 
   it("explains why project access cannot be removed from the IAP default project", async () => {
-    const api = new DemoConsoleApi({ eventDelayMs: 60_000 });
-    const settings = await api.getSettings();
-    vi.spyOn(api, "getSettings").mockResolvedValue({
-      ...settings,
-      authProvider: "iap",
-      canManageIapMembers: true,
-      canGrantIapOwner: true,
-      isIapDefaultProject: true,
-      members: settings.members.map((member) => ({
-        ...member,
-        organizationRole: member.current ? "owner" : "member",
-      })),
-    });
-
-    renderConsole("/members", api);
-    const reviewRow = (await screen.findByText("Review Operator")).closest(
-      "tr",
-    );
-    expect(reviewRow).not.toBeNull();
-    if (!reviewRow) throw new Error("Review Operator row was not rendered");
+    await renderIapMembers("owner", { isIapDefaultProject: true });
+    const reviewRow = screen.getByRole("row", { name: /Review Operator/u });
     expect(
       within(reviewRow).queryByRole("button", { name: "Remove from project" }),
     ).not.toBeInTheDocument();
@@ -306,28 +300,6 @@ describe("management console", () => {
     expect(logout).toHaveBeenCalledTimes(1);
   });
 
-  it("renders real organization and current-project metadata without placeholder actions", async () => {
-    const { unmount } = renderConsole("/organization");
-    expect(
-      await screen.findByRole("heading", { name: "Organization" }),
-    ).toBeInTheDocument();
-    expect(screen.getAllByText("Example operations")).toHaveLength(2);
-    expect(
-      screen.getByText("11111111-1111-4111-8111-111111111111"),
-    ).toBeInTheDocument();
-    unmount();
-
-    renderConsole("/projects");
-    expect(
-      await screen.findByRole("heading", { name: "Projects" }),
-    ).toBeInTheDocument();
-    expect(screen.getByText("managed-agents")).toBeInTheDocument();
-    expect(screen.getByText("current")).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "New project" }),
-    ).toBeInTheDocument();
-  });
-
   it("downloads the organization configuration as a backup file", async () => {
     const user = userEvent.setup();
     const blobs: Blob[] = [];
@@ -346,6 +318,18 @@ describe("management console", () => {
     try {
       renderConsole("/organization");
       await screen.findByRole("heading", { name: "Backup and restore" });
+      expect(
+        screen.getByRole("heading", { name: "Organization" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("Example operations", { selector: "dd" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("combobox", { name: "Organization" }),
+      ).toHaveDisplayValue("Example operations");
+      expect(
+        screen.getByText("11111111-1111-4111-8111-111111111111"),
+      ).toBeInTheDocument();
       expect(
         screen.getByText(/It never contains credentials/u),
       ).toBeInTheDocument();
@@ -616,11 +600,12 @@ describe("management console", () => {
   it("creates and deletes projects", async () => {
     const user = userEvent.setup();
     renderConsole("/projects");
-    expect(await screen.findByText("managed-agents")).toBeInTheDocument();
+    await screen.findByRole("heading", { name: "Projects" });
 
     // The active project can never delete itself.
     const currentCard = screen.getByText("managed-agents").closest("article");
     if (!currentCard) throw new Error("Current project card was not rendered");
+    expect(within(currentCard).getByText("current")).toBeInTheDocument();
     expect(
       within(currentCard).getByRole("button", { name: "Delete" }),
     ).toBeDisabled();
@@ -738,10 +723,8 @@ describe("management console", () => {
     );
   });
 
-  // The neo-brutalist system is light-only: dark is composed with ink blocks
-  // inside a light page, never as a `data-theme` variant, so the console must
-  // not offer an appearance toggle.
-  it("renders a single light appearance with no theme toggle", async () => {
+  it("lists agents and applies search filters", async () => {
+    const user = userEvent.setup();
     renderConsole("/agents");
     expect(
       await screen.findByRole("heading", { name: "Agents" }),
@@ -750,14 +733,6 @@ describe("management console", () => {
       screen.queryByRole("button", { name: /appearance/i }),
     ).not.toBeInTheDocument();
     expect(document.documentElement.dataset.theme).toBeUndefined();
-  });
-
-  it("lists agents and applies search filters", async () => {
-    const user = userEvent.setup();
-    renderConsole("/agents");
-    expect(
-      await screen.findByRole("heading", { name: "Agents" }),
-    ).toBeInTheDocument();
     expect(await screen.findByText("Support operator")).toBeInTheDocument();
     expect(await screen.findByText("Demo Operator")).toBeInTheDocument();
     expect(screen.getByText("owner")).toBeInTheDocument();
