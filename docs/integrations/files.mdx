@@ -9,9 +9,9 @@ the project's default S3-compatible storage provider, integrity-bound to the
 run by its SHA-256 digest, and copied into the thread's sandbox before the model
 runs. When the agent's model accepts image input, image files are also attached
 to the model message as resized copies. See [Images](#images). PDFs reach a
-model only when the agent [reads a PDF](#read-a-pdf). OAO's own
-PostgreSQL tables store only the run manifest and object-storage binding, never
-attachment bytes or extracted text.
+model only when the agent [reads a PDF](#read-a-pdf). The run manifest stores
+metadata and an object-storage reference. For model attachments, Flue also
+keeps a [private copy in PostgreSQL](#runtime-and-event-behavior).
 
 The current file input supports:
 
@@ -358,12 +358,17 @@ safe metadata. The runtime does not read other files on the model's behalf. The
 agent must call its sandbox tools, so those reads and commands appear in the
 normal tool timeline.
 
-Original file bytes are not copied into PostgreSQL, `runs.inputPublic`, product
-events, SSE, audit details, or ordinary transcript responses. The resized image
-copies held in Flue's attachment store are the only exception, as described in
-[Images](#images). The run manifest contains
+Flue stores model attachments in private conversation history in the same
+PostgreSQL database as OAO. This includes [resized images](#images) and the
+original PDF bytes when a [sandbox read](#read-a-pdf) returns a document.
+Include Flue's attachment store in retention and deletion plans alongside
+object storage and workspace backups. Deleting the uploaded object alone
+leaves the conversation copy in PostgreSQL.
+
+OAO omits attachment bytes from `runs.inputPublic`, product events, SSE,
+audit details and ordinary transcript responses. The run manifest contains
 only IDs, the bound storage provider and logical object key, safe metadata,
-size, and SHA-256. Consume the normal resumable project event stream and
+size and SHA-256. Consume the normal resumable project event stream and
 re-fetch the session when a relevant message or run event arrives.
 
 <Warning>
