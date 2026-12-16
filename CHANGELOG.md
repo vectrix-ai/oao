@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.24.0](https://github.com/vectrix-ai/oao/compare/v0.23.0...v0.24.0) (2026-12-16)
+
+
+### Features
+
+* **sandbox:** configure per-agent retention and restore workspaces after deletion ([#99](https://github.com/vectrix-ai/oao/issues/99)) ([12af2f4](https://github.com/vectrix-ai/oao/commit/12af2f486e14f476fb882d1be9ad89b2e363c73d))
+
+
+### Tests
+
+* **console:** stabilize Members checks and consolidate duplicate renders ([#101](https://github.com/vectrix-ai/oao/issues/101)) ([87d61fb](https://github.com/vectrix-ai/oao/commit/87d61fb90d95bcc7484511006cd426e366ca8669))
+
 ## [0.23.0](https://github.com/vectrix-ai/oao/compare/v0.22.0...v0.23.0) (2026-12-15)
 
 
