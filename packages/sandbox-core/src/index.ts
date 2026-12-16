@@ -1,3 +1,4 @@
+import { pdfReadProblem, MAX_PDF_BYTES, PDF_TOO_LARGE } from "./pdf.js";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 
@@ -209,6 +210,10 @@ export interface SandboxProviderPort {
   destroy?(providerRef: string, creationKey: string): Promise<void>;
 }
 
+/** Static support or a live check for a provider-managed model route. */
+export type NativePdfSupport =
+  boolean | ((signal?: AbortSignal) => Promise<boolean>);
+
 export interface FlueSandboxProviderPort extends SandboxProviderPort {
   /** Persist reusable software independently of a retained workspace restore. */
   prepareCreation?(snapshotId: string): Promise<void>;
@@ -216,6 +221,7 @@ export interface FlueSandboxProviderPort extends SandboxProviderPort {
     sandbox: SandboxHandle,
     options: {
       readonly capabilities: readonly SandboxCapability[];
+      readonly nativePdf?: NativePdfSupport;
       readonly egress: SandboxEgressPolicy;
     },
   ): SandboxFactory;
@@ -1064,7 +1070,7 @@ function binaryReadResult(
         type: "text",
         text: readResultText(
           path,
-          `is a binary file (${mimeType}, ${description}, ${sizeBytes} bytes). The read tool returns only text and images. ${
+          `is a binary file (${mimeType}, ${description}, ${sizeBytes} bytes). No content attached. ${
             shellEnabled
               ? "Inspect or convert it with the bash tool instead."
               : "This agent has no shell tool, so it cannot inspect this file."
@@ -1079,25 +1085,83 @@ function binaryReadResult(
 /**
  * Flue's `read` decodes every file as UTF-8. This version reads the bytes once,
  * detects the type from the leading bytes, returns PNG, JPEG, WebP, GIF, and
- * TIFF files as resized image content, names other binary files, and hands
- * text to Flue's own formatter so truncation and offsets are unchanged.
+ * TIFF files as resized images and supported PDFs as documents. It names
+ * other binary files and hands text to Flue's formatter for truncation and offsets.
  */
 function createModelReadTool(
   sandbox: Sandbox,
   shellEnabled: boolean,
+  nativePdf: NativePdfSupport,
 ): SandboxTool {
   const textRead = createReadTool(sandbox);
   return {
     ...textRead,
-    description: `${textRead.description} PNG, JPEG, WebP, GIF, and TIFF images are returned as images, downscaled to at most ${MODEL_IMAGE_MAX_DIMENSION} px on the long side. Other binary files are identified by type instead of being returned as text.`,
+    description: `${textRead.description} PNG, JPEG, WebP, GIF, and TIFF images are returned as images, downscaled to at most ${MODEL_IMAGE_MAX_DIMENSION} px on the long side. ${nativePdf ? "Read a PDF to send the original document (up to 10 MiB) to the model." : "Native PDF input is unavailable on this route."} Other binary files are identified by type.`,
     async execute(toolCallId, params, signal, onUpdate) {
       // Packaged Skill resources exist only in Flue's text readFile overlay.
       if (params.path.startsWith(PACKAGED_SKILLS_ROOT))
         return textRead.execute(toolCallId, params, signal, onUpdate);
       throwIfAborted(signal);
+      const pdfName = /\.pdf$/iu.test(params.path);
+      if (pdfName) {
+        const { size } = await sandbox.stat(params.path);
+        throwIfAborted(signal);
+        if (size !== undefined && size > MAX_PDF_BYTES)
+          return binaryReadResult(
+            params.path,
+            size,
+            "application/pdf",
+            PDF_TOO_LARGE,
+            shellEnabled,
+          );
+      }
       const bytes = await sandbox.readFileBuffer(params.path);
       throwIfAborted(signal);
       const content = classifyFileContent(bytes);
+      if (
+        (content.kind === "binary" && content.mimeType === "application/pdf") ||
+        (pdfName && content.kind !== "image")
+      ) {
+        const mimeType = "application/pdf";
+        const sizeBytes = bytes.byteLength;
+        let problem = pdfReadProblem(bytes);
+        if (!problem) {
+          const supported =
+            typeof nativePdf === "function"
+              ? await nativePdf(signal)
+              : nativePdf;
+          throwIfAborted(signal);
+          if (!supported)
+            problem = "native PDF input is unverified for this model route";
+        }
+        if (problem)
+          return binaryReadResult(
+            params.path,
+            sizeBytes,
+            mimeType,
+            problem,
+            shellEnabled,
+          );
+        // Flue persists binary tool content as attachment refs. Its Pi carrier
+        // is also used for documents, so the existing audit redaction applies.
+        return {
+          content: [
+            {
+              type: "text",
+              text: readResultText(
+                params.path,
+                `PDF document (${sizeBytes} bytes).`,
+              ),
+            },
+            {
+              type: "image",
+              data: Buffer.from(bytes).toString("base64"),
+              mimeType,
+            },
+          ],
+          details: { path: params.path, mimeType, sizeBytes },
+        } as Awaited<ReturnType<ReadTool["execute"]>>;
+      }
       if (content.kind === "text")
         return createReadTool({
           ...sandbox,
@@ -1156,11 +1220,12 @@ export function composeSandboxTools(
   sandbox: Sandbox,
   capabilities: readonly SandboxCapability[],
   browser?: SandboxBrowserController,
+  nativePdf: NativePdfSupport = false,
 ): SandboxTool[] {
   const enabled = new Set(capabilities);
   const tools: SandboxTool[] = [];
   if (enabled.has("filesystem_read"))
-    tools.push(createModelReadTool(sandbox, enabled.has("shell")));
+    tools.push(createModelReadTool(sandbox, enabled.has("shell"), nativePdf));
   if (enabled.has("filesystem_write"))
     tools.push(createWriteTool(sandbox), createEditTool(sandbox));
   if (enabled.has("shell"))
@@ -1300,7 +1365,10 @@ export function withDurableToolAudit(
               content: [
                 {
                   type: "text",
-                  text: "Sandbox tool call was already completed.",
+                  text:
+                    tool.name === "read"
+                      ? "Previous read completed but its content is unavailable here. Call read again to retrieve it."
+                      : "Sandbox tool call was already completed.",
                 },
               ],
               details: { replayed: true, toolName: tool.name },
@@ -1378,10 +1446,11 @@ export class FakeSandboxProvider implements FlueSandboxProviderPort {
     _sandbox: SandboxHandle,
     options: {
       readonly capabilities: readonly SandboxCapability[];
+      readonly nativePdf?: NativePdfSupport;
       readonly egress: SandboxEgressPolicy;
     },
   ): SandboxFactory {
-    return createFakeFlueSandbox(options.capabilities);
+    return createFakeFlueSandbox(options.capabilities, options.nativePdf);
   }
 }
 
@@ -1444,6 +1513,7 @@ export function createManagedFlueSandbox(input: {
   readonly workspaceOwnerRunId?: RunId;
   readonly workspaceOwnerThreadId?: ThreadId;
   readonly workspaceOwnerSessionId?: SessionId;
+  readonly nativePdf?: NativePdfSupport;
   readonly retentionMinutes?: number;
   readonly snapshotId: string;
   readonly egress: SandboxEgressPolicy;
@@ -1519,6 +1589,7 @@ export function createManagedFlueSandbox(input: {
       }
       providerFactory = input.provider.flueFactory(managed.handle, {
         capabilities,
+        nativePdf: input.nativePdf ?? false,
         egress: input.egress,
       });
       try {
@@ -1596,6 +1667,7 @@ export function createProjectFlueSandbox(input: {
   readonly workspaceOwnerRunId?: RunId;
   readonly workspaceOwnerThreadId?: ThreadId;
   readonly workspaceOwnerSessionId?: SessionId;
+  readonly nativePdf?: NativePdfSupport;
   readonly retentionMinutes?: number;
   readonly snapshotId: string;
   readonly network: "none" | "restricted";
@@ -1779,6 +1851,7 @@ export function createProjectFlueSandbox(input: {
 
 export function createFakeFlueSandbox(
   capabilities: readonly SandboxCapability[] = DEFAULT_SANDBOX_CAPABILITIES,
+  nativePdf: NativePdfSupport = false,
 ): SandboxFactory {
   const browser = new FakeBrowserController();
   return {
@@ -1835,7 +1908,8 @@ export function createFakeFlueSandbox(
       };
       return sandboxFromDriver(driver, "/workspace");
     },
-    tools: (sandbox) => composeSandboxTools(sandbox, capabilities, browser),
+    tools: (sandbox) =>
+      composeSandboxTools(sandbox, capabilities, browser, nativePdf),
   };
 }
 

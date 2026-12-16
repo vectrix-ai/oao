@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
-import { createProvider } from "@earendil-works/pi-ai";
+import { createModels, createProvider } from "@earendil-works/pi-ai";
 import type {
   Api,
   Model,
@@ -27,6 +27,7 @@ import {
 import {
   effectivePromptCacheTtl,
   isOpenRouterAnthropicCatalogId,
+  isOpenRouterPresetCatalogId,
   supportedPromptCacheTtls,
   usesOpenRouterAnthropicMessages,
 } from "../prompt-cache-ttl.js";
@@ -510,6 +511,148 @@ function openRouterModelEntry(
   };
 }
 
+function designatedConfig(preset: Readonly<Record<string, unknown>>) {
+  // Current GET /presets/{slug} and the older list representation.
+  return record(
+    record(
+      "designated_version" in preset
+        ? preset.designated_version
+        : preset.version,
+    )?.config,
+  );
+}
+
+function pdfEndpoint(model: Model<Api>) {
+  return Object.values(OPENROUTER_ENDPOINTS).find(
+    (endpoint) =>
+      (model.api === "openai-responses" &&
+        model.baseUrl === endpoint.baseUrl) ||
+      (model.api === "anthropic-messages" &&
+        model.baseUrl === endpoint.anthropicBaseUrl),
+  );
+}
+
+export function isOpenRouterPdfRoute(model: Model<Api>): boolean {
+  return pdfEndpoint(model) !== undefined;
+}
+
+/** Only a single, concrete model can establish a preset's file capability. */
+function presetPdfModel(
+  preset: Readonly<Record<string, unknown>>,
+  slug: string,
+) {
+  if (preset.slug !== slug || preset.status !== "active") return;
+  const config = designatedConfig(preset);
+  if (!config) return;
+  const targets = new Set<string>();
+  if (config.model != null) {
+    if (typeof config.model !== "string") return;
+    targets.add(config.model);
+  }
+  if (!targets.size && (!Array.isArray(config.models) || !config.models.length))
+    return;
+  for (const list of [config.models, config.fallbacks]) {
+    if (list == null) continue;
+    if (!Array.isArray(list)) return;
+    for (const entry of list) {
+      if (typeof entry !== "string") return;
+      targets.add(entry);
+    }
+  }
+  if (targets.size !== 1) return;
+  if (config.plugins != null) {
+    if (!Array.isArray(config.plugins)) return;
+    for (const value of config.plugins) {
+      const plugin = record(value);
+      if (plugin?.id !== "file-parser") continue;
+      const engine = record(plugin.pdf)?.engine;
+      if (plugin.enabled === false || (engine != null && engine !== "native"))
+        return;
+    }
+  }
+  return [...targets][0];
+}
+
+/**
+ * Resolve against the credential's own region. Only metadata goes to these
+ * endpoints. Keep mutable preset definitions out of the activation cache.
+ */
+export async function verifyOpenRouterPdf(
+  model: Model<Api>,
+  options: {
+    apiKey?: string | undefined;
+    fetch?: Fetcher | undefined;
+    signal?: AbortSignal | undefined;
+  },
+): Promise<boolean> {
+  const endpoint = pdfEndpoint(model);
+  if (!endpoint || !options.apiKey) return false;
+  const timeout = AbortSignal.timeout(5000);
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, timeout])
+    : timeout;
+  const get = async (path: string) => {
+    const response = await (options.fetch ?? fetch)(endpoint.baseUrl + path, {
+      signal,
+      redirect: "error",
+      headers: {
+        accept: "application/json",
+        authorization: `Bearer ${options.apiKey}`,
+      },
+    });
+    if (!response.ok) return;
+    return record(record(await response.json())?.data);
+  };
+  try {
+    let target: string | undefined = model.id;
+    if (isOpenRouterPresetCatalogId(target)) {
+      const slug = target.slice("@preset/".length);
+      if (!/^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/u.test(slug)) return false;
+      const preset = await get(`/presets/${slug}`);
+      target = preset && presetPdfModel(preset, slug);
+    }
+    if (
+      !target ||
+      !/^[~a-zA-Z0-9][a-zA-Z0-9._-]*\/[a-zA-Z0-9][a-zA-Z0-9._:-]*$/u.test(
+        target,
+      )
+    )
+      return false;
+    const details = await get(`/models/${target}/endpoints`);
+    return (
+      details?.id === target &&
+      stringArray(record(details.architecture)?.input_modalities).includes(
+        "file",
+      ) &&
+      Array.isArray(details.endpoints) &&
+      details.endpoints.some((entry) => record(entry)?.status === 0)
+    );
+  } catch {
+    // Metadata failures must not expose provider errors or credentials.
+    options.signal?.throwIfAborted();
+    return false;
+  }
+}
+
+/** Resolve credentials lazily, only after an authorized sandbox PDF read. */
+export function openRouterPdfCheck(provider: Provider, model: Model<Api>) {
+  if (!pdfEndpoint(model)) return;
+  return async (signal?: AbortSignal) => {
+    try {
+      const models = createModels();
+      models.setProvider(provider);
+      const auth = await models.getAuth(model, signal ? { signal } : {});
+      return await verifyOpenRouterPdf(model, {
+        apiKey: auth?.auth.apiKey,
+        signal,
+      });
+    } catch {
+      signal?.throwIfAborted();
+      return false;
+    }
+  };
+}
+
 function openRouterPresetEntry(
   endpoint: OpenRouterEndpoint,
   input: unknown,
@@ -520,8 +663,7 @@ function openRouterPresetEntry(
   const name = stringValue(preset.name) ?? slug;
   if (!slug) return undefined;
   const configuredModel =
-    stringValue(record(record(preset.version)?.config)?.model) ??
-    stringValue(preset.model);
+    stringValue(designatedConfig(preset)?.model) ?? stringValue(preset.model);
   const suggestedApiFormat =
     configuredModel && isOpenRouterAnthropicCatalogId(configuredModel)
       ? ("anthropic-messages" as const)

@@ -205,3 +205,22 @@ export const retainedArchive = Buffer.from(
   "H4sIAAAAAAAC/+3NMQrCQBQE0H8UT6Abk3ifIHZCJLub82e1EawsRATfa2aYZuZabrUclkuu17I/5zU+LzWnYXhk85opjcdnv+9d1/dj7FJ8Qc1lWtp9/KfpbQEAAAAAAAAAAMAP2QDv5rkoACgAAA==",
   "base64",
 );
+
+/** One blank page with a distinct comment and byte-accurate xref offsets. */
+export function createTestPdf(label = "sample"): Buffer {
+  let text = `%PDF-1.4\n% ${label}\n`;
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> >>",
+  ];
+  const entries = objects.map((body, index) => {
+    const offset = Buffer.byteLength(text);
+    text += `${index + 1} 0 obj\n${body}\nendobj\n`;
+    return `${String(offset).padStart(10, "0")} 00000 n \n`;
+  });
+  const start = Buffer.byteLength(text);
+  return Buffer.from(
+    `${text}xref\n0 4\n0000000000 65535 f \n${entries.join("")}trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n${start}\n%%EOF\n`,
+  );
+}

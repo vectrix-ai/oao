@@ -6,6 +6,7 @@ import type { WorkspaceBackupFile } from "@oao/artifact-s3";
 import type { SandboxCapability, SandboxSnapshotEntry } from "@oao/contracts";
 import {
   type FlueSandboxProviderPort,
+  type NativePdfSupport,
   type SandboxHandle,
   type SandboxEgressPolicy,
   type SandboxBrowserController,
@@ -454,6 +455,7 @@ export class DaytonaManagedProvider implements FlueSandboxProviderPort {
     sandbox: SandboxHandle,
     options: {
       readonly capabilities: readonly SandboxCapability[];
+      readonly nativePdf?: NativePdfSupport;
       readonly egress: SandboxEgressPolicy;
     },
   ) {
@@ -466,7 +468,12 @@ export class DaytonaManagedProvider implements FlueSandboxProviderPort {
     return {
       ...base,
       tools: (flueSandbox: Sandbox) =>
-        composeSandboxTools(flueSandbox, options.capabilities, browser),
+        composeSandboxTools(
+          flueSandbox,
+          options.capabilities,
+          browser,
+          options.nativePdf,
+        ),
     };
   }
 

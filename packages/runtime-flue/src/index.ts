@@ -1,3 +1,4 @@
+import { acceptsPdf, withPdfToolResults } from "./pdf-tool-results.js";
 import {
   readApprovalAwareDeadline,
   scheduleApprovalDeadline,
@@ -120,6 +121,7 @@ import type {
   ResolvedModelPreset,
 } from "@oao/models-openrouter";
 import {
+  openRouterPdfCheck,
   EMPTY_LENGTH_OVERFLOW_MESSAGE,
   MODEL_CALL_TIMEOUT_MS,
   OUTPUT_BUDGET_OVERFLOW_MESSAGE,
@@ -337,17 +339,27 @@ export interface McpToolExecutionPort {
  * package preserves the single Flue seam: the worker never imports Flue.
  */
 export function registerRuntimeModelProvider(provider: Provider): void {
-  recordRuntimeModels(provider);
-  setProvider(withModelCallTimeout(withModelOutputBudget(provider)));
+  setProvider(prepareRuntimeProvider(provider));
 }
 
 // Input modalities of every registered runtime model, keyed like Flue's
 // `provider-id/model-id` model specifiers.
-const runtimeModelInputs = new Map<string, readonly string[]>();
+type NativePdfSupport =
+  boolean | NonNullable<ReturnType<typeof openRouterPdfCheck>>;
+const runtimeModelInputs = new Map<
+  string,
+  { images: boolean; pdf: NativePdfSupport }
+>();
 
-function recordRuntimeModels(provider: Provider): void {
+function prepareRuntimeProvider(provider: Provider): Provider {
   for (const model of provider.getModels())
-    runtimeModelInputs.set(`${provider.id}/${model.id}`, model.input);
+    runtimeModelInputs.set(`${provider.id}/${model.id}`, {
+      images: model.input.includes("image"),
+      pdf: openRouterPdfCheck(provider, model) ?? acceptsPdf(model),
+    });
+  return withModelCallTimeout(
+    withModelOutputBudget(withPdfToolResults(provider)),
+  );
 }
 
 /**
@@ -355,7 +367,11 @@ function recordRuntimeModels(provider: Provider): void {
  * same model metadata Flue uses. Unknown models count as text-only.
  */
 export function runtimeModelAcceptsImages(model: string): boolean {
-  return runtimeModelInputs.get(model)?.includes("image") ?? false;
+  return runtimeModelInputs.get(model)?.images ?? false;
+}
+
+function runtimeModelAcceptsPdf(model: string): NativePdfSupport {
+  return runtimeModelInputs.get(model)?.pdf ?? false;
 }
 
 interface ManagedAgentRuntimeConfig {
@@ -371,6 +387,7 @@ interface ManagedAgentRuntimeConfig {
   readonly sandboxFactory?: (
     initial: ManagedAgentInstanceData,
     delivery: ManagedRunDelivery,
+    nativePdf: NativePdfSupport,
   ) => PersistableSandboxFactory;
 }
 
@@ -2186,7 +2203,11 @@ export function ManagedAgent(): string {
       publishText,
     );
   if (initial.snapshot.sandbox.enabled && config.sandboxFactory) {
-    const sandbox = config.sandboxFactory(initial, delivery);
+    const sandbox = config.sandboxFactory(
+      initial,
+      delivery,
+      runtimeModelAcceptsPdf(preset.model),
+    );
     useSandbox(
       publishText
         ? withAssistantTextBeforeSandboxTools(sandbox, publishTextBefore)
@@ -9119,6 +9140,7 @@ export async function startManagedFlueRuntime(input: {
   readonly sandboxFactory?: (
     initial: ManagedAgentInstanceData,
     delivery: ManagedRunDelivery,
+    nativePdf: NativePdfSupport,
   ) => PersistableSandboxFactory;
 }): Promise<Flue> {
   configureManagedAgentRuntime({
@@ -9133,17 +9155,16 @@ export async function startManagedFlueRuntime(input: {
     ...(input.runFileStorage ? { runFileStorage: input.runFileStorage } : {}),
     ...(input.sandboxFactory ? { sandboxFactory: input.sandboxFactory } : {}),
   });
-  for (const provider of input.providers) recordRuntimeModels(provider);
   return start({
     agents: [ManagedAgent],
     db: createFluePostgresAdapter(input.pool),
-    providers: input.providers.map((provider) =>
-      withModelCallTimeout(withModelOutputBudget(provider)),
-    ),
+    providers: input.providers.map(prepareRuntimeProvider),
   });
 }
 
 export const runtimeTesting = {
+  prepareRuntimeProvider,
+  runtimeModelAcceptsPdf,
   rememberRunModelLimits,
   modelLimitsDetail,
   createModelTurnAdmission,

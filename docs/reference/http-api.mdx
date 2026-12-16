@@ -1299,12 +1299,12 @@ encoding, and per-turn limits. Only one run can be active in a session thread;
 submitting while its latest run is unsettled returns a conflict.
 
 Session transcript messages and run-message pages include safe file metadata:
-ID, filename, content type, byte size, SHA-256, and creation time. Stored bytes
-and base64 are never stored in PostgreSQL or returned from those endpoints. The
+ID, filename, content type, byte size, SHA-256, and creation time. Those endpoints never return file bytes or base64. The
 runtime downloads and verifies the bound object, then copies the original bytes to
 `.oao/attachments/{runId}/{filename}` under the sandbox's writable working
-directory before the first model turn;
-it does not extract file content into the prompt.
+directory before the first model turn. Flue retains model attachments in private
+conversation state. [PDF input](/integrations/files#read-a-pdf) requires an
+explicit sandbox `read` on a supported route. No additional API field is needed.
 
 ### Retrieve persisted workspace files
 

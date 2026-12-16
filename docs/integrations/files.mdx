@@ -8,7 +8,8 @@ turn. A file is submitted inline as canonical base64, uploaded byte-for-byte to
 the project's default S3-compatible storage provider, integrity-bound to the
 run by its SHA-256 digest, and copied into the thread's sandbox before the model
 runs. When the agent's model accepts image input, image files are also attached
-to the model message as resized copies; see [Images](#images). OAO's own
+to the model message as resized copies. See [Images](#images). PDFs reach a
+model only when the agent [reads a PDF](#read-a-pdf). OAO's own
 PostgreSQL tables store only the run manifest and object-storage binding, never
 attachment bytes or extracted text.
 
@@ -220,10 +221,43 @@ missing, does not match its SHA-256, or its storage provider is no longer
 configured, it is listed as not attached. The sandbox copy step then downloads
 every file again and fails the run.
 
+## Read a PDF
+
+Enable **Read files** (`filesystem_read`) on the agent that needs to see the
+document. Uploaded binary files still require **Shell and search** (`shell`)
+on the receiving agent. On Daytona and boxd, uploading a PDF, listing a
+directory, or sharing the workspace with a delegate sends no PDF bytes to a
+model.
+
+For example, if the workspace contains `scan.pdf` and `notes.pdf`, the agent
+can call `read` with `{"path": ".oao/attachments/<run-id>/scan.pdf"}`.
+On a supported route the next model request includes the original
+`scan.pdf` as `application/pdf` inside that tool result. The model can inspect
+page layout and scans. The other PDF stays in the workspace. A delegate makes
+its own choice with its own permissions, preset and conversation history.
+
+- Direct OpenAI Responses and Anthropic Messages presets need a model with
+  image input in the runtime catalog. [OpenRouter and OpenRouter EU](/models/openrouter#native-pdf-reads)
+  support named models and saved presets when OAO can verify native file input.
+  xAI, Bedrock and text-only models use the fallback. OAO has no direct
+  Azure or Google preset.
+- Each read sends the whole document, up to 10 MiB. Text line offsets and
+  limits do not select pages. For a smaller input, extract or render selected
+  pages with [sandbox software](/sandboxes/software).
+- Access errors fail the read. Unsupported routes, oversize files and PDFs
+  that fail basic header, cross-reference, trailer or encryption checks
+  return a reason without the document. These checks do not decode pages.
+  Providers can still reject damaged files or requests over their limits.
+- Flue stores the attachment in private conversation history. Later requests
+  can include it while the result remains in context. Retries reuse the
+  original read. Calling `read` again creates another result and can increase
+  token usage. OAO omits the bytes from tool logs, traces and public events.
+
 ## Read images and other binary files
 
 The sandbox `read` tool detects a file's type from its first bytes, not from
-its name:
+its name. A file named with a `.pdf` suffix that lacks a PDF header is also
+checked to avoid returning a damaged document as text.
 
 - **Images.** PNG, JPEG, WebP, GIF, and TIFF files are returned as image content,
   prepared with the same size rules as attached images, together with a line
@@ -231,7 +265,7 @@ its name:
   images it creates or copies during a run, such as rendered PDF pages or
   charts. A model without image input receives a placeholder instead of the
   image.
-- **Other binary files.** PDFs, ZIP-based Office documents, archives, databases,
+- **Other binary files.** ZIP-based Office documents, archives, databases,
   executables, and any other file with a NUL byte in its first 8,000 bytes
   return a short message with the detected type and size that points to the
   `bash` tool, instead of garbled text.
@@ -240,9 +274,9 @@ its name:
   are decoded, and a stray NUL character later in a text file is shown as
   U+FFFD.
 
-OAO does not render scanned or image-only PDF pages for the model. An agent
-with `pdftoppm` from the worker bundle or snapshot can render the pages
-itself and read the results.
+If native PDF input is unavailable, an agent with shell access can use
+`pdftotext` for text or `pdftoppm` from the worker bundle or snapshot to
+render pages for a model with image input.
 
 ```bash
 pdftoppm -r 150 -png ".oao/attachments/<run-id>/scan.pdf" /tmp/scan
