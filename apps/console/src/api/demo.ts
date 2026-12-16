@@ -1660,8 +1660,6 @@ export class DemoConsoleApi implements ConsoleApi {
       (entry) => entry.key === sandbox.provider,
     );
     if (provider?.providerType !== "boxd") return;
-    if (sandbox.capabilities.includes("browser"))
-      throw new Error("boxd does not support the browser capability");
     if (
       !BOXD_MACHINE_PRESETS.some((preset) => preset.id === sandbox.snapshotId)
     )

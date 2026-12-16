@@ -4347,7 +4347,7 @@ describe("management console", () => {
     expect(highlighted.className).toContain("storage-row--highlight");
   });
 
-  it("publishes a boxd preset without carrying Daytona browser access across", async () => {
+  it("publishes a boxd preset with the selected browser capability", async () => {
     const user = userEvent.setup();
     const api = new DemoConsoleApi({ eventDelayMs: 60000 });
     await api.createStorageProvider({
@@ -4387,6 +4387,12 @@ describe("management console", () => {
       screen.getByLabelText("boxd machine preset"),
       preset.id,
     );
+    expect(
+      screen.getByRole("checkbox", { name: /^Browser session/u }),
+    ).toBeChecked();
+    expect(
+      screen.queryByText(/Browser tools are unavailable/u),
+    ).not.toBeInTheDocument();
     const retention = screen.getByLabelText("Sandbox retention (minutes)");
     expect(retention).toHaveValue("");
     await user.type(retention, "0");
@@ -4399,7 +4405,7 @@ describe("management console", () => {
       provider: provider.key,
       snapshotId: preset.id,
       retentionMinutes: 0,
-      capabilities: ["filesystem_read", "filesystem_write", "shell"],
+      capabilities: ["filesystem_read", "filesystem_write", "shell", "browser"],
     });
   });
 

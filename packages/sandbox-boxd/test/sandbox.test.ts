@@ -129,6 +129,7 @@ function fixture(
       assert.equal(options.target, target ?? "fra");
       return {
         machines: machines as unknown as Machines,
+        snapshots: {} as Boxd["snapshots"],
         regions: { list: async () => regions } as unknown as Boxd["regions"],
         orgs: {
           list: async () => [{ slug: "dedicated" }],
@@ -188,9 +189,21 @@ test("restricted creation, Flue tools, archive transfer and manifest", async () 
     },
   });
   assert.deepEqual(machine.egressAllow, ["8.8.8.0/24", "api.example.com"]);
-  assert.throws(() =>
-    provider.flueFactory(handle, { capabilities: ["browser"] }),
+  const browser = provider.flueFactory(handle, {
+    capabilities: ["browser"],
+    egress: policy,
+  });
+  const workspace = await browser.createSandbox({ id: "browser" });
+  const tools = browser.tools?.(workspace, { subagents: {} });
+  assert.deepEqual(
+    tools?.map((t) => t.name),
+    ["browser_navigate", "browser_snapshot", "browser_interact"],
   );
+  await assert.rejects(
+    tools![0]!.execute("navigate", { url: "https://example.com" }),
+    /allowlist/u,
+  );
+  assert.deepEqual(calls, []);
   const factory = provider.flueFactory(handle, {
     capabilities: ["filesystem_read", "shell"],
   });

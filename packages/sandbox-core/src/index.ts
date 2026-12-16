@@ -51,6 +51,18 @@ import {
   providerCreationKey,
   type BackupResolver,
 } from "./retention.js";
+import { toolSnapshotStore, type ToolSnapshotStore } from "./tool-snapshots.js";
+export {
+  toolSnapshotStore,
+  type ToolSnapshotStore,
+  type ToolSnapshot,
+} from "./tool-snapshots.js";
+export {
+  sandboxShell,
+  archiveDigest,
+  provisionSandboxTools,
+} from "./toolchain.js";
+export { validateBrowserUrl } from "./browser.js";
 export { startSandboxRetention, releaseDueSandboxes } from "./retention.js";
 export const MAX_WORKSPACE_ARCHIVE_BYTES = 512 * 1024 * 1024;
 export const MAX_EXPANDED_WORKSPACE_BYTES = 2 * 1024 * 1024 * 1024;
@@ -131,7 +143,15 @@ export function safeSandboxToolCommand(
   toolName: string,
   params: unknown,
 ): Readonly<Record<string, PublicValue>> {
-  const safe = { toolName, arguments: transcriptValue(params) } as const;
+  // Form fields can contain credentials even when their node IDs look harmless.
+  const args =
+    toolName === "browser_interact" &&
+    params &&
+    typeof params === "object" &&
+    "value" in params
+      ? { ...params, value: "[REDACTED]" }
+      : params;
+  const safe = { toolName, arguments: transcriptValue(args) } as const;
   assertPublicPayload(safe);
   return safe;
 }
@@ -190,6 +210,8 @@ export interface SandboxProviderPort {
 }
 
 export interface FlueSandboxProviderPort extends SandboxProviderPort {
+  /** Persist reusable software independently of a retained workspace restore. */
+  prepareCreation?(snapshotId: string): Promise<void>;
   flueFactory(
     sandbox: SandboxHandle,
     options: {
@@ -1554,12 +1576,15 @@ export function workspaceBackupIdentityForRun(input: {
   };
 }
 
+export type SandboxProviderResolver = (
+  type: SandboxProviderType,
+  options: { apiKey: string; target?: string },
+  capabilities: readonly SandboxCapability[],
+  snapshots?: ToolSnapshotStore,
+) => FlueSandboxProviderPort;
+
 export function createProjectFlueSandbox(input: {
-  readonly resolveProvider: (
-    type: SandboxProviderType,
-    options: { apiKey: string; target?: string },
-    capabilities: readonly SandboxCapability[],
-  ) => FlueSandboxProviderPort;
+  readonly resolveProvider: SandboxProviderResolver;
   readonly pool: PgPool;
   readonly credentialCipher: ProviderCredentialCipher;
   readonly providerKey: string;
@@ -1639,16 +1664,22 @@ export function createProjectFlueSandbox(input: {
               allowedDomains: restricted.allowedDomains ?? [],
               allowedCidrs: restricted.allowedCidrs ?? [],
             };
-      const provider = input.resolveProvider(
-        configuration.provider_type,
-        {
-          apiKey,
-          ...(configuration.target
-            ? { target: String(configuration.target) }
-            : {}),
-        },
-        input.capabilities,
-      );
+      const type = configuration.provider_type;
+      const resolve = (tx?: PgClient) =>
+        input.resolveProvider(
+          type,
+          {
+            apiKey,
+            ...(configuration.target
+              ? { target: String(configuration.target) }
+              : {}),
+          },
+          input.capabilities,
+          type === "boxd"
+            ? toolSnapshotStore(input.pool, input, providerId, tx)
+            : undefined,
+        );
+      const provider = resolve();
       const owner = workspaceBackupIdentityForRun(input);
       const managedInput = {
         ...input,
@@ -1685,6 +1716,9 @@ export function createProjectFlueSandbox(input: {
         resolved = createManagedFlueSandbox({
           ...(transaction ? { transaction, providerId } : {}),
           ...managedInput,
+          ...(transaction && type === "boxd"
+            ? { provider: resolve(transaction) }
+            : {}),
           ...(workspaceBackupStore ? { workspaceBackupStore } : {}),
         });
         return resolved.createSandbox(options);
@@ -1718,6 +1752,10 @@ export function createProjectFlueSandbox(input: {
         },
       );
       try {
+        // A failed backup restore rolls back initialization. The software
+        // snapshot must remain trusted when the same machine is retried.
+        if (reservation.state !== "running")
+          await provider.prepareCreation?.(input.snapshotId);
         return await withTenantTransaction(input.pool, input, initialize);
       } catch (error) {
         const repository = new PostgresSandboxRepository(

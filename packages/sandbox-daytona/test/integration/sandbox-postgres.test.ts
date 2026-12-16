@@ -27,11 +27,13 @@ import {
   FakeSandboxProvider,
   ManagedSandboxLifecycle,
   releaseDueSandboxes,
+  toolSnapshotStore,
   PostgresSandboxRepository,
   createManagedDaytonaFlueSandbox,
   createProjectFlueSandbox,
   SandboxPolicyError,
   type SandboxHandle,
+  type SandboxProviderResolver,
 } from "../../src/index.js";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -294,6 +296,163 @@ test(
           ],
         ),
       );
+      const store = toolSnapshotStore(pool, tenant, providerId);
+      const preset = BOXD_MACHINE_PRESETS[0]!.id;
+      const digest = "a".repeat(64);
+      let builds = 0;
+      const build = async () => ({
+        id: randomUUID(),
+        name: "oao-tools-" + ++builds,
+        version: 1,
+      });
+      const cold = () =>
+        store.resolve("fra", preset, digest, async () => true, build);
+      const [pin, concurrent] = await Promise.all([cold(), cold()]);
+      assert.deepEqual(pin, concurrent);
+      assert.equal(builds, 1);
+      assert.equal(await store.trusted("fra", preset, pin), true);
+      assert.equal(await store.trusted("nyc", preset, pin), false);
+      const other = toolSnapshotStore(
+        pool,
+        { ...tenant, organizationId: randomUUID() as OrganizationId },
+        providerId,
+      );
+      assert.equal(await other.trusted("fra", preset, pin), false);
+      assert.equal(
+        await toolSnapshotStore(pool, tenant, randomUUID()).trusted(
+          "fra",
+          preset,
+          pin,
+        ),
+        false,
+      );
+      assert.equal(
+        await store.trusted("fra", preset, { ...pin, version: 2 }),
+        false,
+      );
+      assert.equal(
+        await store.trusted("fra", BOXD_MACHINE_PRESETS[1]!.id, pin),
+        false,
+      );
+      const rebuilt = await store.resolve(
+        "fra",
+        preset,
+        digest,
+        async () => false,
+        build,
+      );
+      assert.notEqual(rebuilt.id, pin.id);
+      assert.equal(await store.trusted("fra", preset, pin), true);
+      const rotated = await store.resolve(
+        "fra",
+        preset,
+        "b".repeat(64),
+        async () => true,
+        build,
+      );
+      assert.notEqual(rotated.id, rebuilt.id);
+      await assert.rejects(
+        withTenantTransaction(pool, tenant, async (tx) => {
+          const retained = toolSnapshotStore(pool, tenant, providerId, tx);
+          assert.deepEqual(
+            await retained.resolve(
+              "fra",
+              preset,
+              digest,
+              async () => true,
+              build,
+            ),
+            rebuilt,
+          );
+          await assert.rejects(
+            retained.resolve("fra", preset, digest, async () => false, build),
+            /Prepared tool snapshot unavailable/u,
+          );
+          throw new Error("restore failed");
+        }),
+        /restore failed/u,
+      );
+      assert.equal(await store.trusted("fra", preset, rotated), true);
+      assert.equal(builds, 3);
+
+      const small = createPool(databaseUrl, {
+        max: 1,
+        connectionTimeoutMillis: 1500,
+      });
+      try {
+        const batch = () =>
+          toolSnapshotStore(small, tenant, providerId).resolve(
+            "fra",
+            preset,
+            "c".repeat(64),
+            async () => true,
+            async () => {
+              // A lease renewal still gets a connection during the cold build.
+              await small.query("SELECT 1");
+              return build();
+            },
+          );
+        await Promise.all(Array.from({ length: 8 }, batch));
+        assert.equal(builds, 4);
+        const acrossWorkers = (worker: typeof store) =>
+          worker.resolve(
+            "fra",
+            preset,
+            "e".repeat(64),
+            async () => true,
+            build,
+          );
+        const [left, right] = await Promise.all([
+          acrossWorkers(store),
+          acrossWorkers(toolSnapshotStore(small, tenant, providerId)),
+        ]);
+        assert.deepEqual(left, right);
+        assert.equal(builds, 5);
+        const recover = (builder: typeof build) =>
+          store.resolve(
+            "fra",
+            preset,
+            "d".repeat(64),
+            async () => true,
+            builder,
+          );
+        await assert.rejects(
+          recover(async () => {
+            throw new Error("failed capture");
+          }),
+          /failed capture/u,
+        );
+        await recover(build);
+        assert.equal(builds, 6);
+        // A killed worker never releases its lease. A live worker takes
+        // over once it expires without needing a separate cleanup task.
+        const abandoned = "f".repeat(64);
+        await withTenantTransaction(pool, tenant, (tx) =>
+          tx.query(
+            `INSERT INTO oao.sandbox_tool_snapshot_builds
+           (organization_id,provider_id,region,preset_id,archive_sha256,owner_id,expires_at)
+           VALUES ($1,$2,'fra',$3,$4,$5,clock_timestamp()+interval '100 milliseconds')`,
+            [
+              tenant.organizationId,
+              providerId,
+              preset,
+              abandoned,
+              randomUUID(),
+            ],
+          ),
+        );
+        const replacement = await store.resolve(
+          "fra",
+          preset,
+          abandoned,
+          async () => true,
+          build,
+        );
+        assert.ok(await store.trusted("fra", preset, replacement));
+        assert.equal(builds, 7);
+      } finally {
+        await small.end();
+      }
       class TestBoxdProvider extends FakeSandboxProvider {
         readonly providerType = "boxd" as const;
         frankfurtEnabled = false;
@@ -817,7 +976,10 @@ for (const providerType of ["boxd", "daytona"] as const) {
         pool,
         credentialCipher,
         workspaceBackupResolver,
-        resolveProvider: () => provider,
+        resolveProvider: ((_type, _options, _capabilities, snapshots) => {
+          assert.equal(Boolean(snapshots), providerType === "boxd");
+          return provider;
+        }) satisfies SandboxProviderResolver,
       };
       const retentionMinutes = providerType === "daytona" ? 0 : 120;
       const factory = (id: RunId) =>

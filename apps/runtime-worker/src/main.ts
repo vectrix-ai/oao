@@ -71,6 +71,7 @@ import {
   createProjectFlueSandbox,
   startSandboxRetention,
   type FlueSandboxProviderPort,
+  type ToolSnapshotStore,
 } from "@oao/sandbox-core";
 import { DaytonaManagedProvider } from "@oao/sandbox-daytona";
 import { BoxdManagedProvider } from "@oao/sandbox-boxd";
@@ -232,10 +233,22 @@ export async function startRuntimeWorker(input: {
   const resolveSandboxProvider = (
     type: "daytona" | "boxd",
     options: { apiKey: string; target?: string },
-  ) =>
-    type === "daytona"
-      ? (input.daytonaProvider ?? new DaytonaManagedProvider(options))
-      : new BoxdManagedProvider(options);
+    capabilities: readonly string[] = [],
+    snapshots?: ToolSnapshotStore,
+  ) => {
+    const connection = env.OAO_SANDBOX_TOOLS
+      ? { ...options, toolsArchive: env.OAO_SANDBOX_TOOLS }
+      : options;
+    return type === "daytona"
+      ? (input.daytonaProvider ?? new DaytonaManagedProvider(connection))
+      : new BoxdManagedProvider({
+          ...connection,
+          ...(snapshots ? { snapshots } : {}),
+          useToolSnapshots:
+            capabilities.includes("shell") &&
+            env.OAO_BOXD_TOOL_SNAPSHOTS !== "false",
+        });
+  };
   const runFileStorage =
     input.runFileStorage ??
     (credentialCipher
@@ -341,11 +354,7 @@ export async function startRuntimeWorker(input: {
             "OAO_CREDENTIAL_ENCRYPTION_KEY is required for project sandbox providers",
           );
         return createProjectFlueSandbox({
-          resolveProvider(type, options, capabilities) {
-            if (type === "boxd" && capabilities.includes("browser"))
-              throw new Error("boxd does not support the browser capability");
-            return resolveSandboxProvider(type, options);
-          },
+          resolveProvider: resolveSandboxProvider,
           pool,
           credentialCipher,
           providerKey: sandbox.provider,

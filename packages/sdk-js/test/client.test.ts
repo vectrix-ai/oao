@@ -793,6 +793,29 @@ test("client sends boxd connections and reads machine presets on the sandbox rou
   const catalog = await client.listSandboxSnapshots("project-1", provider.id);
   assert.equal(catalog.providerType, "boxd");
   assert.equal(catalog.data[0]?.cpu, 1);
+  const sandbox = {
+    enabled: true,
+    provider: "boxd-test",
+    snapshotId: "bc3bf353-375d-4632-8d7c-60382b55806b",
+    network: "none",
+    capabilities: ["browser"],
+  } as const;
+  await client.publishAgentVersion(
+    "project-1",
+    "agent-1",
+    {
+      systemPrompt: "Inspect local pages.",
+      modelPreset: "local",
+      tools: [],
+      sandbox,
+      limits: { maxTurns: 32, timeoutMs: 60000 },
+    },
+    { idempotencyKey: "browser-version" },
+  );
+  assert.deepEqual(
+    ((await requests[2]!.json()) as { sandbox: unknown }).sandbox,
+    sandbox,
+  );
   assert.match(requests[1]!.url, /sandbox-providers\/boxd-test\/snapshots$/u);
 });
 

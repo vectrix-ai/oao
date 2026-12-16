@@ -1,11 +1,10 @@
 ---
 title: boxd sandboxes
-description: Run file and shell tools in isolated Linux machines and keep a workspace across runs.
+description: Run file, shell, and browser tools in isolated Linux machines and keep a workspace across runs.
 ---
 
 Each sandbox-enabled thread gets a boxd Linux machine. Delegates that share the
-coordinator's workspace use that same machine. For browser tools or custom
-images, choose [Daytona](/sandboxes/daytona).
+coordinator's workspace use that same machine. For custom images, choose [Daytona](/sandboxes/daytona).
 
 ## Connect an account
 
@@ -14,7 +13,10 @@ images, choose [Daytona](/sandboxes/daytona).
    Create an API key that can list regions and list, create,
    start, resume, wake, hibernate, and delete machines, run commands, and
    access the filesystem. It also needs to list organization and secret metadata
-   and enable HTTPS sign-in. Allow the API and worker to reach the boxd service.
+   and enable HTTPS sign-in. For tool snapshots, allow snapshot creation,
+   inspection, unarchiving, and machine creation from a specific version.
+   Restricted networking also requires permission to update egress rules.
+   Allow the API and worker to reach the boxd service.
 3. In **Sandbox providers**, select **Add sandbox provider** and choose **boxd**.
    Enter a connection key such as `boxd-main`, a display name, and the API key.
    Select **Frankfurt, Germany (EU)** or **New York, United States (US)**.
@@ -94,15 +96,63 @@ between machine creations.
     "provider": "boxd-main",
     "snapshotId": "bc3bf353-375d-4632-8d7c-60382b55806b",
     "network": "none",
-    "capabilities": ["filesystem_read", "filesystem_write", "shell"]
+    "capabilities": ["filesystem_read", "filesystem_write", "shell", "browser"]
   }
 }
 ```
 
 OAO creates an [isolated machine](https://docs.boxd.sh/use-cases/sandboxes)
-with no shared networks. A saved boxd snapshot could merge earlier permissions
-into the [machine spec](https://docs.boxd.sh/guides/machine-specs), so OAO
-only offers clean presets. The `browser` capability is rejected.
+with no shared networks. Because saved permissions can merge into the
+[machine spec](https://docs.boxd.sh/guides/machine-specs), agents select a size
+preset and cannot supply their own boxd snapshot.
+
+## Automatic tool snapshots
+
+With **Shell and search** and the [worker software bundle](/sandboxes/software)
+enabled, OAO prepares a [boxd snapshot](https://docs.boxd.sh/guides/snapshots)
+on the first new machine request. It installs and verifies the bundle on a
+separate, isolated machine with SSH and outbound traffic disabled. This
+machine receives no agent files, prompts, or OAO credentials. OAO deletes it
+after capture and sets a 15-minute deletion timer in case setup is interrupted.
+
+Each new sandbox starts from that snapshot. OAO checks the registered snapshot
+ID, name, version, region, and size. Restores start with outbound traffic
+blocked. For `restricted`, OAO then applies and verifies the configured allowlist.
+Unexpected source or policy settings stop initialization.
+
+OAO reuses the snapshot within one organization, provider connection, region,
+machine preset, and bundle SHA-256 digest. A new bundle or a missing snapshot
+triggers a new build on the next machine request. Archived snapshots can
+take longer to start while OAO unarchives them. A tool snapshot contains no
+thread workspace. Use [workspace backups](/storage/workspace-backups) for user files.
+
+Snapshots named `oao-tools-…` remain in the boxd account and can incur storage
+charges. Remove obsolete snapshots in boxd when no longer needed. To install on
+first shell use instead, set `OAO_BOXD_TOOL_SNAPSHOTS=false` on all workers.
+This setting leaves existing snapshots in place.
+
+## Browser and shell tools
+
+Select **Browser session** to enable the same three tools as Daytona.
+OAO uses the machine's [built-in Chromium browser](https://docs.boxd.sh/guides/launch-a-browser)
+through `agent-browser`. Each machine has a named OAO browser session.
+
+- `browser_navigate` accepts absolute HTTP or HTTPS URLs without embedded
+  credentials. With `none`, only loopback URLs are allowed. With `restricted`,
+  navigation also accepts matching hostnames and exact allowed IP addresses.
+- `browser_snapshot` returns the accessibility tree with references such as
+  `e2` and a JPEG screenshot.
+- `browser_interact` clicks or fills a reference, presses a key with optional
+  modifiers, or scrolls. Take a new snapshot after a page change. OAO masks
+  form input values in stored tool arguments. Visible text can still appear
+  in later snapshots.
+
+Browser access works without granting shell or file capabilities. Browser
+state does not transfer to a replacement machine. To process PDFs, Office
+files, and spreadsheets, enable **Shell and search** and configure
+[shared sandbox software](/sandboxes/software).
+
+## Network policy
 
 `none` sets the boxd egress list to `["none"]`. An empty boxd list would allow
 unrestricted internet access. `restricted` requires at least one entry and
@@ -123,5 +173,5 @@ hibernated machines still use disk. Provider charges and storage limits apply.
 
 Files under `/home/boxd/workspace` can be saved to
 [workspace backups](/storage/workspace-backups). Set up default storage before
-relying on recovery. Files outside that directory, installed system packages,
+relying on recovery. Files outside that directory, user-installed packages,
 and running processes are not restored on a replacement machine.

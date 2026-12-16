@@ -6089,10 +6089,7 @@ test(
           providerId: boxdProvider.id,
           data: BOXD_MACHINE_PRESETS,
         });
-        for (const [capability, status] of [
-          ["browser", 400],
-          ["shell", 201],
-        ] as const) {
+        for (const capability of ["browser", "shell"] as const) {
           const response = await hosted.request(
             `${projectPath}/agents`,
             jsonRequest(
@@ -6117,7 +6114,7 @@ test(
               "boxd-agent-" + capability,
             ),
           );
-          assert.equal(response.status, status, await response.text());
+          assert.equal(response.status, 201, await response.text());
         }
         const unavailableSnapshotAgent = await hosted.request(
           `${projectPath}/agents`,

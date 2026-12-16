@@ -15,7 +15,9 @@ import {
   MAX_EXPANDED_WORKSPACE_BYTES,
   MAX_WORKSPACE_MANIFEST_FILES,
   MAX_WORKSPACE_MANIFEST_DEPTH,
+  validateBrowserUrl,
   composeSandboxTools,
+  sandboxShell,
   safeSandboxError,
   throwIfAborted,
 } from "@oao/sandbox-core";
@@ -99,48 +101,6 @@ export function daytonaSandboxRecoveryAction(
   if (state === SandboxState.STOPPED || state === SandboxState.ARCHIVED)
     return "start";
   return "reuse";
-}
-
-function isHostAllowed(hostname: string, policy: SandboxEgressPolicy): boolean {
-  const normalized = hostname.toLowerCase().replace(/\.$/u, "");
-  const loopback =
-    normalized === "localhost" ||
-    normalized === "127.0.0.1" ||
-    normalized === "[::1]" ||
-    normalized === "::1";
-  if (loopback) return true;
-  if (policy.mode === "none") return false;
-  if (
-    policy.allowedCidrs?.some(
-      (cidr) => cidr === `${normalized}/32` || cidr === `${normalized}/128`,
-    )
-  )
-    return true;
-  return Boolean(
-    policy.allowedDomains?.some((entry) => {
-      const allowed = entry.toLowerCase();
-      return allowed.startsWith("*.")
-        ? normalized.endsWith(allowed.slice(1)) &&
-            normalized !== allowed.slice(2)
-        : normalized === allowed;
-    }),
-  );
-}
-
-function validateBrowserUrl(value: string, policy: SandboxEgressPolicy): URL {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new TypeError("Browser URL must be absolute");
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:")
-    throw new TypeError("Browser URL must use http or https");
-  if (url.username || url.password)
-    throw new TypeError("Browser URL must not include credentials");
-  if (!isHostAllowed(url.hostname, policy))
-    throw new Error("Browser URL is outside the sandbox egress allowlist");
-  return url;
 }
 
 class DaytonaBrowserController implements SandboxBrowserController {
@@ -239,10 +199,15 @@ class DaytonaBrowserController implements SandboxBrowserController {
 
 export class DaytonaManagedProvider implements FlueSandboxProviderPort {
   readonly providerType = "daytona";
+  readonly #archive: string | undefined;
   readonly #client: Pick<Daytona, "list" | "get" | "create">;
 
   constructor(
-    input: { readonly apiKey: string; readonly target?: string },
+    input: {
+      readonly apiKey: string;
+      readonly target?: string;
+      readonly toolsArchive?: string;
+    },
     client?: Pick<Daytona, "list" | "get" | "create">,
   ) {
     if (!input.apiKey)
@@ -251,6 +216,7 @@ export class DaytonaManagedProvider implements FlueSandboxProviderPort {
       apiKey: input.apiKey,
       ...(input.target ? { target: input.target } : {}),
     } as ConstructorParameters<typeof Daytona>[0];
+    this.#archive = input.toolsArchive;
     this.#client = client ?? new Daytona(clientOptions);
   }
 
@@ -313,6 +279,25 @@ export class DaytonaManagedProvider implements FlueSandboxProviderPort {
     return this.wrap(sandbox);
   }
 
+  private shell(native: DaytonaSandbox) {
+    return sandboxShell(
+      this.#archive,
+      {
+        execute: async (command) =>
+          (
+            await native.process.executeCommand(
+              command,
+              undefined,
+              undefined,
+              180,
+            )
+          ).exitCode ?? 1,
+        upload: (local, remote) => native.fs.uploadFile(local, remote, 300),
+      },
+      "prefer-native",
+    );
+  }
+
   async execute(input: {
     readonly sandbox: SandboxHandle;
     readonly command: string;
@@ -320,7 +305,7 @@ export class DaytonaManagedProvider implements FlueSandboxProviderPort {
   }): Promise<{ readonly exitCode: number; readonly redactedOutput: string }> {
     const native = this.native(input.sandbox);
     const response = await native.process.executeCommand(
-      input.command,
+      await this.shell(native)(input.command),
       undefined,
       undefined,
       Math.ceil(input.timeoutMs / 1_000),
@@ -473,7 +458,10 @@ export class DaytonaManagedProvider implements FlueSandboxProviderPort {
     },
   ) {
     const native = this.native(sandbox);
-    const base = daytona(native);
+    const base = daytona(
+      native,
+      options.capabilities.includes("shell") ? this.shell(native) : undefined,
+    );
     const browser = new DaytonaBrowserController(native, options.egress);
     return {
       ...base,

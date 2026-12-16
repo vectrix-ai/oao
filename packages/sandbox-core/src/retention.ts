@@ -11,7 +11,9 @@ import {
   type TenantContext,
 } from "@oao/db-postgres";
 import type { ProviderCredentialCipher } from "@oao/provider-credentials";
+import { toolSnapshotStore } from "./tool-snapshots.js";
 import type {
+  SandboxProviderResolver,
   FlueSandboxProviderPort,
   SandboxEgressPolicy,
   SandboxHandle,
@@ -228,10 +230,7 @@ interface RetentionOptions {
   pool: PgPool;
   credentialCipher: ProviderCredentialCipher;
   workspaceBackupResolver: BackupResolver;
-  resolveProvider(
-    type: SandboxProviderType,
-    options: { apiKey: string; target?: string },
-  ): FlueSandboxProviderPort;
+  resolveProvider: SandboxProviderResolver;
 }
 
 async function releaseProvider(
@@ -265,12 +264,21 @@ async function releaseProvider(
       providerType: row.provider,
     },
   );
-  return options.resolveProvider(row.provider, {
-    apiKey,
-    ...(row.target_preference === "provider-default"
-      ? {}
-      : { target: row.target_preference }),
-  });
+  // A missed finish hook requires a fresh backup. Reopening its machine
+  // needs the same snapshot verification as a normal workspace lookup.
+  return options.resolveProvider(
+    row.provider,
+    {
+      apiKey,
+      ...(row.target_preference === "provider-default"
+        ? {}
+        : { target: row.target_preference }),
+    },
+    [],
+    row.provider === "boxd"
+      ? toolSnapshotStore(options.pool, tenant, row.provider_id, tx)
+      : undefined,
+  );
 }
 
 type Candidate = TenantContext & { id: string };

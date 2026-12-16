@@ -3301,7 +3301,7 @@ export type SandboxProviderType = v.InferOutput<
   typeof SandboxProviderTypeSchema
 >;
 
-/** boxd merges saved egress rules on snapshot restore. Only boot clean images. */
+/** Agents select a size. Only the worker may resolve an OAO-owned tool snapshot. */
 export const BOXD_MACHINE_PRESETS = [
   { id: "bc3bf353-375d-4632-8d7c-60382b55806b", cpu: 1, memoryGiB: 4 },
   { id: "ffc7f03d-78ea-4457-a18e-c2f7b9901b23", cpu: 2, memoryGiB: 8 },

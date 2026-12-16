@@ -3,7 +3,7 @@
  * Daytona adapter for Flue.
  *
  * This file is the source emitted by `flue add sandbox daytona` (blueprint
- * sandbox/daytona@1, unchanged through Flue 2.3.1).
+ * sandbox/daytona@1, adapted for offline shell tools).
  * OAO owns provisioning and lifecycle in `index.ts`; this adapter only maps an
  * already-initialized Daytona sandbox onto Flue's SandboxFactory contract.
  */
@@ -18,7 +18,10 @@ import type {
   SandboxDriver,
   SandboxFactory,
 } from "@flue/runtime";
-import { isReservedWorkspaceSkillPath } from "@oao/sandbox-core";
+import {
+  isReservedWorkspaceSkillPath,
+  throwIfAborted,
+} from "@oao/sandbox-core";
 import { DaytonaNotFoundError } from "@daytona/sdk";
 import type { Sandbox as DaytonaSandbox } from "@daytona/sdk";
 
@@ -104,7 +107,10 @@ function raceSandboxDeath<T>(
 }
 
 class DaytonaSandboxDriver implements SandboxDriver {
-  constructor(private sandbox: DaytonaSandbox) {}
+  constructor(
+    private sandbox: DaytonaSandbox,
+    private prepare?: (command: string) => Promise<string>,
+  ) {}
 
   private guarded<T>(operation: string, call: Promise<T>): Promise<T> {
     return raceSandboxDeath(this.sandbox, operation, call);
@@ -209,10 +215,13 @@ class DaytonaSandboxDriver implements SandboxDriver {
       signal?: AbortSignal;
     },
   ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+    throwIfAborted(options?.signal);
+    const prepared = this.prepare ? await this.prepare(command) : command;
+    throwIfAborted(options?.signal);
     const response = await this.guarded(
       "exec",
       this.sandbox.process.executeCommand(
-        command,
+        prepared,
         options?.cwd,
         options?.env,
         typeof options?.timeoutMs === "number"
@@ -228,11 +237,14 @@ class DaytonaSandboxDriver implements SandboxDriver {
   }
 }
 
-export function daytona(sandbox: DaytonaSandbox): SandboxFactory {
+export function daytona(
+  sandbox: DaytonaSandbox,
+  prepare?: (command: string) => Promise<string>,
+): SandboxFactory {
   return {
     async createSandbox(): Promise<Sandbox> {
       const sandboxCwd = await resolveDaytonaWorkspaceDirectory(sandbox);
-      const driver = new DaytonaSandboxDriver(sandbox);
+      const driver = new DaytonaSandboxDriver(sandbox, prepare);
       return sandboxFromDriver(driver, sandboxCwd);
     },
   };

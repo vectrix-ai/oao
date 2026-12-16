@@ -62,6 +62,33 @@ describe("HTTP console adapter", () => {
       body: JSON.stringify(update),
     });
   });
+  it("preserves boxd browser access in a published version", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({}))
+      .mockResolvedValueOnce(jsonResponse({ id: "agent", versions: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const api = new HttpConsoleApi({ authProvider: "development" });
+    api.setProjectId(PROJECT_ID);
+    const config = {
+      systemPrompt: "Inspect local pages.",
+      modelPreset: "local-default",
+      tools: [],
+      sandbox: {
+        enabled: true,
+        provider: "boxd-eu",
+        snapshotId: "bc3bf353-375d-4632-8d7c-60382b55806b",
+        network: "none",
+        capabilities: ["browser"],
+      },
+      limits: { maxTurns: 32, timeoutMs: 60000 },
+    } as const;
+    await api.publishAgentVersion("agent", config);
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({
+      method: "POST",
+      body: JSON.stringify({ config }),
+    });
+  });
   it("checks boxd catalog identity before offering machine presets", async () => {
     const catalog = {
       providerId: "connection",

@@ -1,0 +1,62 @@
+---
+title: Shared sandbox software
+description: Give Daytona and boxd agents the same document, spreadsheet, PDF, and search tools without allowing package downloads in the sandbox.
+---
+
+The OAO Docker image bundles the same Linux tools for [boxd](/sandboxes/boxd)
+and [Daytona](/sandboxes/daytona). Select **Shell and search** on the agent
+to use them. The bundle works with `network: "none"`.
+
+| Task                                              | Software                                             |
+| ------------------------------------------------- | ---------------------------------------------------- |
+| Read or create workbooks                          | Python 3, pandas, openpyxl                           |
+| Read or create Word documents                     | python-docx                                          |
+| Convert documents, spreadsheets, or slides to PDF | LibreOffice Writer, Calc, Impress                    |
+| Inspect PDFs or render pages                      | PyPDF2, Poppler including `pdftotext` and `pdftoppm` |
+| Process images or search files                    | Pillow, ripgrep                                      |
+
+For example, ask an agent to open an attached workbook with pandas, export
+it to PDF with LibreOffice, and render the first page with `pdftoppm`.
+Enable **Read files** if the agent should inspect that page as an image.
+
+## Configure a worker
+
+- **Docker image** — The worker uses the included archive at
+  `/opt/oao-sandbox-tools/tools.tar.gz`.
+- **Source checkout** — Build the archive with `pnpm sandbox:tools` on a
+  Docker host that can build Linux amd64 images. Restart the local stack.
+  The local launcher discovers `.oao/tools/tools.tar.gz` in the checkout.
+- **Other worker deployments** — Copy the archive to every worker and set
+  `OAO_SANDBOX_TOOLS` to its absolute path. Use only a trusted, read-only
+  archive. Leave the variable empty to keep the provider's native software,
+  for example when using a custom Daytona Python environment.
+
+On boxd, bundled commands take precedence, including `python` and `python3`.
+On Daytona, commands installed in the selected image keep precedence so
+custom Python environments still work. Use `oao-python` on either provider to
+run the bundled interpreter and its document libraries explicitly.
+The bundle does not replace system files.
+
+The guest needs Linux x86-64, glibc 2.36 or newer, GNU tar, gzip, sha256sum,
+and an executable, writable `/var/tmp` with about 1 GiB free. Daytona skips
+installation when the compatibility check fails and runs the native shell.
+
+## First use and recovery
+
+On [boxd](/sandboxes/boxd#automatic-tool-snapshots), the first new machine
+for a given connection, region, size, and bundle builds a reusable software
+snapshot. Allow extra startup time for that first request. Later machines
+restore the installed tools, including when a workspace is replaced.
+
+On Daytona, or with `OAO_BOXD_TOOL_SNAPSHOTS=false` on boxd, the first shell
+command on each machine installs the tools. Existing machines also use this
+path if the bundle changes or its installation is missing.
+
+During installation the worker streams roughly 225 MB over the provider's
+file API. The guest verifies SHA-256, extracts the files, and checks the tools.
+A failed setup stops the operation and a later attempt can retry. Package
+files live outside the workspace and are excluded from workspace backups.
+
+Rebuild and redeploy the worker archive to pick up Debian package updates.
+File-only and browser-only agents skip provisioning. Browser automation uses
+each provider's own Chromium integration.
