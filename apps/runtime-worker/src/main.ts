@@ -316,7 +316,7 @@ export async function startRuntimeWorker(input: {
       ...(mcp ? { mcp } : {}),
       ...(runFileStorage ? { runFileStorage } : {}),
       ...(input.platformTools ? { platformTools: input.platformTools } : {}),
-      sandboxFactory: (initial, delivery) => {
+      sandboxFactory: (initial, delivery, nativePdf) => {
         const sandbox = initial.snapshot.sandbox;
         if (!sandbox.snapshotId)
           throw new Error(
@@ -329,6 +329,7 @@ export async function startRuntimeWorker(input: {
         }
         if (input.daytonaProvider && sandbox.retentionMinutes === undefined)
           return createManagedFlueSandbox({
+            nativePdf,
             pool,
             provider: input.daytonaProvider,
             organizationId: initial.organizationId as OrganizationId,
@@ -354,6 +355,7 @@ export async function startRuntimeWorker(input: {
             "OAO_CREDENTIAL_ENCRYPTION_KEY is required for project sandbox providers",
           );
         return createProjectFlueSandbox({
+          nativePdf,
           resolveProvider: resolveSandboxProvider,
           pool,
           credentialCipher,

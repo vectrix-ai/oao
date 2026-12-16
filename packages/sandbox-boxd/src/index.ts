@@ -17,6 +17,7 @@ import {
 } from "@oao/contracts";
 import {
   type FlueSandboxProviderPort,
+  type NativePdfSupport,
   type SandboxEgressPolicy,
   type SandboxHandle,
   type ToolSnapshot,
@@ -563,6 +564,7 @@ export class BoxdManagedProvider implements FlueSandboxProviderPort {
     sandbox: SandboxHandle,
     options: {
       readonly capabilities: readonly SandboxCapability[];
+      readonly nativePdf?: NativePdfSupport;
       readonly egress?: SandboxEgressPolicy;
     },
   ): SandboxFactory {
@@ -582,7 +584,12 @@ export class BoxdManagedProvider implements FlueSandboxProviderPort {
           ROOT,
         ),
       tools: (workspace) =>
-        composeSandboxTools(workspace, options.capabilities, browser),
+        composeSandboxTools(
+          workspace,
+          options.capabilities,
+          browser,
+          options.nativePdf,
+        ),
     };
   }
   async captureWorkspace({ providerRef: id }: SandboxHandle) {

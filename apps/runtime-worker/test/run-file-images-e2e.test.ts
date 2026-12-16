@@ -12,11 +12,13 @@ import type {
 } from "@oao/domain";
 import {
   fauxAssistantMessage,
+  fauxToolCall,
   type FauxResponseStep,
 } from "@oao/models-openrouter";
 import { createManagedRunDeliveredMessage } from "@oao/runtime-flue";
 import { FakeSandboxProvider } from "@oao/sandbox-daytona";
-import { createTestPng, pngDimensions } from "@oao/testkit";
+import { ProviderCredentialCipher } from "@oao/provider-credentials";
+import { createTestPdf, createTestPng, pngDimensions } from "@oao/testkit";
 import { startRuntimeWorker, type RuntimeWorkerHandle } from "../src/main.js";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -53,11 +55,14 @@ function stableJson(value: unknown): string {
     .join(",")}}`;
 }
 
-function runFiles(runId: RunId) {
-  return [
+function runFiles(
+  runId: RunId,
+  files = [
     { name: "screen.png", contentType: "image/png", bytes: screenshot },
     { name: "notes.txt", contentType: "text/plain", bytes: notes },
-  ].map((file) => {
+  ],
+) {
+  return files.map((file) => {
     const id = uuid(`${runId}:${file.name}`);
     return {
       manifest: {
@@ -146,20 +151,30 @@ async function seedTenant(pool: PgPool): Promise<void> {
   );
 }
 
-async function seedImageRun(
+async function seedFileAgent(
   pool: PgPool,
   label: string,
   modelPreset: string,
-  objects: Map<string, { bytes: Buffer; contentType: string }>,
-): Promise<RunId> {
+  delegateVersionId?: string,
+): Promise<string> {
   const agentId = uuid(`${label}-agent`);
   const versionId = uuid(`${label}-version`);
-  const threadId = uuid(`${label}-thread`) as ThreadId;
-  const sessionId = uuid(`${label}-session`);
   const config = {
-    systemPrompt: "Describe attached images.",
+    systemPrompt: "Inspect the requested files.",
     modelPreset,
     tools: [],
+    ...(delegateVersionId
+      ? {
+          delegates: [
+            {
+              key: "reader",
+              description: "Read a document",
+              agentVersionId: delegateVersionId,
+              maxParallel: 1,
+            },
+          ],
+        }
+      : {}),
     sandbox: {
       enabled: true,
       provider: "test-daytona",
@@ -189,6 +204,25 @@ async function seedImageRun(
       human,
     ],
   );
+  return versionId;
+}
+
+async function seedFileRun(
+  pool: PgPool,
+  label: string,
+  modelPreset: string,
+  objects: Map<string, { bytes: Buffer; contentType: string }>,
+  delegateVersionId?: string,
+  files?: Parameters<typeof runFiles>[1],
+): Promise<RunId> {
+  const threadId = uuid(`${label}-thread`) as ThreadId;
+  const sessionId = uuid(`${label}-session`);
+  const versionId = await seedFileAgent(
+    pool,
+    label,
+    modelPreset,
+    delegateVersionId,
+  );
   await pool.query(
     "INSERT INTO oao.threads (organization_id,project_id,id,title) VALUES ($1,$2,$3,$4)",
     [tenant.organizationId, tenant.projectId, threadId, label],
@@ -198,18 +232,19 @@ async function seedImageRun(
      VALUES ($1,$2,$3,$4,$5)`,
     [tenant.organizationId, tenant.projectId, sessionId, threadId, versionId],
   );
-  return seedRunOnThread(pool, label, label, objects);
+  return seedRunOnThread(pool, label, label, objects, files);
 }
 
-/** Adds an image run to the thread that {@link seedImageRun} seeded for `label`. */
+/** Adds an image run to the thread that {@link seedFileRun} seeded for `label`. */
 async function seedRunOnThread(
   pool: PgPool,
   label: string,
   runLabel: string,
   objects: Map<string, { bytes: Buffer; contentType: string }>,
+  inputs?: Parameters<typeof runFiles>[1],
 ): Promise<RunId> {
   const runId = uuid(`${runLabel}-run`) as RunId;
-  const files = runFiles(runId);
+  const files = runFiles(runId, inputs);
   for (const file of files)
     objects.set(file.manifest.objectKey, {
       bytes: file.bytes,
@@ -230,7 +265,9 @@ async function seedRunOnThread(
       human,
       `run-file-images:${runLabel}`,
       {
-        message: IMAGE_RUN_MESSAGE,
+        message: inputs
+          ? "Ask the reader about the second PDF."
+          : IMAGE_RUN_MESSAGE,
         files: files.map((file) => file.manifest),
       },
     ],
@@ -325,10 +362,55 @@ async function waitForSettled(
       state === "cancelled" ||
       state === "timed_out"
     )
-      throw new Error(`Image run ended in ${state}, expected ${expected}`);
-    if (Date.now() >= deadline) throw new Error(`Image run stayed in ${state}`);
+      throw new Error(`File run ended in ${state}, expected ${expected}`);
+    if (Date.now() >= deadline) throw new Error(`File run stayed in ${state}`);
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
+}
+
+test.before(async () => {
+  if (!databaseUrl || !testAdminDatabaseUrl) return;
+  const pool = createPool(testAdminDatabaseUrl);
+  try {
+    await seedTenant(pool);
+  } finally {
+    await pool.end();
+  }
+});
+
+const admitWake = (runId: RunId) => ({
+  ...tenant,
+  id: uuid(`run-file-images-wake:${runId}`),
+  runId,
+  dispatchKey: `admit:${runId}`,
+  kind: "admit" as const,
+  payload: { reason: "integration_test" },
+  attempts: 1,
+  fence: 1n,
+});
+
+// Attachment bytes stay in Flue's attachment store; OAO's own rows hold none.
+async function assertNoLeaks(pool: PgPool, prefix: string) {
+  const leaks = await pool.query<{ source: string }>(
+    `SELECT 'product_events' AS source FROM oao.product_events
+          WHERE organization_id=$1 AND public_payload::text LIKE $2
+         UNION ALL
+         SELECT 'sandbox_commands' FROM oao.sandbox_commands
+          WHERE organization_id=$1
+            AND (safe_command::text LIKE $2 OR safe_result::text LIKE $2)
+         UNION ALL
+         SELECT 'model_invocations' FROM oao.model_invocations
+          WHERE organization_id=$1
+            AND (safe_request::text LIKE $2 OR safe_response::text LIKE $2)
+         UNION ALL
+         SELECT 'messages' FROM oao.messages
+          WHERE organization_id=$1 AND redacted_content LIKE $2
+         UNION ALL
+         SELECT 'runs' FROM oao.runs
+          WHERE organization_id=$1 AND input_public::text LIKE $2`,
+    [tenant.organizationId, `%${prefix}%`],
+  );
+  assert.deepEqual(leaks.rows, []);
 }
 
 interface ObservedInput {
@@ -397,32 +479,32 @@ test(
     let worker: RuntimeWorkerHandle | undefined;
     try {
       worker = await startWorker();
-      await seedTenant(pool);
-      const visionRunId = await seedImageRun(
+
+      const visionRunId = await seedFileRun(
         pool,
         "run-file-images-vision",
         "local-vision",
         objects,
       );
-      const textRunId = await seedImageRun(
+      const textRunId = await seedFileRun(
         pool,
         "run-file-images-text",
         "local-default",
         objects,
       );
-      const missingRunId = await seedImageRun(
+      const missingRunId = await seedFileRun(
         pool,
         "run-file-images-missing",
         "local-vision",
         objects,
       );
-      const outageRunId = await seedImageRun(
+      const outageRunId = await seedFileRun(
         pool,
         "run-file-images-outage",
         "local-vision",
         objects,
       );
-      const hungRunId = await seedImageRun(
+      const hungRunId = await seedFileRun(
         pool,
         "run-file-images-hung",
         "local-vision",
@@ -438,16 +520,6 @@ test(
       // A download that never finishes times out like an outage, so it
       // cannot hold the worker.
       hangingRuns.add(hungRunId);
-      const admitWake = (runId: RunId) => ({
-        ...tenant,
-        id: uuid(`run-file-images-wake:${runId}`),
-        runId,
-        dispatchKey: `admit:${runId}`,
-        kind: "admit" as const,
-        payload: { reason: "integration_test" },
-        attempts: 1,
-        fence: 1n,
-      });
       for (const [runId, expected] of [
         [visionRunId, "completed"],
         [textRunId, "completed"],
@@ -514,28 +586,7 @@ test(
           [textRunId, "deterministic:answered"],
         ]),
       );
-      // Image bytes stay in Flue's attachment store; OAO's own rows hold none.
-      const leaks = await pool.query<{ source: string }>(
-        `SELECT 'product_events' AS source FROM oao.product_events
-          WHERE organization_id=$1 AND public_payload::text LIKE $2
-         UNION ALL
-         SELECT 'sandbox_commands' FROM oao.sandbox_commands
-          WHERE organization_id=$1
-            AND (safe_command::text LIKE $2 OR safe_result::text LIKE $2)
-         UNION ALL
-         SELECT 'model_invocations' FROM oao.model_invocations
-          WHERE organization_id=$1
-            AND (safe_request::text LIKE $2 OR safe_response::text LIKE $2)
-         UNION ALL
-         SELECT 'messages' FROM oao.messages
-          WHERE organization_id=$1 AND redacted_content LIKE $2
-         UNION ALL
-         SELECT 'runs' FROM oao.runs
-          WHERE organization_id=$1 AND input_public::text LIKE $2`,
-        [tenant.organizationId, `%${PNG_BASE64_PREFIX}%`],
-      );
-      assert.deepEqual(leaks.rows, []);
-
+      await assertNoLeaks(pool, PNG_BASE64_PREFIX);
       // An image run reserved before native image input recovers with the
       // text-only signal it was admitted with. Only the sandbox copy reads
       // its files, so recovery does not wait for storage to load images.
@@ -562,6 +613,267 @@ test(
       );
       assert.ok(notesReads && notesReads > 0);
       assert.equal(imageReads, notesReads);
+    } finally {
+      await worker?.stop();
+      await pool.end();
+    }
+  },
+);
+
+async function seedPdfPreset(pool: PgPool) {
+  const key = Buffer.alloc(32, 3);
+  const providerId = uuid("pdf-provider");
+  const encrypted = new ProviderCredentialCipher(key).encrypt("test-only", {
+    organizationId: tenant.organizationId,
+    providerId,
+    providerType: "openrouter",
+    keyVersion: 1,
+  });
+  await pool.query(
+    `INSERT INTO oao.project_model_providers (
+            organization_id,id,provider_key,display_name,provider_type,
+            encrypted_api_key,encryption_nonce,encryption_tag,
+            encryption_key_version,credential_fingerprint,created_by_principal_id
+          ) VALUES ($1,$2,'documents','Documents','openrouter',$3,$4,$5,$6,$7,$8)`,
+    [
+      tenant.organizationId,
+      providerId,
+      encrypted.ciphertext,
+      encrypted.nonce,
+      encrypted.tag,
+      encrypted.keyVersion,
+      encrypted.fingerprint,
+      human,
+    ],
+  );
+  await pool.query(
+    `INSERT INTO oao.project_model_presets (
+            organization_id,project_id,id,preset_key,display_name,model,routing,provider_id,created_by_principal_id
+          ) VALUES ($1,$2,$3,'pdf-reader-v1','Reader','openrouter/@preset/document-reader','{}',$4,$5)`,
+    [
+      tenant.organizationId,
+      tenant.projectId,
+      uuid("pdf-preset"),
+      providerId,
+      human,
+    ],
+  );
+
+  return key.toString("base64");
+}
+
+test(
+  "only the delegate that reads a shared PDF receives its bytes, once per attempt",
+  { skip: databaseUrl ? false : "DATABASE_URL is required", timeout: 60_000 },
+  async (t) => {
+    assert.ok(databaseUrl);
+    assert.ok(testAdminDatabaseUrl);
+    const pool = createPool(testAdminDatabaseUrl);
+    let worker: RuntimeWorkerHandle | undefined;
+    const objects = new Map<string, { bytes: Buffer; contentType: string }>();
+    try {
+      const key = await seedPdfPreset(pool);
+      const child = await seedFileAgent(pool, "reader", "pdf-reader-v1");
+      const pdfs = ["first.pdf", "second.pdf"].map((name) => ({
+        name,
+        contentType: "application/pdf",
+        bytes: createTestPdf(name),
+      }));
+      const root = await seedFileRun(
+        pool,
+        "pdf-parent",
+        "local-default",
+        objects,
+        child,
+        pdfs,
+      );
+      const path = `.oao/attachments/${root}/second.pdf`;
+      const requests: string[] = [];
+      t.mock.method(
+        globalThis,
+        "fetch",
+        async (url: unknown, init: RequestInit) => {
+          if (
+            String(url) ===
+            "https://openrouter.ai/api/v1/presets/document-reader"
+          )
+            return Response.json({
+              data: {
+                slug: "document-reader",
+                status: "active",
+                designated_version: { config: { model: "openai/gpt-4.1" } },
+              },
+            });
+          if (
+            String(url) ===
+            "https://openrouter.ai/api/v1/models/openai/gpt-4.1/endpoints"
+          )
+            return Response.json({
+              data: {
+                id: "openai/gpt-4.1",
+                architecture: { input_modalities: ["text", "image", "file"] },
+                endpoints: [{ tag: "openai", status: 0 }],
+              },
+            });
+          assert.equal(String(url), "https://openrouter.ai/api/v1/responses");
+          requests.push(String(init.body));
+          // Fail the first request with the PDF. Flue must retry the
+          // original call and result without appending another document.
+          if (requests.length === 2)
+            return Response.json(
+              { error: { message: "Service unavailable" } },
+              { status: 503 },
+            );
+          const item =
+            requests.length === 1
+              ? {
+                  type: "function_call",
+                  id: "fc_read",
+                  call_id: "call_read",
+                  name: "read",
+                  arguments: JSON.stringify({ path }),
+                }
+              : {
+                  type: "message",
+                  id: "msg_read",
+                  role: "assistant",
+                  content: [{ type: "output_text", text: "Inspected." }],
+                };
+          const events = [
+            {
+              type: "response.output_item.added",
+              output_index: 0,
+              item: { ...item, arguments: "", content: [] },
+            },
+            ...(item.type === "message"
+              ? [
+                  {
+                    type: "response.output_text.delta",
+                    output_index: 0,
+                    delta: "Inspected.",
+                  },
+                ]
+              : []),
+            { type: "response.output_item.done", output_index: 0, item },
+            {
+              type: "response.completed",
+              response: {
+                id: "resp_read",
+                status: "completed",
+                output: [item],
+              },
+            },
+          ];
+          return new Response(
+            events
+              .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+              .join(""),
+            { headers: { "Content-Type": "text/event-stream" } },
+          );
+        },
+      );
+      // The fake creates a new filesystem per connection by default.
+      // Reconnect only when OAO resolved the same workspace handle.
+      const fake = new FakeSandboxProvider();
+      const connect = fake.flueFactory.bind(fake);
+      const workspaces = new Map<
+        string,
+        ReturnType<ReturnType<typeof connect>["createSandbox"]>
+      >();
+      fake.flueFactory = (handle, options) => {
+        const factory = connect(handle, options);
+        return {
+          ...factory,
+          createSandbox(input) {
+            const workspace =
+              workspaces.get(handle.providerRef) ??
+              factory.createSandbox(input);
+            workspaces.set(handle.providerRef, workspace);
+            return workspace;
+          },
+        };
+      };
+      const parent: string[] = [];
+      const coordinate: FauxResponseStep = (context) => {
+        parent.push(JSON.stringify(context.messages));
+        if (parent.length === 2) {
+          // A new delivery to the same child replays the persisted tool
+          // attachment, even though no second read was requested.
+          const result = context.messages.find((m) => m.role === "toolResult");
+          const text = result?.content[0];
+          assert.ok(text?.type === "text");
+          const { delegationId } = JSON.parse(text.text).value;
+          return fauxAssistantMessage(
+            [
+              fauxToolCall("message_agent", {
+                delegationId,
+                prompt: "Confirm your previous answer.",
+              }),
+            ],
+            { stopReason: "toolUse" },
+          );
+        }
+        return parent.length === 1
+          ? fauxAssistantMessage(
+              [
+                fauxToolCall("delegate_agent", {
+                  agent: "reader",
+                  prompt: `Inspect ${path}`,
+                }),
+              ],
+              { stopReason: "toolUse" },
+            )
+          : fauxAssistantMessage("Done.");
+      };
+      worker = await startRuntimeWorker({
+        databaseUrl,
+        listen: false,
+        daytonaProvider: fake,
+        env: {
+          ...process.env,
+          OAO_RUNTIME_SERVICE_PRINCIPAL_ID: service,
+          OAO_CREDENTIAL_ENCRYPTION_KEY: key,
+        },
+        fakeResponses: [coordinate, coordinate, coordinate],
+        runFileStorage: memoryRunFileStorage(objects),
+      });
+      await worker.orchestrator.handleWake(admitWake(root));
+      await waitForSettled(pool, root, "completed");
+      assert.equal(workspaces.size, 1);
+      assert.equal(parent.length, 3);
+      assert.match(parent[1]!, /Inspected/u);
+      assert.equal(requests.length, 4);
+      const prefix = "JVBERi0";
+      assert.ok(!parent.join("").includes(prefix));
+      assert.ok(!requests[0]!.includes(prefix));
+      for (const request of requests.slice(1)) {
+        const body = JSON.parse(request);
+        const result = body.input.find(
+          (item: { type: string }) => item.type === "function_call_output",
+        );
+        assert.equal(body.model, "@preset/document-reader");
+        assert.deepEqual(body.plugins, [
+          { id: "file-parser", pdf: { engine: "native" } },
+        ]);
+        assert.equal(result.call_id, "call_read");
+        // The cache marker moves to the newest message on follow-up.
+        const file = result.output.at(-1);
+        assert.equal(file.type, "input_file");
+        assert.equal(file.filename, "second.pdf");
+        assert.equal(
+          file.file_data,
+          `data:application/pdf;base64,${pdfs[1]!.bytes.toString("base64")}`,
+        );
+        assert.equal(request.split(prefix).length, 2);
+      }
+
+      const reads = await pool.query(
+        `SELECT command_key FROM oao.sandbox_commands
+          WHERE organization_id=$1 AND safe_command->>'toolName'='read'`,
+        [tenant.organizationId],
+      );
+      assert.equal(reads.rowCount, 1);
+      await assertNoLeaks(pool, prefix);
     } finally {
       await worker?.stop();
       await pool.end();

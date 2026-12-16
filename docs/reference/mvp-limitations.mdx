@@ -20,9 +20,9 @@ and should shape integrations:
   original bytes to the project's default S3-compatible storage provider and
   copies them into a sandbox without extraction, OCR, or format validation.
   Images are also shown to models that accept image input, resized to at most
-  2000 px and 3.5 MB each and 12 MB per message; scanned or image-only PDF
-  pages are not rendered for the model. Attached images stay in the thread's
-  model history, so a long thread with many large images can approach a
+  2000 px and 3.5 MB each and 12 MB per message. [Native PDF input](/integrations/files#read-a-pdf)
+  requires an agent-initiated read and a supported model route. Attached
+  images and PDFs stay in the thread's model history, so a long thread can approach a
   provider's request-size limit. OAO's own tables store only the run
   manifest, not file bytes or extracted text. A
   configured default storage provider and sandbox-enabled agent are therefore

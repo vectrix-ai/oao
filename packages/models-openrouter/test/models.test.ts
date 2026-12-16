@@ -25,6 +25,7 @@ import {
   parseApprovedModelPresets,
   supportedPromptCacheTtls,
   toOpenRouterRouting,
+  verifyOpenRouterPdf,
   withModelPromptCacheScope,
   withPlatformTurnLimit,
 } from "../src/index.js";
@@ -945,7 +946,15 @@ test("OpenRouter live catalog combines models and saved presets", async () => {
     if (url.includes("/presets?")) {
       return new Response(
         JSON.stringify({
-          data: [{ slug: "support-agent", name: "Support agent" }],
+          data: [
+            {
+              slug: "support-agent",
+              name: "Support agent",
+              designated_version: {
+                config: { model: "anthropic/claude-sonnet-4.6" },
+              },
+            },
+          ],
           total_count: 1,
         }),
       );
@@ -961,6 +970,7 @@ test("OpenRouter live catalog combines models and saved presets", async () => {
     catalog.map((entry) => entry.model),
     ["openrouter/@preset/support-agent"],
   );
+  assert.equal(catalog[0]?.suggestedApiFormat, "anthropic-messages");
   const all = await listOpenRouterModelCatalog({
     apiKey: "sk-openrouter-test",
     fetcher: fetcher as typeof fetch,
@@ -970,6 +980,77 @@ test("OpenRouter live catalog combines models and saved presets", async () => {
     "openrouter/openai/gpt-5.4",
   ]);
   assert.ok(requests.every((url) => !url.includes("sk-openrouter-test")));
+});
+
+test("OpenRouter PDF verification requires an active single model and an available file route", async () => {
+  const id = "openai/gpt-4.1";
+  const model = createOpenRouterProvider()
+    .getModels()
+    .find((entry) => entry.id === id);
+  assert.ok(model);
+  const preset = { ...model, id: "@preset/reader" };
+  let config: Record<string, unknown> = { model: id };
+  let status = "active";
+  let endpointStatus = 0;
+  let endpointRequests = 0;
+  const urls: string[] = [];
+  const options = {
+    apiKey: "test-only",
+    fetch: (async (input: string | URL | Request) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.endsWith("/presets/reader"))
+        return Response.json({
+          data: { slug: "reader", status, designated_version: { config } },
+        });
+      endpointRequests++;
+      return Response.json({
+        data: {
+          id,
+          architecture: { input_modalities: ["file"] },
+          endpoints: [{ status: endpointStatus }],
+        },
+      });
+    }) as typeof fetch,
+  };
+  assert.equal(await verifyOpenRouterPdf(model, options), true);
+  assert.equal(await verifyOpenRouterPdf(preset, options), true);
+  assert.deepEqual(urls, [
+    "https://openrouter.ai/api/v1/models/openai/gpt-4.1/endpoints",
+    "https://openrouter.ai/api/v1/presets/reader",
+    "https://openrouter.ai/api/v1/models/openai/gpt-4.1/endpoints",
+  ]);
+  assert.equal(
+    await verifyOpenRouterPdf(
+      { ...preset, baseUrl: "https://example.org/api/v1" },
+      options,
+    ),
+    false,
+  );
+  assert.equal(
+    await verifyOpenRouterPdf({ ...preset, id: "@preset/../other" }, options),
+    false,
+  );
+  assert.equal(urls.length, 3);
+  endpointStatus = -1;
+  assert.equal(await verifyOpenRouterPdf(preset, options), false);
+  endpointStatus = 0;
+  status = "disabled";
+  assert.equal(await verifyOpenRouterPdf(preset, options), false);
+  status = "active";
+  for (config of [
+    {},
+    { model: "@preset/nested" },
+    { models: [id, "other/model"] },
+    { model: id, fallbacks: ["other/model"] },
+    { model: id, plugins: [{ id: "file-parser", enabled: false }] },
+    {
+      model: id,
+      plugins: [{ id: "file-parser", pdf: { engine: "mistral-ocr" } }],
+    },
+  ])
+    assert.equal(await verifyOpenRouterPdf(preset, options), false);
+  assert.equal(endpointRequests, 3);
 });
 
 test("OpenAI live catalog exposes account-available Responses models", async () => {

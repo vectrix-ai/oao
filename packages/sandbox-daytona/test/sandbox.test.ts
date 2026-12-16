@@ -12,7 +12,7 @@ import type {
   ThreadId,
 } from "@oao/domain";
 import { OMITTED_IMAGE_DATA } from "@oao/domain";
-import { createTestPng, pngDimensions } from "@oao/testkit";
+import { createTestPdf, createTestPng, pngDimensions } from "@oao/testkit";
 import { createReadTool, type Sandbox } from "@flue/runtime";
 import type { CommandRecord, SandboxRepository } from "../src/index.js";
 import {
@@ -475,6 +475,92 @@ test("read downscales large images to the model image bound", async () => {
   );
 });
 
+test("PDF reads respect permissions, file size and structural checks", async () => {
+  const factory = createFakeFlueSandbox(["filesystem_read"], true);
+  const sandbox = await factory.createSandbox({ id: "pdf" });
+  const tools = (target: Sandbox) =>
+    factory
+      .tools?.(target, { subagents: {} })
+      ?.find((tool) => tool.name === "read");
+  const read = tools(sandbox);
+  assert.ok(read);
+  assert.equal(
+    createFakeFlueSandbox(["shell"], true)
+      .tools?.(sandbox, { subagents: {} })
+      ?.some((t) => t.name === "read"),
+    false,
+  );
+  const denied = tools({
+    ...sandbox,
+    async readFileBuffer() {
+      throw new Error("Permission denied");
+    },
+  });
+  assert.ok(denied);
+  await sandbox.writeFile("private.pdf", createTestPdf());
+  await assert.rejects(
+    denied.execute("denied", { path: "private.pdf" }),
+    /Permission denied/u,
+  );
+  const pdf = createTestPdf();
+  for (const [path, bytes, reason] of [
+    ["wrong.pdf", Buffer.from("plain content"), /invalid or incomplete/u],
+    ["broken", pdf.subarray(0, -25), /invalid or incomplete/u],
+    [
+      "invalid.pdf",
+      Buffer.from(pdf.toString().replace(/startxref\n\d+/u, "startxref\n0")),
+      /invalid or incomplete/u,
+    ],
+    [
+      "locked.pdf",
+      Buffer.from(pdf.toString().replace("/Size", "/Encrypt 4 0 R /Size")),
+      /encrypted PDF/u,
+    ],
+    ["large.pdf", Buffer.alloc(10 * 1024 * 1024 + 1), /10 MiB/u],
+    ["large", Buffer.concat([pdf, Buffer.alloc(10 * 1024 * 1024)]), /10 MiB/u],
+  ] as const) {
+    await sandbox.writeFile(path, bytes);
+    const result = await read.execute(path, { path });
+    assert.match(textOf(result), reason);
+    assert.match(textOf(result), /No content attached.*no shell/u);
+    assert.equal(result.content.length, 1);
+  }
+  await sandbox.writeFile("renamed", pdf);
+  const result = await read.execute("sniff", { path: "renamed" });
+  assert.deepEqual(result.content[1], {
+    type: "image",
+    mimeType: "application/pdf",
+    data: pdf.toString("base64"),
+  });
+});
+
+test("linearized PDFs use the first-page trailer referenced by startxref", async () => {
+  const factory = createFakeFlueSandbox(["filesystem_read"], true);
+  const sandbox = await factory.createSandbox({ id: "linearized" });
+  const read = factory
+    .tools?.(sandbox, { subagents: {} })
+    ?.find((t) => t.name === "read");
+  assert.ok(read);
+  // Model the two classic xref sections of a fast-web-view PDF. Only the
+  // first trailer carries the catalog and any encryption dictionary.
+  const pdf = createTestPdf()
+    .toString()
+    .replace(
+      /startxref\n/u,
+      "startxref\n0\n%%EOF\nxref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 4 >>\nstartxref\n",
+    );
+  await sandbox.writeFile("fast.pdf", Buffer.from(pdf));
+  const result = await read.execute("fast", { path: "fast.pdf" });
+  assert.equal(result.content[1]?.type, "image");
+  await sandbox.writeFile(
+    "locked.pdf",
+    Buffer.from(pdf.replace("/Root", "/Encrypt 4 0 R /Root")),
+  );
+  const locked = await read.execute("locked", { path: "locked.pdf" });
+  assert.match(textOf(locked), /encrypted PDF/u);
+  assert.equal(locked.content.length, 1);
+});
+
 test("read names other binary files instead of returning garbled text", async () => {
   const { sandbox, read } = await readTool();
   await sandbox.writeFile(
@@ -484,7 +570,7 @@ test("read names other binary files instead of returning garbled text", async ()
   const pdf = await read.execute("read-pdf", { path: "scan.pdf" });
   assert.match(
     textOf(pdf),
-    /^"scan\.pdf" is a binary file \(application\/pdf, PDF document, 13 bytes\)\. The read tool returns only text and images\. Inspect or convert it with the bash tool instead\.$/u,
+    /^"scan\.pdf" is a binary file \(application\/pdf, invalid or incomplete PDF, 13 bytes\)\. No content attached\. Inspect or convert it with the bash tool instead\.$/u,
   );
   assert.equal(pdf.content.length, 1);
 

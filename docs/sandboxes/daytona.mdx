@@ -89,8 +89,9 @@ other binary formats need `shell` plus the corresponding software in the
 
 The `read` tool detects file types from their first bytes. It returns PNG,
 JPEG, WebP, GIF, and TIFF files as image content downscaled to at most 2000 px
-on the long side, and answers other binary files with their detected type and
-a pointer to `bash` instead of garbled text. See
+on the long side. On supported model routes it returns [PDFs as native
+documents](/integrations/files#read-a-pdf). Other binary files return their
+detected type and a pointer to `bash`. See
 [Read images and other binary files](/integrations/files#read-images-and-other-binary-files).
 
 Every hosted sandbox tool call reserves a fenced `sandbox_commands` record and
@@ -98,7 +99,7 @@ emits safe start/completion/failure events. The record keeps the model-facing
 arguments and result, and the session transcript renders them in an expandable
 tool row alongside the full execution duration. OAO masks browser form input values, named credential fields, and
 obvious authorization values in stored arguments. Image data in tool
-results, including browser screenshots and images returned by `read`, is
+results, including browser screenshots, images and PDFs returned by `read`, is
 replaced by `[image data omitted]`, and provider credentials are not copied into
 the transcript. NUL characters and unpaired UTF-16 surrogates, which PostgreSQL
 `jsonb` rejects, are replaced by U+FFFD. If the record still cannot be written,

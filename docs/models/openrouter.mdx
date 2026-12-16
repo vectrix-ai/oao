@@ -99,6 +99,28 @@ metadata names an Anthropic model.
 }
 ```
 
+## Native PDF reads
+
+To let an agent [read a sandbox PDF](/integrations/files#read-a-pdf), choose
+a model that lists `file` as an input modality or an active saved preset
+such as `openrouter/@preset/document-reader` that selects one such model.
+The same setup works with OpenRouter EU. Image support alone is insufficient.
+
+OAO uses the connection's key and regional host to look up the saved preset's
+active configuration (`GET /presets/{slug}`) and the model's available endpoints
+(`GET /models/{author}/{model}/endpoints`). These checks start when the agent
+reads a valid PDF and repeat before sending it, including on replay. The
+metadata requests contain no file content. Both Responses and Anthropic
+Messages keep the selected model or preset slug and routing policy. OAO
+requests the `file-parser` plugin with the `native` PDF engine.
+
+If the key cannot read the metadata, the preset can select multiple models,
+the preset disables native parsing or OAO cannot verify an available file
+route, the tool result explains that the PDF was withheld. The agent can
+still use [sandbox extraction tools](/sandboxes/software) if enabled.
+OpenRouter can reject a request if the routing policy excludes all eligible
+providers.
+
 ## OpenRouter EU (in-region routing)
 
 Use the **OpenRouter EU** provider type when prompts and completions must stay

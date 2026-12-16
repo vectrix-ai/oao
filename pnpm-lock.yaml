@@ -465,6 +465,9 @@ importers:
         specifier: 1.6.0
         version: 1.6.0(typescript@5.9.3)
     devDependencies:
+      '@oao/sandbox-core':
+        specifier: workspace:*
+        version: link:../sandbox-core
       '@oao/testkit':
         specifier: workspace:*
         version: link:../testkit
