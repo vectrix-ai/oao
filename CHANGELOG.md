@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.25.0](https://github.com/vectrix-ai/oao/compare/v0.24.0...v0.25.0) (2026-12-16)
+
+
+### Features
+
+* **runtime:** read sandbox PDFs as native model input (VEC-2864) ([#104](https://github.com/vectrix-ai/oao/issues/104)) ([807e219](https://github.com/vectrix-ai/oao/commit/807e219870bc9bdf71c40f2b75ed3780656027cd))
+* **sandbox:** enable boxd browser tools and cache offline software snapshots ([#102](https://github.com/vectrix-ai/oao/issues/102)) ([e44f6ad](https://github.com/vectrix-ai/oao/commit/e44f6ad7d2dfbff08134fd1042889b15eca88fe2))
+
 ## [0.24.0](https://github.com/vectrix-ai/oao/compare/v0.23.0...v0.24.0) (2026-12-16)
 
 
