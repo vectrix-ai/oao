@@ -93,6 +93,11 @@
         },
         {
           "type": "json",
+          "path": "packages/observability-sentry/package.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
           "path": "packages/event-webhooks/package.json",
           "jsonpath": "$.version"
         },

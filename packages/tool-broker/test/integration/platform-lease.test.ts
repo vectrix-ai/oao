@@ -173,12 +173,14 @@ test(
       // A takeover bumps the fence; the losing executor aborts its in-flight
       // wait, submits nothing, and the new claim epoch can still complete.
       const supersededErrors: string[] = [];
+      const reportedFailures: unknown[] = [];
       const supersededBroker = new PostgresToolBroker(pool, {
         servicePrincipalId: servicePrincipal,
         pollMilliseconds: 1,
         platformLeaseMilliseconds: 60_000,
         platformLeaseRenewMilliseconds: 50,
-        onPlatformToolError: (error) => {
+        onPlatformToolError: (error, context) => {
+          if (context.failed) reportedFailures.push(error);
           supersededErrors.push(
             error instanceof Error ? error.message : String(error),
           );
@@ -262,6 +264,7 @@ test(
           message: "Platform tool execution was superseded",
         },
       });
+      assert.deepEqual(reportedFailures, []);
       assert.ok(
         supersededErrors.some((message) =>
           message.includes("stale tool execution fence"),

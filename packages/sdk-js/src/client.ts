@@ -1,4 +1,12 @@
 import type {
+  SentryStatus,
+  SentryInput,
+  SentryAuthorization,
+  SentryExchange,
+  SentryChoices,
+  SentryTestResult,
+} from "./types.js";
+import type {
   AgentDefinition,
   AgentVersion,
   AgentDelegation,
@@ -525,6 +533,67 @@ export class OaoClient {
       this.routes.modelPreset(projectId, presetId),
       "DELETE",
       undefined,
+      options,
+    );
+  }
+
+  getSentry(
+    projectId: string,
+    options?: RequestOptions,
+  ): Promise<SentryStatus> {
+    return this.#request(this.routes.sentry(projectId), options);
+  }
+  saveSentry(
+    projectId: string,
+    input: SentryInput,
+    options: WriteOptions,
+  ): Promise<SentryStatus> {
+    return this.#write(this.routes.sentry(projectId), "POST", input, options);
+  }
+  testSentry(
+    projectId: string,
+    options: WriteOptions,
+  ): Promise<SentryTestResult> {
+    return this.#write(this.routes.sentryTest(projectId), "POST", {}, options);
+  }
+  disconnectSentry(
+    projectId: string,
+    options: WriteOptions,
+  ): Promise<{ deleted: true }> {
+    return this.#write(
+      this.routes.sentry(projectId),
+      "DELETE",
+      undefined,
+      options,
+    );
+  }
+  startSentryAuthorization(
+    projectId: string,
+    options?: RequestOptions,
+  ): Promise<SentryAuthorization> {
+    return this.#request(this.routes.sentryAuthorization(projectId), {
+      ...options,
+      method: "POST",
+    });
+  }
+  exchangeSentryCode(
+    projectId: string,
+    input: SentryExchange,
+    options?: RequestOptions,
+  ): Promise<SentryChoices> {
+    return this.#request(this.routes.sentryExchange(projectId), {
+      ...options,
+      method: "POST",
+      body: input,
+    });
+  }
+  listSentryProjects(
+    projectId: string,
+    organization: string,
+    options?: RequestOptions,
+  ): Promise<SentryChoices> {
+    return this.#request(
+      this.routes.sentryProjects(projectId, organization),
       options,
     );
   }

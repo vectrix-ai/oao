@@ -158,6 +158,8 @@ export async function migrate(
 }
 
 export interface TenantTransactionOptions {
+  /** Optional opaque request ID for activity correlated with an API call. */
+  readonly requestId?: string;
   /**
    * A read-only, repeatable-read transaction: every query sees the same
    * snapshot, so related tables read in separate queries stay consistent.
@@ -182,10 +184,13 @@ export async function withTenantTransaction<T>(
         : "BEGIN",
     );
     await client.query("SET LOCAL ROLE oao_app");
-    await client.query("SELECT oao.set_tenant_context($1, $2)", [
-      tenant.organizationId,
-      tenant.projectId,
-    ]);
+    const ids = [tenant.organizationId, tenant.projectId];
+    if (options.requestId)
+      await client.query(
+        "SELECT oao.set_tenant_context($1, $2), set_config('oao.request_id',$3,true)",
+        [...ids, options.requestId],
+      );
+    else await client.query("SELECT oao.set_tenant_context($1, $2)", ids);
     const result = await callback(client);
     await client.query("COMMIT");
     return result;

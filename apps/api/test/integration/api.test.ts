@@ -16,7 +16,12 @@ import {
   InMemoryArtifactAdapter,
   workspaceBackupManifestObjectKey,
 } from "@oao/artifact-s3";
-import { createPool, migrate, type Queryable } from "@oao/db-postgres";
+import {
+  createPool,
+  migrate,
+  withTenantTransaction,
+  type Queryable,
+} from "@oao/db-postgres";
 import {
   isApprovedCatalogModel,
   listApprovedModelCatalog,
@@ -38,6 +43,11 @@ import {
   type ProjectId,
 } from "@oao/domain";
 import { decodeEventCursor } from "@oao/events";
+import {
+  deliverObservations,
+  recordStartup,
+  SentryOAuth,
+} from "@oao/observability-sentry";
 import { PostgresEventWebhookStore } from "@oao/event-webhooks";
 import { createApiApp } from "../../src/app.js";
 import { HttpApiError } from "../../src/errors.js";
@@ -5074,6 +5084,393 @@ test(
       assert.equal(body.contentType, "application/x-ndjson");
     });
 
+    await t.test(
+      "only project admins can authorize a destination, testing an API 5xx without a real Sentry account",
+      async () => {
+        const path = projectPath + "/integrations/sentry";
+        const token = "test-access-token-only";
+        const cipher = new ProviderCredentialCipher(Buffer.alloc(32, 5));
+        const makeApp = (principal: Principal) =>
+          createApiApp({
+            store,
+            auth: new DevelopmentAuthAdapter({ principal }),
+            artifacts,
+            runtimeCommands,
+            credentialCipher: cipher,
+            sentryOAuth: new SentryOAuth({
+              clientId: "example",
+              clientSecret: "not-real",
+              redirectUri: "http://localhost/sentry/callback",
+              fetch: async (url) => {
+                if (String(url).includes("token/"))
+                  return Response.json({ access_token: token });
+                if (String(url).includes("/keys/"))
+                  return Response.json([
+                    {
+                      isActive: true,
+                      dsn: {
+                        public:
+                          "https://syntheticpublickey@ingest.example.org/1",
+                      },
+                    },
+                  ]);
+                return Response.json([
+                  { slug: String(url).includes("projects") ? "dev" : "acme" },
+                ]);
+              },
+            }),
+          });
+        const restricted = makeApp({
+          ...integrationPrincipal,
+          scopes: new Set(),
+        });
+        assert.equal((await restricted.request(path)).status, 403);
+        const connected = makeApp(integrationPrincipal);
+        connected.get("/v1/projects/:projectId/synthetic-error", () => {
+          throw new Error("sensitive exception");
+        });
+        const start = await connected.request(path + "/oauth/start", {
+          method: "POST",
+        });
+        const { state } = (await start.json()) as { state: string };
+        const cookie = start.headers.get("set-cookie")!.split(";")[0]!;
+        const exchange = path + "/oauth/exchange";
+        assert.equal(
+          (
+            await connected.request(
+              exchange,
+              jsonRequest({ state: "wrong", code: "code" }, "invalid", {
+                cookie,
+              }),
+            )
+          ).status,
+          400,
+        );
+        const response = await connected.request(
+          exchange,
+          jsonRequest({ state, code: "code" }, "valid", { cookie }),
+        );
+        assert.deepEqual(await response.json(), { choices: ["acme"] });
+        const auth = response.headers.get("set-cookie")!.split(";")[0]!;
+        assert.ok(!auth.includes(token));
+        const projects = await connected.request(
+          path + "/oauth/projects?organization=acme",
+          { headers: { cookie: auth } },
+        );
+        assert.deepEqual(await projects.json(), { choices: ["dev"] });
+        const saved = await connected.request(
+          path,
+          jsonRequest(
+            {
+              minimumLevel: "error",
+              environment: "uat",
+              eventTypes: null,
+              destination: { organization: "acme", project: "dev" },
+            },
+            "oauth-save",
+            { cookie: auth },
+          ),
+        );
+        const settings = await saved.text();
+        assert.equal(saved.status, 200, settings);
+        assert.doesNotMatch(settings, /syntheticpublickey|test-access-token/u);
+        const replay = await connected.request(
+          path,
+          jsonRequest(
+            {
+              minimumLevel: "error",
+              environment: "uat",
+              eventTypes: null,
+              destination: { organization: "acme", project: "dev" },
+            },
+            "oauth-save",
+          ),
+        );
+        assert.equal(replay.headers.get("idempotency-replayed"), "true");
+        assert.deepEqual(await replay.json(), JSON.parse(settings));
+        const requestId = randomUUID();
+        const error = await connected.request(
+          projectPath + "/synthetic-error",
+          { headers: { "x-request-id": requestId } },
+        );
+        assert.equal(error.status, 500);
+        const sent: string[] = [];
+        const options = {
+          pool,
+          cipher,
+          transport: async (req: { body: string }) => {
+            sent.push(req.body);
+            return { status: 503 };
+          },
+        };
+        for (let i = 0; i < 30 && !sent.length; i++) {
+          await deliverObservations(options);
+          if (!sent.length)
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        assert.equal(sent.length, 1);
+        assert.match(sent[0]!, /api.internal_error/u);
+        assert.match(sent[0]!, /:projectId\/synthetic-error/u);
+        assert.ok(sent[0]!.includes(requestId));
+        assert.doesNotMatch(sent[0]!, /sensitive exception/u);
+        assert.match(await (await connected.request(path)).text(), /http_503/u);
+        await store.transaction(
+          integrationPrincipal,
+          "project:admin",
+          async (tx) => {
+            await tx.query(
+              "UPDATE oao.observations SET due_at=clock_timestamp() WHERE organization_id=$1 AND project_id=$2",
+              [
+                integrationPrincipal.organizationId,
+                integrationPrincipal.projectId,
+              ],
+            );
+          },
+        );
+        await deliverObservations(options);
+        assert.equal(sent.length, 2);
+        assert.equal(sent[0], sent[1]);
+        const removed = await connected.request(path, {
+          method: "DELETE",
+          headers: { "idempotency-key": "oauth-delete" },
+        });
+        assert.equal(removed.status, 200);
+        assert.equal(
+          (
+            await pool.query(
+              "SELECT * FROM oao.observations WHERE project_id=$1",
+              [integrationPrincipal.projectId],
+            )
+          ).rowCount,
+          0,
+        );
+      },
+    );
+    await t.test(
+      "Sentry isolates credentials and delivers committed failures once",
+      async () => {
+        const path = projectPath + "/integrations/sentry";
+        const settings = {
+          environment: "test",
+          minimumLevel: "error",
+          eventTypes: ["run.*", "sandbox.*"],
+        };
+        const dsn = "https://fakepublickey123@ingest.example.org/123";
+        const invalid = await app.request(
+          path,
+          jsonRequest(
+            { ...settings, dsn: "https://fakepublickey123@127.0.0.1/1" },
+            "sentry-bad",
+          ),
+        );
+        assert.equal(invalid.status, 400);
+        const saved = await app.request(
+          path,
+          jsonRequest({ ...settings, dsn }, "sentry-create"),
+        );
+        const body = await saved.text();
+        assert.equal(saved.status, 200, body);
+        assert.doesNotMatch(body, /fakepublickey|ingest.example/u);
+        const other = await withTenantTransaction(
+          pool,
+          {
+            organizationId: integrationPrincipal.organizationId,
+            projectId: randomUUID() as ProjectId,
+          },
+          (tx) =>
+            tx.query(
+              "SELECT * FROM oao.sentry_connections WHERE project_id=$1",
+              [integrationPrincipal.projectId],
+            ),
+        );
+        assert.equal(other.rowCount, 0);
+        const sent: string[] = [];
+        const options = {
+          pool,
+          cipher: new ProviderCredentialCipher(Buffer.alloc(32, 5)),
+          transport: async (request: { body: string }) => {
+            sent.push(request.body);
+            return { status: 200 };
+          },
+        };
+        const test = await app.request(
+          path + "/test",
+          jsonRequest({}, "sentry-test"),
+        );
+        assert.equal(test.status, 202);
+        await deliverObservations(options);
+        assert.equal(sent.length, 1);
+        assert.match(sent[0]!, /integration.test/u);
+        const { organizationId, projectId } = integrationPrincipal;
+        const runs = await store.transaction(
+          integrationPrincipal,
+          "project:admin",
+          async (tx) => {
+            const rows = await tx.query<{ id: string }>(
+              `INSERT INTO oao.runs (organization_id,project_id,id,thread_id,session_id,agent_version_id,created_by_principal_id,idempotency_key)
+        SELECT organization_id,project_id,gen_random_uuid(),thread_id,session_id,agent_version_id,created_by_principal_id,gen_random_uuid()::text
+        FROM (SELECT * FROM oao.runs WHERE organization_id=$1 AND project_id=$2 LIMIT 1) r CROSS JOIN generate_series(1,4) RETURNING id`,
+              [organizationId, projectId],
+            );
+            return rows.rows.map((r) => r.id);
+          },
+        );
+        assert.equal(runs.length, 4);
+        await recordStartup(
+          pool,
+          integrationPrincipal,
+          runs[0]!,
+          {
+            stage: "sandbox",
+            operation: "start",
+            provider: "daytona",
+            cause: "http_503",
+            status: 503,
+          },
+          false,
+        );
+        await recordStartup(
+          pool,
+          integrationPrincipal,
+          runs[1]!,
+          {
+            stage: "sandbox",
+            operation: "lookup",
+            cause: "ETIMEDOUT",
+          },
+          false,
+        );
+        await store.transaction(
+          integrationPrincipal,
+          "project:admin",
+          async (tx) => {
+            await tx.query(
+              "SELECT oao.append_product_event($1,$2,$3,'run',$4,'sandbox.started',$5,clock_timestamp())",
+              [
+                organizationId,
+                projectId,
+                randomUUID(),
+                runs[1],
+                { sandboxId: randomUUID() },
+              ],
+            );
+            // The first turn began but timed out before it returned an invocation.
+            await tx.query(
+              "SELECT oao.append_product_event($1,$2,$3,'run',$4,'model.invocation_started',$5,clock_timestamp())",
+              [
+                organizationId,
+                projectId,
+                randomUUID(),
+                runs[2],
+                { turnId: randomUUID() },
+              ],
+            );
+            for (const [index, state] of [
+              "failed",
+              "failed",
+              "timed_out",
+              "cancelled",
+            ].entries())
+              await tx.query(
+                "UPDATE oao.runs SET state=$4 WHERE organization_id=$1 AND project_id=$2 AND id=$3",
+                [organizationId, projectId, runs[index], state],
+              );
+          },
+        );
+        // A provider diagnostic can arrive after settlement but before the
+        // worker claims the terminal observation. It must not add another issue.
+        await recordStartup(
+          pool,
+          integrationPrincipal,
+          runs[0]!,
+          {
+            stage: "sandbox",
+            operation: "start",
+            provider: "daytona",
+            cause: "http_429",
+            status: 429,
+          },
+          false,
+        );
+        await Promise.all([
+          deliverObservations(options),
+          deliverObservations(options),
+        ]);
+        assert.equal(sent.length, 4);
+        assert.equal(sent.filter((s) => s.includes(runs[0]!)).length, 1);
+        assert.ok(
+          sent.some(
+            (s) =>
+              s.includes("sandbox.failed") &&
+              s.includes("http_429") &&
+              s.includes('"model_started":false') &&
+              s.includes(runs[0]!),
+          ),
+        );
+        assert.ok(
+          sent.some((s) => s.includes("run.failed") && s.includes(runs[1]!)),
+        );
+        assert.ok(
+          sent.some(
+            (s) =>
+              s.includes("run.timed_out") &&
+              s.includes(runs[2]!) &&
+              s.includes('"model_started":true'),
+          ),
+        );
+        assert.ok(!sent.some((s) => s.includes("ETIMEDOUT")));
+        const status = await app.request(path);
+        assert.match(await status.text(), /"lastDeliveredAt":"[0-9]/u);
+        const updated = await app.request(
+          path,
+          jsonRequest(
+            {
+              environment: "test",
+              minimumLevel: "info",
+              eventTypes: ["run.created"],
+            },
+            "sentry-info",
+          ),
+        );
+        assert.equal(updated.status, 200);
+        const correlation = randomUUID();
+        await store.transaction(
+          integrationPrincipal,
+          "project:admin",
+          async (tx) => {
+            for (const type of ["run.created", "message.created"]) {
+              await tx.query(
+                "SELECT oao.append_product_event($1,$2,$3,'run',$4,$5,$6,clock_timestamp())",
+                [
+                  organizationId,
+                  projectId,
+                  randomUUID(),
+                  runs[1],
+                  type,
+                  { text: "private-message" },
+                ],
+              );
+            }
+          },
+          { requestId: correlation },
+        );
+        await deliverObservations(options);
+        assert.equal(sent.length, 5);
+        assert.match(sent[4]!, /run.created/u);
+        assert.ok(sent[4]!.includes(correlation));
+        assert.doesNotMatch(sent[4]!, /private-message/u);
+        const removed = await app.request(path, {
+          method: "DELETE",
+          headers: { "idempotency-key": "sentry-remove" },
+        });
+        assert.equal(removed.status, 200);
+        assert.equal(
+          ((await (await app.request(path)).json()) as { connection: unknown })
+            .connection,
+          null,
+        );
+      },
+    );
     await t.test(
       "event webhooks keep signing secrets write-only and reset delivery when reconfigured",
       async () => {

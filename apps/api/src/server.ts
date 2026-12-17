@@ -1,3 +1,4 @@
+import { operatorReporter, SentryOAuth } from "@oao/observability-sentry";
 import { serve } from "@hono/node-server";
 import {
   InMemoryArtifactAdapter,
@@ -28,8 +29,11 @@ import { HttpApiError, apiErrorLogFields } from "./errors.js";
 import { PostgresApiStore } from "./store.js";
 import { PostgresRuntimeCommandPort } from "./runtime-commands.js";
 
+const operator = operatorReporter("api", process.env);
+operator.install();
 const configuration = loadServerConfiguration(process.env);
 const logPoolError = (component: string) => (error: Error) => {
+  operator.report(component, error);
   process.stderr.write(
     `${JSON.stringify({
       component,
@@ -49,6 +53,7 @@ const { auth, webhookAuth } = await composeAuthentication(configuration, pool);
 // One dedicated LISTEN connection per API process wakes every open event stream.
 const notifier = new PostgresWakeNotifier(pool, {
   onListenerError: (error) => {
+    operator.report("event_listener", error);
     process.stderr.write(
       `${JSON.stringify({
         component: "event-wake-listener",
@@ -66,6 +71,16 @@ const credentialCipher = process.env.OAO_CREDENTIAL_ENCRYPTION_KEY
   : undefined;
 
 const app = createApiApp({
+  onSystemError: operator.report,
+  ...(process.env.OAO_SENTRY_CLIENT_ID && process.env.OAO_SENTRY_CLIENT_SECRET
+    ? {
+        sentryOAuth: new SentryOAuth({
+          clientId: process.env.OAO_SENTRY_CLIENT_ID,
+          clientSecret: process.env.OAO_SENTRY_CLIENT_SECRET,
+          redirectUri: configuration.appOrigin + "/sentry/callback",
+        }),
+      }
+    : {}),
   store: new PostgresApiStore(pool, configuration.apiKeyPepper),
   auth,
   ...(webhookAuth === undefined ? {} : { webhookAuth }),
@@ -193,6 +208,7 @@ const close = (): void => {
     void notifier
       .close()
       .then(() => pool.end())
+      .finally(operator.flush)
       .finally(() => process.exit(0));
   });
 };

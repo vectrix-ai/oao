@@ -1,0 +1,124 @@
+---
+title: "Sentry"
+description: "Connect a project to Sentry, choose which events to send, and diagnose failed agent runs."
+---
+
+Sentry delivery is off by default. Each OAO project can send events to one
+Sentry project. Project administrators choose the destination, environment,
+minimum severity and event types. You can use Sentry Cloud or a self-hosted
+instance with a publicly reachable HTTPS ingestion endpoint.
+
+## Connect a project
+
+1. Open **Configure → Integrations** in the project console.
+2. Select **Connect Sentry**, authorize access, then choose your Sentry
+   organization and project. If the picker is unavailable, paste the public
+   HTTPS DSN from your Sentry project's **Client Keys** settings.
+3. Choose an environment such as `staging` and start with minimum severity
+   `error` and all types. Select **Save connection**.
+4. Select **Send test event**. Search Sentry for the returned event ID and
+   check the last delivery time in OAO. A queued test still needs a running
+   worker. The test bypasses filters and can trigger alerts.
+
+OAO saves the encrypted DSN. Only its fingerprint, version, settings and
+delivery status are returned. If you switch projects while a save or disconnect
+is in progress, it applies only to the project where you started it.
+Changing filters keeps the connection. Replacing
+the destination or disconnecting deletes its pending queue and diagnostics.
+An in-flight request may still arrive. Disconnecting leaves previously
+delivered data and any Sentry account authorization in Sentry.
+
+## Filter events and set alerts
+
+Both the minimum severity and the type filter must match. Select individual
+types or a family such as `sandbox.*`. Leave types unrestricted to include
+new supported types. Errors and fatal exceptions go to Sentry Issues. Lower
+levels go to Sentry Logs and require a destination that supports logs.
+
+| Severity  | Examples                                                                                                        |
+| --------- | --------------------------------------------------------------------------------------------------------------- |
+| `fatal`   | `runtime.unhandled_exception` at the deployment level                                                           |
+| `error`   | `sandbox.failed`, `run.failed`, `run.timed_out`, `api.internal_error`, `runtime.job_failed`, `tool_call.failed` |
+| `warning` | `sandbox.recovery_failed`, `model.retry_scheduled`                                                              |
+| `info`    | `run.completed`, `run.cancelled` and other routine [product events](/reference/events)                          |
+
+The `debug` threshold includes every level. OAO does not forward console
+output. A sandbox startup failure that ends a run produces one error with
+`oao.type:sandbox.failed` and the run outcome. A filter for the corresponding
+`run.failed` or `run.timed_out` also selects that error. Terminal transitions
+use these specific types in place of generic `run.state_changed` records.
+These types apply to Sentry only. The public event stream is unchanged.
+
+Create alert rules in your Sentry project. For example, notify on new or
+regressed production errors, and escalate when three events tagged
+`oao.type:sandbox.failed` or `oao.type:run.failed` arrive within five minutes.
+For the operator project, page on any production `level:fatal` event. Exclude
+`oao.type:integration.test` from paging rules. OAO leaves alert recipients,
+thresholds and notification channels under your control.
+
+## Investigate a failed run
+
+Search for the `run_id` tag. For a startup failure, check `provider`,
+`operation`, `cause` and the OAO context. For example, `operation:start` with
+HTTP 429 and both `restore_started` and `model_started` false points to the
+provider start request. A failure during backup restore has a different
+operation and group. A recorded model start sets `model_started` to true
+even if a timeout or worker interruption prevented the first response.
+OAO also reports terminal failures and timeouts when
+the runtime returned a failed result without throwing.
+
+OAO groups errors by event type, provider or service, operation and normalized
+cause. Individual identifiers stay out of the grouping key. When available,
+the event includes opaque organization, project, thread, session, agent
+version, run, sandbox and request IDs, operation duration, previous sandbox
+state, safe stack locations and release. An unrecognized cause can appear as
+`unknown`. OAO excludes raw exception messages, provider responses, prompts,
+tool arguments, model output, headers and credentials.
+
+## Configure a deployment
+
+- Apply the database migrations through `0081_observability`. Run the API and
+  background worker with the same `OAO_CREDENTIAL_ENCRYPTION_KEY`. Allow
+  outbound HTTPS from the worker to your ingestion host. Private network
+  targets and redirects are blocked.
+- For the optional Sentry Cloud picker, register your own Sentry OAuth
+  application with the exact callback `https://your-console.example/sentry/callback`
+  using the primary `APP_ORIGIN`. Set `OAO_SENTRY_CLIENT_ID` and
+  `OAO_SENTRY_CLIENT_SECRET` on the API. Allow API access to `sentry.io`.
+  OAO requests `org:read` and `project:read` to discover organizations,
+  projects and an active public client key. The encrypted HTTP-only setup
+  cookie expires after ten minutes. The worker only needs the DSN.
+- Set `OAO_RELEASE` to the same build identifier on both services, for
+  example a commit SHA. The image accepts it as a build argument too. When
+  omitted, OAO uses its package version.
+- To monitor unscoped startup, background and fatal process errors, set
+  `OAO_OPERATOR_SENTRY_DSN` separately on the services and choose
+  `OAO_ENVIRONMENT` (default `production`). These reports are best effort
+  and never use a customer's connection. A hard process kill can prevent delivery.
+
+Project delivery uses a private PostgreSQL queue. Workers lease records,
+send outside the run transaction and retry failed requests up to eight total
+attempts. A retry reuses the event ID. A crash during delivery can cause a
+duplicate. The console shows the last accepted delivery and a safe failure
+code. Check worker availability, the DSN and outbound connectivity if events
+do not arrive. There is no historical backfill.
+
+## JavaScript SDK
+
+For an existing connection, narrow delivery to sandbox failures and failed
+or timed-out runs. Use a unique idempotency key for each new write.
+
+```ts
+await client.saveSentry(
+  projectId,
+  {
+    environment: "production",
+    minimumLevel: "error",
+    eventTypes: ["sandbox.*", "run.failed", "run.timed_out"],
+  },
+  { idempotencyKey: crypto.randomUUID() },
+);
+```
+
+For initial setup, supply `dsn` from a secret store. See the
+[Sentry API reference](/reference/http-api#sentry) for all operations.

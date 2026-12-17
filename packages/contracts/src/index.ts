@@ -5267,3 +5267,95 @@ export function checkConfigurationBackupReferences(
   }
   return problems;
 }
+
+// Private observability classifications never expand the public product feed.
+export const OBSERVABILITY_LEVELS = [
+  "debug",
+  "info",
+  "warning",
+  "error",
+  "fatal",
+] as const;
+export const OBSERVABILITY_TYPES = [
+  ...ProductEventKindSchema.options,
+  "run.failed",
+  "run.timed_out",
+  "run.completed",
+  "run.cancelled",
+  "api.internal_error",
+  "runtime.job_failed",
+  "runtime.unhandled_exception",
+  "sandbox.recovery_failed",
+  "tool_call.failed",
+  "integration.test",
+] as const;
+export type ObservabilityType = (typeof OBSERVABILITY_TYPES)[number];
+export type ObservabilityLevel = (typeof OBSERVABILITY_LEVELS)[number];
+export const SentrySettingsSchema = v.strictObject({
+  environment: v.pipe(v.string(), v.regex(/^(?!None$)[\w.-]{1,64}$/u)),
+  minimumLevel: v.picklist(OBSERVABILITY_LEVELS),
+  eventTypes: v.nullable(
+    v.pipe(
+      v.array(
+        v.pipe(
+          v.string(),
+          v.check((value) =>
+            OBSERVABILITY_TYPES.some(
+              (type) => type === value || value === type.split(".")[0] + ".*",
+            ),
+          ),
+        ),
+      ),
+      v.minLength(1),
+      v.maxLength(100),
+    ),
+  ),
+});
+const sentrySlug = v.pipe(v.string(), v.regex(/^[a-zA-Z0-9_-]{1,128}$/u));
+const SentryInputSchema = v.strictObject({
+  ...SentrySettingsSchema.entries,
+  dsn: v.optional(
+    v.pipe(
+      v.string(),
+      v.maxLength(2048),
+      v.regex(/^https:\/\/[a-zA-Z0-9_-]{8,128}@[^@?#\s]+\/\d+$/u),
+    ),
+  ),
+  destination: v.optional(
+    v.strictObject({ organization: sentrySlug, project: sentrySlug }),
+  ),
+});
+export type SentryInput = v.InferOutput<typeof SentryInputSchema>;
+export function parseSentryInput(input: unknown): SentryInput {
+  const parsed = v.parse(SentryInputSchema, input);
+  if (parsed.dsn && parsed.destination)
+    throw new TypeError("Choose one Sentry destination");
+  return parsed;
+}
+export interface SentryStatus {
+  configured: boolean;
+  oauthAvailable: boolean;
+  connection:
+    | (v.InferOutput<typeof SentrySettingsSchema> & {
+        destination: { organization: string; project: string } | null;
+        fingerprint: string;
+        version: number;
+        lastDeliveredAt: string | null;
+        lastError: string | null;
+      })
+    | null;
+}
+export interface SentryAuthorization {
+  url: string;
+  state: string;
+}
+export interface SentryExchange {
+  code: string;
+  state: string;
+}
+export interface SentryChoices {
+  choices: string[];
+}
+export interface SentryTestResult {
+  eventId: string;
+}

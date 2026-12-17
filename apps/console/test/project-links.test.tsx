@@ -1,5 +1,5 @@
 import { QueryClient } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router";
 import { describe, expect, it, vi } from "vitest";
@@ -152,6 +152,46 @@ describe("project URLs", () => {
     expect(
       screen.getByRole("link", { name: "Back to sessions" }),
     ).toHaveAttribute("href", `/${HOME_PROJECT_ID}/sessions`);
+  });
+
+  it("keeps a late Sentry save in the project that started it", async () => {
+    const user = userEvent.setup();
+    const api = demoApi();
+    const pending = Promise.withResolvers<void>();
+    const save = api.saveSentry.bind(api);
+    const request = vi
+      .spyOn(api, "saveSentry")
+      .mockImplementationOnce(async (input) => {
+        const result = await save(input);
+        await pending.promise;
+        return result;
+      });
+
+    renderConsole(`/${HOME_PROJECT_ID}/integrations`, api);
+    await user.type(
+      await screen.findByLabelText("Sentry DSN"),
+      "https://fakepublickey@ingest.example.org/1",
+    );
+    await user.click(screen.getByRole("button", { name: "Save connection" }));
+    expect(request).toHaveBeenCalledOnce();
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Project" }),
+      OTHER_PROJECT_ID,
+    );
+    await waitFor(() =>
+      expect(location.current).toBe(`/${OTHER_PROJECT_ID}/integrations`),
+    );
+    await screen.findByText("Disconnected");
+    await act(async () => {
+      pending.resolve();
+      await request.mock.results[0]!.value;
+    });
+    expect(screen.getByText("Disconnected")).toBeInTheDocument();
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Project" }),
+      HOME_PROJECT_ID,
+    );
+    await screen.findByText("Connected");
   });
 
   it("switches projects in the top bar by opening the same section there", async () => {

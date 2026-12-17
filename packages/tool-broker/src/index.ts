@@ -416,9 +416,12 @@ export class PostgresToolBroker {
       readonly onPlatformToolError?: (
         error: unknown,
         context: {
+          readonly organizationId: ToolObligationInput["organizationId"];
+          readonly projectId: ToolObligationInput["projectId"];
           readonly toolName: string;
           readonly runId: string;
           readonly toolCallId?: string;
+          readonly failed: boolean;
         },
       ) => void;
     },
@@ -574,6 +577,9 @@ export class PostgresToolBroker {
       );
     } catch (error) {
       this.options.onPlatformToolError?.(error, {
+        failed: !signal?.aborted,
+        organizationId: input.organizationId,
+        projectId: input.projectId,
         toolName: input.toolName,
         runId: input.runId,
       });
@@ -704,6 +710,9 @@ export class PostgresToolBroker {
           );
         } catch (error) {
           this.options.onPlatformToolError?.(error, {
+            failed: false,
+            organizationId: input.organizationId,
+            projectId: input.projectId,
             toolName: input.toolName,
             runId: input.runId,
             toolCallId,
@@ -732,6 +741,9 @@ export class PostgresToolBroker {
       assertPublicPayload(safeResult);
     } catch (error) {
       this.options.onPlatformToolError?.(error, {
+        failed: !executeSignal.aborted,
+        organizationId: input.organizationId,
+        projectId: input.projectId,
         toolName: input.toolName,
         runId: input.runId,
         toolCallId,
@@ -796,6 +808,9 @@ export class PostgresToolBroker {
       // envelope the surviving executor would have to compete with.
       if (isFenceSupersession(error)) {
         this.options.onPlatformToolError?.(error, {
+          failed: false,
+          organizationId: input.organizationId,
+          projectId: input.projectId,
           toolName: input.toolName,
           runId: input.runId,
           toolCallId,

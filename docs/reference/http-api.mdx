@@ -1505,6 +1505,49 @@ the agent is published. Use a domain-specific public name such as
 storage. The API returns `400 bad_request` with the exact rejected path in
 `error.details.path`.
 
+## Sentry
+
+All paths below are relative to `/v1/projects/{projectId}/integrations/sentry`.
+The caller needs `project:admin`. Agent tokens are excluded. Save, test and
+disconnect require `Idempotency-Key`. See [Sentry](/integrations/sentry) for
+deployment requirements, event types and alerting.
+
+| Method | Path                                  | SDK method                 | Result                                                                      |
+| ------ | ------------------------------------- | -------------------------- | --------------------------------------------------------------------------- |
+| GET    | Base                                  | `getSentry`                | Read capability flags and connection status                                 |
+| POST   | Base                                  | `saveSentry`               | Save the destination and filters and return status                          |
+| DELETE | Base                                  | `disconnectSentry`         | Delete credentials and pending events, returning `{ deleted: true }`        |
+| POST   | `/test`                               | `testSentry`               | Queue an error that bypasses filters and return HTTP 202 with `{ eventId }` |
+| POST   | `/oauth/start`                        | `startSentryAuthorization` | Start browser authorization and return `{ url, state }`                     |
+| POST   | `/oauth/exchange`                     | `exchangeSentryCode`       | Exchange `{ code, state }` for organization choices                         |
+| GET    | `/oauth/projects?organization={slug}` | `listSentryProjects`       | List project choices for the organization                                   |
+
+Save requires an `environment` of 1–64 letters, digits, underscores, dots or
+hyphens excluding `None`, a `minimumLevel` of `debug`, `info`, `warning`, `error`
+or `fatal`, and `eventTypes` set to `null` for all or 1–100 supported types or
+family patterns. Provide a public HTTPS `dsn` or an authorized `destination`
+on first save. Omit both to keep the current destination.
+
+```json
+{
+  "destination": { "organization": "example", "project": "agents" },
+  "environment": "staging",
+  "minimumLevel": "error",
+  "eventTypes": ["run.*", "sandbox.failed", "api.internal_error"]
+}
+```
+
+For OAuth, preserve the setup cookie across requests from the same admin
+and project. Verify callback state before exchanging the code. Both choice
+responses contain `{ choices: string[] }` with slugs. Complete the selection
+within ten minutes.
+
+Status contains `configured` (credential encryption available),
+`oauthAvailable` and `connection`. A disconnected project has a null
+connection. Otherwise it includes the three filter settings, `destination`
+(null for manual setup), `fingerprint`, `version`, nullable `lastDeliveredAt`
+and nullable `lastError`. The DSN and OAuth token are write-only.
+
 ## Event webhooks
 
 Event webhooks push product events to a customer HTTPS endpoint in ordered,

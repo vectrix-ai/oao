@@ -1,4 +1,6 @@
 import { pdfReadProblem, MAX_PDF_BYTES, PDF_TOO_LARGE } from "./pdf.js";
+import { sandboxOperation, sandboxIdentity } from "./diagnostics.js";
+export * from "./diagnostics.js";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 
@@ -869,10 +871,13 @@ export class ManagedSandboxLifecycle {
     let handle: SandboxHandle;
     let created = false;
     try {
-      const existing = await this.provider.findByCreationKey(
-        record.creationKey,
-        input.egress,
-        input.snapshotId,
+      sandboxIdentity(this.provider.providerType, record.id);
+      const existing = await sandboxOperation("lookup", () =>
+        this.provider.findByCreationKey(
+          record.creationKey,
+          input.egress,
+          input.snapshotId,
+        ),
       );
       // A lookup miss during reuse must never provision a replacement in
       // the old generation. Only a committed recovery reservation may do so.
@@ -887,17 +892,19 @@ export class ManagedSandboxLifecycle {
       if (existing) handle = existing;
       else {
         created = true;
-        handle = await this.provider.create({
-          creationKey: record.creationKey,
-          ...(input.retentionMinutes === undefined
-            ? {}
-            : { retentionMinutes: input.retentionMinutes }),
-          snapshotId: input.snapshotId,
-          egress: input.egress,
-          ...(input.targetPreference
-            ? { targetPreference: input.targetPreference }
-            : {}),
-        });
+        handle = await sandboxOperation("create", () =>
+          this.provider.create({
+            creationKey: record.creationKey,
+            ...(input.retentionMinutes === undefined
+              ? {}
+              : { retentionMinutes: input.retentionMinutes }),
+            snapshotId: input.snapshotId,
+            egress: input.egress,
+            ...(input.targetPreference
+              ? { targetPreference: input.targetPreference }
+              : {}),
+          }),
+        );
       }
     } catch (error) {
       await this.repository.markFailed(record);
@@ -1561,7 +1568,9 @@ export function createManagedFlueSandbox(input: {
         throw new SandboxPolicyError(
           "Sandbox retention requires a project connection and workspace backup",
         );
-      const managed = await lifecycle.ensure(managedReservation(input));
+      const managed = await sandboxOperation("reserve", () =>
+        lifecycle.ensure(managedReservation(input)),
+      );
       managedInstance = {
         ...managed,
         record: { ...managed.record, runId: input.runId },
@@ -1571,17 +1580,27 @@ export function createManagedFlueSandbox(input: {
         input.workspaceBackupStore
       ) {
         try {
-          const archive = await input.workspaceBackupStore.load();
-          if (archive) {
-            if (!input.provider.restoreWorkspace)
-              throw new Error(
-                "Sandbox provider cannot restore workspace backups",
+          const backup = input.workspaceBackupStore;
+          await sandboxOperation("restore", async () => {
+            const archive = await sandboxOperation("load_backup", () =>
+              backup.load(),
+            );
+            if (archive) {
+              if (!input.provider.restoreWorkspace)
+                throw new Error(
+                  "Sandbox provider cannot restore workspace backups",
+                );
+              await input.provider.restoreWorkspace(managed.handle, archive);
+              await sandboxOperation("mark_restored", () =>
+                backup.markRestored(input.transaction),
               );
-            await input.provider.restoreWorkspace(managed.handle, archive);
-            await input.workspaceBackupStore.markRestored(input.transaction);
-          } else if (managed.record.restoreRequired) {
-            throw new Error("Required workspace backup is missing");
-          }
+            } else if (managed.record.restoreRequired) {
+              throw Object.assign(
+                new Error("Required workspace backup is missing"),
+                { code: "backup_missing" },
+              );
+            }
+          });
         } catch {
           await repository.markFailed(managed.record);
           throw new Error("Workspace restoration failed");
@@ -1593,7 +1612,10 @@ export function createManagedFlueSandbox(input: {
         egress: input.egress,
       });
       try {
-        const sandbox = await providerFactory.createSandbox({ id });
+        const factory = providerFactory;
+        const sandbox = await sandboxOperation("initialize", () =>
+          factory.createSandbox({ id }),
+        );
         // Appending an event locks the project sequence through commit.
         // Leave it until after provider startup and archive extraction.
         if (input.transaction)
@@ -1713,6 +1735,7 @@ export function createProjectFlueSandbox(input: {
         configuration.provider_type !== "boxd"
       )
         throw new Error("Unsupported sandbox provider type");
+      sandboxIdentity(configuration.provider_type);
       const providerId = String(configuration.id);
       const apiKey = input.credentialCipher.decrypt(
         {
@@ -1827,7 +1850,9 @@ export function createProjectFlueSandbox(input: {
         // A failed backup restore rolls back initialization. The software
         // snapshot must remain trusted when the same machine is retried.
         if (reservation.state !== "running")
-          await provider.prepareCreation?.(input.snapshotId);
+          await sandboxOperation("prepare", async () =>
+            provider.prepareCreation?.(input.snapshotId),
+          );
         return await withTenantTransaction(input.pool, input, initialize);
       } catch (error) {
         const repository = new PostgresSandboxRepository(

@@ -1,3 +1,11 @@
+import {
+  operatorReporter,
+  recordStartup,
+  startObservations,
+  releaseName,
+  enqueueProblem,
+} from "@oao/observability-sentry";
+import { safeDiagnostic } from "@oao/domain";
 import { serve } from "@hono/node-server";
 import {
   ProjectArtifactStoreResolver,
@@ -67,6 +75,7 @@ import {
   type PlatformToolHandler,
 } from "@oao/runtime-flue";
 import {
+  observeSandboxStartup,
   createManagedFlueSandbox,
   createProjectFlueSandbox,
   startSandboxRetention,
@@ -78,6 +87,7 @@ import { BoxdManagedProvider } from "@oao/sandbox-boxd";
 import { PostgresToolBroker } from "@oao/tool-broker";
 import { Hono } from "hono";
 
+const operator = operatorReporter("runtime-worker", process.env);
 const DEFAULT_SERVICE_PRINCIPAL =
   "00000000-0000-4000-8000-000000000099" as PrincipalId;
 
@@ -134,6 +144,7 @@ export async function startRuntimeWorker(input: {
     60_000,
   );
   const logPoolError = (source: string) => (error: Error) => {
+    operator.report(source, error);
     console.error(
       JSON.stringify({
         level: "warn",
@@ -161,6 +172,7 @@ export async function startRuntimeWorker(input: {
     (env.OAO_RUNTIME_SERVICE_PRINCIPAL_ID as PrincipalId | undefined) ??
     DEFAULT_SERVICE_PRINCIPAL;
   const logListenerError = (source: string) => (error: unknown) => {
+    operator.report(source, error);
     console.error(
       JSON.stringify({
         level: "warn",
@@ -182,6 +194,17 @@ export async function startRuntimeWorker(input: {
     // The model only ever sees a redacted platform_tool_failed outcome, so
     // the underlying cause must land in the worker log to stay diagnosable.
     onPlatformToolError: (error, context) => {
+      if (
+        context.failed &&
+        !(error instanceof Error && error.name === "AbortError")
+      )
+        void enqueueProblem(
+          pool,
+          context,
+          "tool_call.failed",
+          safeDiagnostic("tool", "execute", error),
+          context.runId,
+        );
       console.error(
         JSON.stringify({
           level: "error",
@@ -282,7 +305,19 @@ export async function startRuntimeWorker(input: {
     ...(oaoApiUrl ? { apiUrl: oaoApiUrl } : {}),
     ...(input.oaoApiFetch ? { fetch: input.oaoApiFetch } : {}),
   });
-  const projection = new RuntimeProjection(pool, queue);
+  const projection = new RuntimeProjection(pool, queue, {
+    onError: (error, run) => {
+      if (run)
+        void enqueueProblem(
+          pool,
+          run,
+          "runtime.job_failed",
+          safeDiagnostic("runtime", "projection", error),
+          run.runId,
+        );
+      else operator.report("projection", error);
+    },
+  });
   const orchestrator = new ManagedRuntimeOrchestrator(
     pool,
     queue,
@@ -317,6 +352,21 @@ export async function startRuntimeWorker(input: {
       ...(runFileStorage ? { runFileStorage } : {}),
       ...(input.platformTools ? { platformTools: input.platformTools } : {}),
       sandboxFactory: (initial, delivery, nativePdf) => {
+        const observe = (
+          factory: Parameters<typeof observeSandboxStartup>[0],
+        ) =>
+          observeSandboxStartup(factory, (failure, recovered) =>
+            recordStartup(
+              pool,
+              {
+                organizationId: initial.organizationId as OrganizationId,
+                projectId: initial.projectId as ProjectId,
+              },
+              delivery.runId,
+              failure,
+              recovered,
+            ),
+          );
         const sandbox = initial.snapshot.sandbox;
         if (!sandbox.snapshotId)
           throw new Error(
@@ -328,10 +378,44 @@ export async function startRuntimeWorker(input: {
           );
         }
         if (input.daytonaProvider && sandbox.retentionMinutes === undefined)
-          return createManagedFlueSandbox({
+          return observe(
+            createManagedFlueSandbox({
+              nativePdf,
+              pool,
+              provider: input.daytonaProvider,
+              organizationId: initial.organizationId as OrganizationId,
+              projectId: initial.projectId as ProjectId,
+              runId: delivery.runId as RunId,
+              threadId: initial.threadId as ThreadId,
+              sessionId: initial.sessionId as SessionId,
+              ...(initial.workspace
+                ? {
+                    workspaceOwnerRunId: initial.workspace.ownerRunId as RunId,
+                    workspaceOwnerThreadId: initial.workspace
+                      .ownerThreadId as ThreadId,
+                    workspaceOwnerSessionId: initial.workspace
+                      .ownerSessionId as SessionId,
+                  }
+                : {}),
+              egress: { mode: "none" },
+              capabilities: sandbox.capabilities,
+              snapshotId: sandbox.snapshotId,
+            }),
+          );
+        if (!credentialCipher)
+          throw new Error(
+            "OAO_CREDENTIAL_ENCRYPTION_KEY is required for project sandbox providers",
+          );
+        return observe(
+          createProjectFlueSandbox({
             nativePdf,
+            resolveProvider: resolveSandboxProvider,
             pool,
-            provider: input.daytonaProvider,
+            credentialCipher,
+            providerKey: sandbox.provider,
+            ...(sandbox.retentionMinutes === undefined
+              ? {}
+              : { retentionMinutes: sandbox.retentionMinutes }),
             organizationId: initial.organizationId as OrganizationId,
             projectId: initial.projectId as ProjectId,
             runId: delivery.runId as RunId,
@@ -346,42 +430,12 @@ export async function startRuntimeWorker(input: {
                     .ownerSessionId as SessionId,
                 }
               : {}),
-            egress: { mode: "none" },
+            network: sandbox.network,
             capabilities: sandbox.capabilities,
             snapshotId: sandbox.snapshotId,
-          });
-        if (!credentialCipher)
-          throw new Error(
-            "OAO_CREDENTIAL_ENCRYPTION_KEY is required for project sandbox providers",
-          );
-        return createProjectFlueSandbox({
-          nativePdf,
-          resolveProvider: resolveSandboxProvider,
-          pool,
-          credentialCipher,
-          providerKey: sandbox.provider,
-          ...(sandbox.retentionMinutes === undefined
-            ? {}
-            : { retentionMinutes: sandbox.retentionMinutes }),
-          organizationId: initial.organizationId as OrganizationId,
-          projectId: initial.projectId as ProjectId,
-          runId: delivery.runId as RunId,
-          threadId: initial.threadId as ThreadId,
-          sessionId: initial.sessionId as SessionId,
-          ...(initial.workspace
-            ? {
-                workspaceOwnerRunId: initial.workspace.ownerRunId as RunId,
-                workspaceOwnerThreadId: initial.workspace
-                  .ownerThreadId as ThreadId,
-                workspaceOwnerSessionId: initial.workspace
-                  .ownerSessionId as SessionId,
-              }
-            : {}),
-          network: sandbox.network,
-          capabilities: sandbox.capabilities,
-          snapshotId: sandbox.snapshotId,
-          ...(workspaceBackupResolver ? { workspaceBackupResolver } : {}),
-        });
+            ...(workspaceBackupResolver ? { workspaceBackupResolver } : {}),
+          }),
+        );
       },
     });
   } catch (error) {
@@ -406,6 +460,15 @@ export async function startRuntimeWorker(input: {
       pollMilliseconds: wakePollMilliseconds,
       subscribeToWakes: (onWake) => runtimeWakes.subscribe(onWake),
       onError: (error, job) => {
+        if (job)
+          void enqueueProblem(
+            pool,
+            job,
+            "runtime.job_failed",
+            safeDiagnostic("runtime", "wake", error),
+            job.runId,
+          );
+        else operator.report("wake", error);
         console.error(
           JSON.stringify({
             level: "warn",
@@ -437,11 +500,28 @@ export async function startRuntimeWorker(input: {
       ? createEventWebhookDispatcher(pool, credentialCipher, productWakes, env)
       : undefined;
   webhookDispatcher?.start();
+  const observations =
+    credentialCipher && input.backgroundWakes !== false
+      ? startObservations({
+          pool,
+          cipher: credentialCipher,
+          release: releaseName(env),
+          onError: (error) => operator.report("observations", error),
+        })
+      : undefined;
   const retention =
     input.backgroundWakes !== false &&
     credentialCipher &&
     workspaceBackupResolver
       ? startSandboxRetention({
+          onError: (error, candidate) => {
+            if (candidate)
+              void enqueueProblem(pool, candidate, "runtime.job_failed", {
+                ...safeDiagnostic("sandbox", "retention", error),
+                sandboxId: candidate.id,
+              });
+            else operator.report("retention", error);
+          },
           pool,
           credentialCipher,
           workspaceBackupResolver,
@@ -499,6 +579,7 @@ export async function startRuntimeWorker(input: {
     await runtimeWakes.close();
     await retention?.stop();
     await webhookDispatcher?.stop();
+    await observations?.stop();
     await productWakes.close();
     await projection.stop();
     await flue.stop();
@@ -520,12 +601,14 @@ export async function startRuntimeWorker(input: {
       ready = false;
       // Shutdown stays bounded: a handler still running after the grace
       // period may yet submit to Flue, so Flue must not be stopped under it.
+      const deliveryStopped = observations?.stop();
       const handlersDrained = await wakeWorker.stop();
       await runtimeWakes.close();
       // An interrupted delivery keeps its batch; the lease expires and another
       // worker resends it under the same webhook-id.
       await retention?.stop();
       await webhookDispatcher?.stop();
+      await deliveryStopped;
       await productWakes.close();
       await projection.stop();
       await closeServer();
@@ -587,6 +670,14 @@ function createEventWebhookDispatcher(
     pollIntervalMs,
     subscribeToWakes: (onWake) => wakes.subscribe(onWake),
     onError: (error, claim) => {
+      if (claim)
+        void enqueueProblem(
+          pool,
+          claim,
+          "runtime.job_failed",
+          safeDiagnostic("runtime", "webhook", error),
+        );
+      else operator.report("webhook", error);
       console.error(
         JSON.stringify({
           level: "error",
@@ -640,6 +731,7 @@ async function repairReplayedAdmissions(
         }),
       );
   } catch (error) {
+    operator.report("repair", error);
     // A failed repair leaves its threads pending for the next start.
     console.error(
       JSON.stringify({
@@ -653,15 +745,19 @@ async function repairReplayedAdmissions(
 }
 
 async function main(): Promise<void> {
+  operator.install();
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) throw new Error("DATABASE_URL is required");
   const worker = await startRuntimeWorker({ databaseUrl });
   const shutdown = () => {
     const forcedExit = setTimeout(() => process.exit(0), 10_000);
-    void worker.prepareProcessHandoff().finally(() => {
-      clearTimeout(forcedExit);
-      process.exit(0);
-    });
+    void worker
+      .prepareProcessHandoff()
+      .finally(operator.flush)
+      .finally(() => {
+        clearTimeout(forcedExit);
+        process.exit(0);
+      });
   };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);

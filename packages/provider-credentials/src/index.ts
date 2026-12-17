@@ -28,6 +28,8 @@ export interface ProviderCredentialContext {
     | "boxd"
     | "s3"
     | "mcp"
+    | "sentry"
+    | "sentry_oauth"
     | "event_webhook";
   readonly keyVersion: number;
 }

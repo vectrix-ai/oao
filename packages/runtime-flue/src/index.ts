@@ -6783,11 +6783,18 @@ export class RuntimeProjection {
   /** Wakes the settlement watcher of a run once this process settled it. */
   readonly #settledHere = new Map<string, () => void>();
   readonly #settlementProbeMilliseconds: number;
+  readonly #onError:
+    | ((error: unknown, run?: TenantContext & { runId: RunId }) => void)
+    | undefined;
 
   constructor(
     private readonly pool: PgPool,
     private readonly queue: PostgresWakeQueue,
     options: {
+      readonly onError?: (
+        error: unknown,
+        run?: TenantContext & { runId: RunId },
+      ) => void;
       /**
        * How often a watcher asks Flue whether a tracked submission settled.
        * The in-process settlement observation settles runs at once; this
@@ -6796,6 +6803,7 @@ export class RuntimeProjection {
       readonly settlementProbeMilliseconds?: number;
     } = {},
   ) {
+    this.#onError = options.onError;
     this.#settlementProbeMilliseconds =
       options.settlementProbeMilliseconds ?? 15_000;
   }
@@ -6811,9 +6819,14 @@ export class RuntimeProjection {
           event.submissionId !== undefined);
       if (!correlated || !shouldProjectObservation(event)) return;
       const harnessCorrelation = harnessObservationCorrelation(event);
+      let run: (TenantContext & { runId: RunId }) | undefined;
       this.#pending = this.#pending
-        .then(() => this.project(event, harnessCorrelation))
-        .catch(() => undefined)
+        .then(() =>
+          this.project(event, harnessCorrelation, (resolved) => {
+            run = resolved;
+          }),
+        )
+        .catch((error: unknown) => this.#onError?.(error, run))
         .then(() => {
           // Every earlier turn of the submission has been projected by now.
           if (event.type === "submission_settled")
@@ -6836,7 +6849,7 @@ export class RuntimeProjection {
     const watching = this.watchAdmission(input)
       // A failed first read leaves the run to the in-process observation and
       // to startup recovery; it must not become an unhandled rejection.
-      .catch(() => undefined)
+      .catch((error: unknown) => this.#onError?.(error, input))
       .finally(() => {
         this.#watching.delete(key);
       });
@@ -6853,6 +6866,7 @@ export class RuntimeProjection {
   private async project(
     event: FlueObservation,
     harnessCorrelation?: HarnessObservationCorrelation,
+    onResolved?: (run: TenantContext & { runId: RunId }) => void,
   ): Promise<void> {
     const dispatchResult = await this.pool.query<DispatchRow>(
       "SELECT * FROM oao.find_runtime_dispatch($1,$2)",
@@ -6860,6 +6874,11 @@ export class RuntimeProjection {
     );
     const runtimeDispatch = dispatchResult.rows[0];
     if (!runtimeDispatch) return;
+    onResolved?.({
+      organizationId: runtimeDispatch.organization_id,
+      projectId: runtimeDispatch.project_id,
+      runId: runtimeDispatch.run_id,
+    });
     if (event.type === "turn_request") {
       await this.appendModelStart(runtimeDispatch, event);
       return;
@@ -7140,7 +7159,8 @@ export class RuntimeProjection {
             if (!settledHere) await this.readAndSettle(runtimeDispatch);
             return;
           }
-        } catch {
+        } catch (error) {
+          if (!this.#abort.signal.aborted) this.#onError?.(error, input);
           // A database error is retried at the next probe.
           if (this.#abort.signal.aborted) return;
         }

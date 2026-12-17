@@ -157,6 +157,11 @@ test(
           qual: "true",
         },
         {
+          tablename: "observations",
+          cmd: "ALL",
+          qual: "true",
+        },
+        {
           tablename: "project_event_positions",
           cmd: "SELECT",
           qual: "true",
@@ -211,6 +216,7 @@ test(
           WHERE n.nspname = 'oao'
             AND p.proname IN (
               'claim_event_webhook_deliveries',
+              'claim_observations',
               'claim_runtime_wakes',
               'complete_runtime_wake',
               'find_runtime_dispatch',
@@ -226,6 +232,13 @@ test(
       assert.deepEqual(functions.rows, [
         {
           proname: "claim_event_webhook_deliveries",
+          owner: "oao_recovery",
+          app_can_execute: false,
+          runtime_can_execute: true,
+          public_can_execute: false,
+        },
+        {
+          proname: "claim_observations",
           owner: "oao_recovery",
           app_can_execute: false,
           runtime_can_execute: true,

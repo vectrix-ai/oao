@@ -227,6 +227,7 @@ export async function lockRetainedWorkspace(
 }
 
 interface RetentionOptions {
+  onError?: (error: unknown, candidate?: Candidate) => void;
   pool: PgPool;
   credentialCipher: ProviderCredentialCipher;
   workspaceBackupResolver: BackupResolver;
@@ -419,14 +420,20 @@ export async function releaseDueSandboxes(
   try {
     for (const candidate of rows) {
       if (stopped()) break;
-      const job = await prepareRelease(options, candidate).catch(async () => {
-        await defer(candidate);
-      });
+      const job = await prepareRelease(options, candidate).catch(
+        async (error) => {
+          options.onError?.(error, candidate);
+          await defer(candidate);
+        },
+      );
       if (!job) continue;
       const task = withTenantTransaction(options.pool, candidate, (tx) =>
         finishRetirement(tx, candidate, job.row, job.provider),
       )
-        .catch(() => defer(candidate, job.row))
+        .catch((error) => {
+          options.onError?.(error, candidate);
+          return defer(candidate, job.row);
+        })
         .catch(() =>
           console.warn("Sandbox deletion retry could not be scheduled"),
         )
@@ -449,7 +456,8 @@ export function startSandboxRetention(options: RetentionOptions) {
     try {
       if ((await releaseDueSandboxes(options, () => stopped)) === 32)
         delay = 100;
-    } catch {
+    } catch (error) {
+      options.onError?.(error);
       console.warn("Sandbox retention scan failed");
     }
     if (!stopped)
