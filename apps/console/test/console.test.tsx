@@ -797,6 +797,15 @@ describe("management console", () => {
   it("submits the model preset, skill version, and sandbox settings for a new agent", async () => {
     const user = userEvent.setup();
     const api = new DemoConsoleApi({ eventDelayMs: 60_000 });
+    const preset = await api.createModelPreset({
+      key: "gpt-5-1-v1",
+      displayName: "GPT-5.1",
+      providerId: (await api.listModelProviders()).find(
+        (provider) => provider.key === "openrouter-primary",
+      )!.id,
+      model: "openrouter/openai/gpt-5.1",
+      routing: {},
+    });
     const createAgent = vi.spyOn(api, "createAgent");
     const getAgent = vi.spyOn(api, "getAgent");
     renderConsole("/agents", api);
@@ -808,6 +817,12 @@ describe("management console", () => {
     await user.click(
       dialog.getByRole("checkbox", { name: /Shipment Intake · v1/u }),
     );
+    const picker = dialog.getByRole("combobox", {
+      name: /^Approved model preset/u,
+    });
+    await user.type(picker, "gpt");
+    await user.click(await dialog.findByRole("option", { name: /GPT-5\.1/u }));
+    expect(await dialog.findByText(preset.model)).toBeInTheDocument();
     await user.click(dialog.getByRole("checkbox", { name: "Enable sandbox" }));
     await user.selectOptions(
       dialog.getByLabelText("Sandbox provider"),
@@ -827,7 +842,7 @@ describe("management console", () => {
     expect(createAgent.mock.calls[0]?.[0]).toMatchObject({
       name: "Hosted reviewer",
       initialConfig: {
-        modelPreset: "claude-sonnet-4-6-zdr-v1",
+        modelPreset: preset.key,
         skillVersionIds: ["44444444-4444-4444-8444-444444444445"],
         sandbox: {
           enabled: true,
