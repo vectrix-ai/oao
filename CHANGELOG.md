@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.26.0](https://github.com/vectrix-ai/oao/compare/v0.25.0...v0.26.0) (2026-12-17)
+
+
+### Features
+
+* add optional Sentry reporting for OAO projects (VEC-2863) ([#106](https://github.com/vectrix-ai/oao/issues/106)) ([05efd78](https://github.com/vectrix-ai/oao/commit/05efd786b0ef58603782247732ed701ddf92fda7))
+
+
+### Bug Fixes
+
+* **runtime:** stop retrying finished runs stuck on tool approvals (VEC-2867) ([#105](https://github.com/vectrix-ai/oao/issues/105)) ([074590a](https://github.com/vectrix-ai/oao/commit/074590a72837592b766709191403c51c73d35fdd))
+
 ## [0.25.0](https://github.com/vectrix-ai/oao/compare/v0.24.0...v0.25.0) (2026-12-16)
 
 
