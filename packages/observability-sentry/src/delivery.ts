@@ -197,7 +197,9 @@ async function deliverClaim(options: Options, claim: Claim) {
     c.environment,c.minimum_level,c.event_types,c.ciphertext,c.nonce,c.tag,c.key_version,
     r.thread_id,r.session_id,r.agent_version_id,COALESCE(q.request_id,d.request_id) AS request_id,d.failure,
     COALESCE(t.safe_detail->>'code',rd.safe_error->>'code') AS code,
-    EXISTS(SELECT 1 FROM oao.model_invocations m WHERE m.organization_id=$1 AND m.project_id=$2 AND m.run_id=q.run_id) AS model_started,
+    (EXISTS(SELECT 1 FROM oao.model_invocations m WHERE m.organization_id=$1 AND m.project_id=$2 AND m.run_id=q.run_id)
+     OR EXISTS(SELECT 1 FROM oao.product_events e WHERE e.organization_id=$1 AND e.project_id=$2
+       AND e.aggregate_type='run' AND e.aggregate_id=q.run_id AND e.event_kind='model.invocation_started')) AS model_started,
     (SELECT event_kind FROM oao.product_events e WHERE e.organization_id=$1 AND e.project_id=$2
      AND e.aggregate_type='run' AND e.aggregate_id=q.run_id AND e.event_kind ~ '^(model|tool_call|mcp|sandbox|harness)[.]'
      ORDER BY e.aggregate_sequence DESC LIMIT 1) AS last_kind

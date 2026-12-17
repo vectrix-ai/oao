@@ -21,7 +21,9 @@ instance with a publicly reachable HTTPS ingestion endpoint.
    worker. The test bypasses filters and can trigger alerts.
 
 OAO saves the encrypted DSN. Only its fingerprint, version, settings and
-delivery status are returned. Changing filters keeps the connection. Replacing
+delivery status are returned. If you switch projects while a save or disconnect
+is in progress, it applies only to the project where you started it.
+Changing filters keeps the connection. Replacing
 the destination or disconnecting deletes its pending queue and diagnostics.
 An in-flight request may still arrive. Disconnecting leaves previously
 delivered data and any Sentry account authorization in Sentry.
@@ -60,7 +62,9 @@ Search for the `run_id` tag. For a startup failure, check `provider`,
 `operation`, `cause` and the OAO context. For example, `operation:start` with
 HTTP 429 and both `restore_started` and `model_started` false points to the
 provider start request. A failure during backup restore has a different
-operation and group. OAO also reports terminal failures and timeouts when
+operation and group. A recorded model start sets `model_started` to true
+even if a timeout or worker interruption prevented the first response.
+OAO also reports terminal failures and timeouts when
 the runtime returned a failed result without throwing.
 
 OAO groups errors by event type, provider or service, operation and normalized

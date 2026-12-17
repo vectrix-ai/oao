@@ -4203,7 +4203,15 @@ export class DemoConsoleApi implements ConsoleApi {
     return webhook;
   }
 
-  #sentry: SentryStatus["connection"] = null;
+  readonly #sentryConnections = new Map<
+    string,
+    NonNullable<SentryStatus["connection"]>
+  >();
+  get #sentry() {
+    return (
+      this.#sentryConnections.get(this.#urlProjectId ?? PROJECT_ID) ?? null
+    );
+  }
   async getSentry() {
     this.#guard();
     return {
@@ -4217,7 +4225,7 @@ export class DemoConsoleApi implements ConsoleApi {
     const { dsn, environment, eventTypes, minimumLevel } =
       parseSentryInput(input);
     if (!dsn && !this.#sentry) throw new Error("Enter a DSN first.");
-    this.#sentry = {
+    this.#sentryConnections.set(this.#urlProjectId ?? PROJECT_ID, {
       environment,
       eventTypes,
       minimumLevel,
@@ -4226,7 +4234,7 @@ export class DemoConsoleApi implements ConsoleApi {
       lastError: null,
       lastDeliveredAt: this.#sentry?.lastDeliveredAt ?? null,
       destination: null,
-    };
+    });
     return this.getSentry();
   }
   async testSentry() {
@@ -4237,7 +4245,7 @@ export class DemoConsoleApi implements ConsoleApi {
   }
   async disconnectSentry() {
     this.#guard();
-    this.#sentry = null;
+    this.#sentryConnections.delete(this.#urlProjectId ?? PROJECT_ID);
   }
   async startSentryAuthorization(): Promise<never> {
     throw new Error("OAuth is unavailable in demo mode.");

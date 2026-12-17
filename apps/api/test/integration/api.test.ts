@@ -5354,6 +5354,17 @@ test(
                 { sandboxId: randomUUID() },
               ],
             );
+            // The first turn began but timed out before it returned an invocation.
+            await tx.query(
+              "SELECT oao.append_product_event($1,$2,$3,'run',$4,'model.invocation_started',$5,clock_timestamp())",
+              [
+                organizationId,
+                projectId,
+                randomUUID(),
+                runs[2],
+                { turnId: randomUUID() },
+              ],
+            );
             for (const [index, state] of [
               "failed",
               "failed",
@@ -5392,6 +5403,7 @@ test(
             (s) =>
               s.includes("sandbox.failed") &&
               s.includes("http_429") &&
+              s.includes('"model_started":false') &&
               s.includes(runs[0]!),
           ),
         );
@@ -5399,7 +5411,12 @@ test(
           sent.some((s) => s.includes("run.failed") && s.includes(runs[1]!)),
         );
         assert.ok(
-          sent.some((s) => s.includes("run.timed_out") && s.includes(runs[2]!)),
+          sent.some(
+            (s) =>
+              s.includes("run.timed_out") &&
+              s.includes(runs[2]!) &&
+              s.includes('"model_started":true'),
+          ),
         );
         assert.ok(!sent.some((s) => s.includes("ETIMEDOUT")));
         const status = await app.request(path);

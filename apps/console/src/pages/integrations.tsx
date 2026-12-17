@@ -59,8 +59,9 @@ export function SentryCallback() {
 
 export function IntegrationsPage() {
   const api = useApi();
+  const projectId = useUrlProjectId();
   const query = useQuery({
-    queryKey: ["sentry"],
+    queryKey: ["sentry", projectId],
     queryFn: () => api.getSentry(),
     refetchInterval: 10000,
   });
@@ -142,7 +143,12 @@ function SentryPanel({ status }: { status: SentryStatus }) {
     exchange.mutate(input);
   }, [location, exchange, projectId, navigate]);
   const projects = useQuery({
-    queryKey: ["sentry-projects", organization, exchange.submittedAt],
+    queryKey: [
+      "sentry-projects",
+      projectId,
+      organization,
+      exchange.submittedAt,
+    ],
     queryFn: () => api.listSentryProjects(organization),
     enabled: !!organization,
   });
@@ -163,14 +169,14 @@ function SentryPanel({ status }: { status: SentryStatus }) {
       setOrg("");
       setProject("");
       exchange.reset();
-      cache.setQueryData(["sentry"], data);
+      cache.setQueryData(["sentry", projectId], data);
       notify("Sentry settings saved.");
     },
   });
   const test = useMutation({
     mutationFn: () => api.testSentry(),
     onSuccess: ({ eventId }) => {
-      void cache.invalidateQueries({ queryKey: ["sentry"] });
+      void cache.invalidateQueries({ queryKey: ["sentry", projectId] });
       notify(
         eventId === "demo"
           ? "Demo test complete."
@@ -187,7 +193,10 @@ function SentryPanel({ status }: { status: SentryStatus }) {
       setOrg("");
       exchange.reset();
       test.reset();
-      cache.setQueryData(["sentry"], { ...status, connection: null });
+      cache.setQueryData(["sentry", projectId], {
+        ...status,
+        connection: null,
+      });
       notify("Sentry disconnected.");
     },
   });
