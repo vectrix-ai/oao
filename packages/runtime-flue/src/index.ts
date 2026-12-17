@@ -7811,21 +7811,35 @@ export class RuntimeProjection {
         // model turn stopped on length.
         emptyReply = !hadToolCall || lastFinishReason === "length";
       }
-      const settledState = emptyReply ? "failed" : productState;
-      const settlementCode = emptyReply ? "empty_reply" : undefined;
-      if (emptyReply) {
-        redactedReply = "";
-        suggestion = undefined;
-      }
-      await transaction.query(
-        "UPDATE oao.runs SET state=$4 WHERE organization_id=$1 AND project_id=$2 AND id=$3 AND state NOT IN ('completed','failed','cancelled','timed_out')",
+      // Flue has finished, so no tool waiter remains to resume this run.
+      // Decide on the locked row: the broker may have resumed it since our
+      // initial read. Never manufacture a successful approval or tool result.
+      const requestedState = emptyReply ? "failed" : productState;
+      const updated = await transaction.query<{ state: typeof requestedState }>(
+        `UPDATE oao.runs SET state=CASE
+           WHEN $4::oao.run_state='completed' AND state IN ('waiting_for_approval','waiting_for_tool')
+             THEN 'failed'::oao.run_state
+           ELSE $4 END
+         WHERE organization_id=$1 AND project_id=$2 AND id=$3
+           AND state NOT IN ('completed','failed','cancelled','timed_out')
+         RETURNING state`,
         [
           tenant.organizationId,
           tenant.projectId,
           runtimeDispatch.run_id,
-          settledState,
+          requestedState,
         ],
       );
+      const settledState = updated.rows[0]?.state ?? requestedState;
+      const settlementCode = emptyReply
+        ? "empty_reply"
+        : requestedState === "completed" && settledState === "failed"
+          ? "unfinished_tool"
+          : undefined;
+      if (settlementCode) {
+        redactedReply = "";
+        suggestion = undefined;
+      }
       await transaction.query(
         `UPDATE oao.timeline_entries SET completed_at=clock_timestamp(),safe_detail=$4
          WHERE organization_id=$1 AND project_id=$2 AND run_id=$3 AND entry_sequence=1`,
@@ -7833,11 +7847,13 @@ export class RuntimeProjection {
           tenant.organizationId,
           tenant.projectId,
           runtimeDispatch.run_id,
-          emptyReply
+          settlementCode
             ? {
                 status: "failed",
-                code: "empty_reply",
-                message: "The model completed without producing a reply",
+                code: settlementCode,
+                message: emptyReply
+                  ? "The model completed without producing a reply"
+                  : "The agent finished while the run was still waiting for a tool or approval",
               }
             : { status: settledState },
         ],
