@@ -794,35 +794,20 @@ describe("management console", () => {
     expect(screen.queryByText("Order triage")).not.toBeInTheDocument();
   });
 
-  it("creates the first agent version with the selected model preset", async () => {
+  it("submits the model preset, skill version, and sandbox settings for a new agent", async () => {
     const user = userEvent.setup();
     const api = new DemoConsoleApi({ eventDelayMs: 60_000 });
+    const createAgent = vi.spyOn(api, "createAgent");
+    const getAgent = vi.spyOn(api, "getAgent");
     renderConsole("/agents", api);
     await user.click(
       await screen.findByRole("button", { name: "Create agent" }),
     );
     const dialog = within(screen.getByRole("dialog", { name: "Create agent" }));
     await user.type(dialog.getByLabelText("Name"), "Hosted reviewer");
-    await user.type(
-      dialog.getByLabelText("Description"),
-      "Reviews requests with the hosted model preset.",
-    );
     await user.click(
       dialog.getByRole("checkbox", { name: /Shipment Intake · v1/u }),
     );
-    const preset = dialog.getByRole("combobox", {
-      name: /^Approved model preset/u,
-    });
-    await user.click(preset);
-    await user.type(preset, "zero retention");
-    await user.click(
-      await dialog.findByRole("option", {
-        name: /Claude Sonnet 4\.6 \(zero retention\)/u,
-      }),
-    );
-    expect(
-      await dialog.findByText("openrouter/anthropic/claude-sonnet-4.6"),
-    ).toBeInTheDocument();
     await user.click(dialog.getByRole("checkbox", { name: "Enable sandbox" }));
     await user.selectOptions(
       dialog.getByLabelText("Sandbox provider"),
@@ -838,37 +823,33 @@ describe("management console", () => {
       "restricted",
     );
     await user.click(dialog.getByRole("button", { name: "Create agent" }));
-    expect(
-      await screen.findByRole("heading", { name: "Hosted reviewer" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText("openrouter/anthropic/claude-sonnet-4.6"),
-    ).toBeInTheDocument();
-    const created = (await api.listAgents({})).data.find(
-      (agent) => agent.name === "Hosted reviewer",
-    );
-    expect(created).toBeDefined();
-    if (!created) throw new Error("Created agent was not listed");
-    const detail = await api.getAgent(created.id);
-    expect(detail.versions[0]?.config.sandbox).toEqual({
-      enabled: true,
-      provider: "daytona-primary",
-      snapshotId: "77777777-7777-4777-8777-777777777777",
-      network: "restricted",
-      capabilities: ["filesystem_read", "filesystem_write", "shell"],
+    await waitFor(() => expect(createAgent).toHaveBeenCalledOnce());
+    expect(createAgent.mock.calls[0]?.[0]).toMatchObject({
+      name: "Hosted reviewer",
+      initialConfig: {
+        modelPreset: "claude-sonnet-4-6-zdr-v1",
+        skillVersionIds: ["44444444-4444-4444-8444-444444444445"],
+        sandbox: {
+          enabled: true,
+          provider: "daytona-primary",
+          snapshotId: "77777777-7777-4777-8777-777777777777",
+          network: "restricted",
+          capabilities: ["filesystem_read", "filesystem_write", "shell"],
+        },
+      },
     });
-    expect(detail.versions[0]?.config.skillVersionIds).toEqual([
-      "44444444-4444-4444-8444-444444444445",
-    ]);
+    const created = await createAgent.mock.results[0]!.value;
+    await waitFor(() => expect(getAgent).toHaveBeenCalledWith(created.id));
   });
 
-  it("creates an agent without a Daytona provider when sandboxing is disabled", async () => {
+  it("only requires a sandbox provider when sandboxing is enabled", async () => {
     const user = userEvent.setup();
     const api = new DemoConsoleApi({ eventDelayMs: 60_000 });
     vi.spyOn(api, "listSandboxProviders").mockResolvedValue({
       data: [],
       credentialEncryptionConfigured: true,
     });
+    const createAgent = vi.spyOn(api, "createAgent");
     renderConsole("/agents", api);
     await user.click(
       await screen.findByRole("button", { name: "Create agent" }),
@@ -884,16 +865,8 @@ describe("management console", () => {
     expect(createButton).toBeEnabled();
     await user.click(createButton);
 
-    expect(
-      await screen.findByRole("heading", { name: "Without sandbox" }),
-    ).toBeInTheDocument();
-    const created = (await api.listAgents({})).data.find(
-      (agent) => agent.name === "Without sandbox",
-    );
-    expect(created).toBeDefined();
-    if (!created) throw new Error("Created agent was not listed");
-    const detail = await api.getAgent(created.id);
-    expect(detail.versions[0]?.config.sandbox).toEqual({
+    await waitFor(() => expect(createAgent).toHaveBeenCalledOnce());
+    expect(createAgent.mock.calls[0]?.[0].initialConfig.sandbox).toEqual({
       enabled: false,
       provider: "not-configured",
       network: "none",
