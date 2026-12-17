@@ -12,6 +12,7 @@ import { ModelsPage } from "./pages/models";
 import { PendingWorkPage } from "./pages/pending-work";
 import { SessionDetailPage, SessionsPage } from "./pages/sessions";
 import { SkillDetailPage, SkillsPage } from "./pages/skills";
+import { IntegrationsPage, SentryCallback } from "./pages/integrations";
 import { SettingsPage } from "./pages/settings";
 import { StorageBrowserPage } from "./pages/storage-browser";
 import { McpPage } from "./pages/mcp";
@@ -36,6 +37,7 @@ export function ConsoleApp({
     // without a project opens in the project the user last opened.
     <Routes>
       <Route index element={<HomeProjectRedirect />} />
+      <Route path="sentry/callback" element={<SentryCallback />} />
       <Route path=":projectId" element={<ProjectScope />}>
         <Route element={<AppLayout />}>
           <Route index element={<Navigate to="/agents" replace />} />
@@ -54,6 +56,7 @@ export function ConsoleApp({
           <Route path="api-keys" element={<SettingsPage />} />
           <Route path="sandbox-providers" element={<SettingsPage />} />
           <Route path="storage-providers" element={<SettingsPage />} />
+          <Route path="integrations" element={<IntegrationsPage />} />
           <Route path="event-webhooks" element={<SettingsPage />} />
           <Route path="mcp" element={<McpPage />} />
           <Route

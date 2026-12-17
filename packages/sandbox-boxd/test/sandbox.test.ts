@@ -1,5 +1,9 @@
 import test from "node:test";
-import { NotFoundError } from "@boxd-sh/sdk";
+import {
+  AuthenticationError,
+  APIStatusError,
+  NotFoundError,
+} from "@boxd-sh/sdk";
 import assert from "node:assert/strict";
 import type {
   Boxd,
@@ -8,6 +12,7 @@ import type {
   Machines,
 } from "@boxd-sh/sdk";
 import { BOXD_MACHINE_PRESETS } from "@oao/contracts";
+import { observeSandboxStartup } from "@oao/sandbox-core";
 import { BoxdManagedProvider } from "../src/index.js";
 
 const key = "org:project:thread";
@@ -123,6 +128,7 @@ function fixture(
       },
     },
   };
+  const regionApi = { list: async () => regions };
   const provider = new BoxdManagedProvider(
     { apiKey: "test-value", ...(target ? { target } : {}) },
     (options) => {
@@ -130,7 +136,7 @@ function fixture(
       return {
         machines: machines as unknown as Machines,
         snapshots: {} as Boxd["snapshots"],
-        regions: { list: async () => regions } as unknown as Boxd["regions"],
+        regions: regionApi as unknown as Boxd["regions"],
         orgs: {
           list: async () => [{ slug: "dedicated" }],
         } as unknown as Boxd["orgs"],
@@ -141,8 +147,52 @@ function fixture(
       };
     },
   );
-  return { machine, calls, provider, regions, lifecycle, machines };
+  return { machine, calls, provider, regions, lifecycle, machines, regionApi };
 }
+
+test("startup retains boxd region and resume errors before SDK sanitization", async () => {
+  const { provider, machine, machines, regionApi } = fixture();
+  await provider.create({
+    creationKey: key,
+    snapshotId: preset,
+    egress: policy,
+  });
+  machine.status = "suspended";
+  machines.resume = async () => {
+    throw new APIStatusError("private", undefined, { httpStatus: 503 });
+  };
+  const received: string[] = [];
+  const observed = observeSandboxStartup(
+    {
+      async createSandbox() {
+        await provider.findByCreationKey(key, policy, preset);
+        throw new Error("unexpected success");
+      },
+      async persistWorkspace() {},
+    },
+    async (diagnostic) => {
+      received.push(diagnostic.operation + ":" + diagnostic.cause);
+      received.push(String(diagnostic.status));
+    },
+  );
+  await assert.rejects(
+    observed.createSandbox({ id: "test" }),
+    /boxd sandbox operation failed/u,
+  );
+  regionApi.list = async () => {
+    throw new AuthenticationError("private", 16, { httpStatus: 401 });
+  };
+  await assert.rejects(
+    observed.createSandbox({ id: "test" }),
+    /boxd sandbox operation failed/u,
+  );
+  assert.deepEqual(received, [
+    "resume:http_503",
+    "503",
+    "regions.list:AuthenticationError",
+    "401",
+  ]);
+});
 
 test("isolated creation, policy verification and recovery before tools", async () => {
   const { machine, calls, provider } = fixture();

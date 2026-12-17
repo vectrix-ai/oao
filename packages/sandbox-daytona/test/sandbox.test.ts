@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 
 import test from "node:test";
 import type {
+  FailureDiagnostic,
   OrganizationId,
   ProjectId,
   RunId,
@@ -20,6 +21,7 @@ import {
   DaytonaManagedProvider,
   FakeSandboxProvider,
   ManagedSandboxLifecycle,
+  observeSandboxStartup,
   createFakeFlueSandbox,
   daytonaSandboxRecoveryAction,
   safeSandboxToolCommand,
@@ -347,6 +349,54 @@ test("fake sandbox creation, recovery and command results are fenced", async () 
     snapshotId: "00000000-0000-4000-8000-000000000099",
     egress: { mode: "none" as const },
   };
+  for (const operation of ["lookup", "start", "create"]) {
+    const fail = () => {
+      throw Object.assign(new Error("private provider response"), {
+        statusCode: 503,
+        source: "DAYTONA_API",
+      });
+    };
+    const daytona = new DaytonaManagedProvider({ apiKey: "test" }, {
+      async *list() {
+        if (operation === "lookup") fail();
+        if (operation === "start")
+          yield { state: SandboxState.STOPPED, start: fail };
+        if (operation === "create")
+          yield { state: SandboxState.ERROR, recover: fail };
+      },
+      create: fail,
+    } as unknown as Daytona);
+    const failed = new ManagedSandboxLifecycle(repository, daytona);
+    const diagnostics: FailureDiagnostic[] = [];
+    const observed = observeSandboxStartup(
+      {
+        async createSandbox() {
+          await failed.ensure(input);
+          throw new Error("unexpected success");
+        },
+        async persistWorkspace() {},
+      },
+      async (diagnostic) => {
+        diagnostics.push(diagnostic);
+      },
+    );
+    await assert.rejects(
+      observed.createSandbox({ id: "test" }),
+      /Sandbox creation failed/u,
+    );
+    assert.equal(diagnostics.length, 1);
+    assert.equal(diagnostics[0]?.operation, operation);
+    assert.equal(diagnostics[0]?.status, 503);
+    assert.equal(diagnostics[0]?.source, "DAYTONA_API");
+    if (operation === "start")
+      assert.equal(diagnostics[0]?.previousState, "stopped");
+    if (operation === "create")
+      assert.equal(diagnostics[0]?.recoveryCause, "http_503");
+    assert.ok(
+      !JSON.stringify(diagnostics).includes("private provider response"),
+    );
+  }
+  instanceState = "creating";
   const first = await manager.ensure(input);
   const recovered = await manager.ensure(input);
   assert.equal(first.handle.providerRef, recovered.handle.providerRef);

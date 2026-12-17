@@ -1,3 +1,8 @@
+import { runRequest } from "./store.js";
+import { routePath } from "hono/route";
+import { registerSentry } from "./sentry.js";
+import { enqueueProblem, type SentryOAuth } from "@oao/observability-sentry";
+import { safeDiagnostic } from "@oao/domain";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   parseWorkspaceBackupManifest,
@@ -188,6 +193,8 @@ const EMPTY_MODEL_CATALOG: ModelCatalogPort = Object.freeze({
 });
 
 export interface ApiDependencies {
+  readonly sentryOAuth?: SentryOAuth;
+  readonly onSystemError?: (operation: string, error: unknown) => void;
   readonly store: PostgresApiStore;
   readonly auth: RequestAuthenticator;
   readonly webhookAuth?: WebhookAuthenticationAdapter;
@@ -2307,7 +2314,40 @@ export function createApiApp(dependencies: ApiDependencies): Hono<{
     c.header("x-request-id", requestId);
     c.header("x-content-type-options", "nosniff");
     c.header("cache-control", "no-store");
-    await next();
+    const correlation = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu.test(
+      requestId,
+    )
+      ? requestId
+      : randomUUID();
+    if (
+      dependencies.credentialCipher &&
+      !["GET", "HEAD", "OPTIONS"].includes(c.req.method)
+    )
+      await runRequest.run(correlation, next);
+    else await next();
+    if (c.res.status >= 500 && !["/readyz", "/healthz"].includes(c.req.path)) {
+      const actor = c.get("principal");
+      if (actor && dependencies.credentialCipher) {
+        // Use the registered template, never the incoming URL or query.
+        const template = routePath(c, -1);
+        const diagnostic = safeDiagnostic(
+          "api",
+          template && template !== "*" ? template : "request",
+          c.error,
+        );
+        diagnostic.status = c.res.status;
+        if (diagnostic.cause === "unknown" && !diagnostic.frames?.length)
+          diagnostic.cause = "http_" + c.res.status;
+        void enqueueProblem(
+          dependencies.store.pool,
+          actor,
+          "api.internal_error",
+          diagnostic,
+          actor.actingRunId,
+          correlation,
+        );
+      } else dependencies.onSystemError?.("request", c.error);
+    }
   });
 
   app.use("*", async (c, next) => {
@@ -3510,6 +3550,7 @@ export function createApiApp(dependencies: ApiDependencies): Hono<{
   registerModelPresetRoutes(app, dependencies);
   registerMcpRoutes(app, dependencies, mcp);
   registerSandboxProviderRoutes(app, dependencies);
+  registerSentry(app, dependencies, assertProject);
   registerEventWebhookRoutes(app, dependencies);
   registerStorageProviderRoutes(app, dependencies);
   registerSkillRoutes(app, dependencies);

@@ -24,6 +24,8 @@ import {
   type ToolSnapshotStore,
   SandboxPolicyError,
   safeSandboxError,
+  sandboxOperation,
+  sandboxState,
   composeSandboxTools,
   sandboxShell,
   provisionSandboxTools,
@@ -324,8 +326,10 @@ export class BoxdManagedProvider implements FlueSandboxProviderPort {
     this.#run = async (fn) => {
       const sdk = connect(connection);
       try {
-        await assertRegionEnabled(sdk, this.#region);
-        return await fn(sdk.machines, sdk);
+        await sandboxOperation("regions.list", () =>
+          assertRegionEnabled(sdk, this.#region),
+        );
+        return await sandboxOperation("provider", () => fn(sdk.machines, sdk));
       } catch (error) {
         throw safeSandboxError(error, "boxd sandbox operation failed");
       } finally {
@@ -344,9 +348,11 @@ export class BoxdManagedProvider implements FlueSandboxProviderPort {
         // The client is pinned. Passing a list override would let the SDK
         // substitute it for missing region metadata before the wake check.
         (
-          await m.list({
-            labels: { "oao-workspace": identity(key).hash },
-          })
+          await sandboxOperation("lookup", () =>
+            m.list({
+              labels: { "oao-workspace": identity(key).hash },
+            }),
+          )
         ).filter((machine) => machine.status !== "destroyed");
       if (!matches.length) return undefined;
       if (matches.length !== 1)
@@ -377,15 +383,16 @@ export class BoxdManagedProvider implements FlueSandboxProviderPort {
       checkMachine(machine, key, policy, preset, this.#region, snapshot);
       await assertCleanAccount(sdk);
       await requirePrivateProxy(m, machine.id);
+      sandboxState(machine.status);
       switch (machine.status) {
         case "hibernated":
-          await m.wake(machine.id);
+          await sandboxOperation("wake", () => m.wake(machine.id));
           break;
         case "suspended":
-          await m.resume(machine.id);
+          await sandboxOperation("resume", () => m.resume(machine.id));
           break;
         case "stopped":
-          await m.start(machine.id);
+          await sandboxOperation("start", () => m.start(machine.id));
           break;
         case "failed":
           throw new SandboxPolicyError("Failed boxd workspace");
@@ -401,7 +408,9 @@ export class BoxdManagedProvider implements FlueSandboxProviderPort {
     preset: string,
     snapshot?: ToolSnapshot,
   ) {
-    const machine = await m.waitUntilReady(id);
+    const machine = await sandboxOperation("waitUntilReady", () =>
+      m.waitUntilReady(id),
+    );
     checkMachine(machine, key, policy, preset, this.#region, snapshot);
     await m.fs.mkdir(id, ROOT);
     return { providerRef: id, target: this.#region };
@@ -457,26 +466,28 @@ export class BoxdManagedProvider implements FlueSandboxProviderPort {
     return this.#run(async (m, sdk) => {
       await assertCleanAccount(sdk);
       const snapshot = await this.toolSnapshot(sdk, preset);
-      const machine = snapshot
-        ? await m.create({
-            region: this.#region,
-            name,
-            config,
-            labels,
-            isolated: true,
-            fromSnapshot: snapshot.id,
-            snapshotVersion: snapshot.version,
-          })
-        : await m.create({
-            region: this.#region,
-            name,
-            config,
-            spec: Machine.spec()
-              .size(`${preset.cpu}x${preset.memoryGiB}`)
-              .isolated()
-              .label(labels)
-              .egress(...entries),
-          });
+      const machine = await sandboxOperation("create", async () =>
+        snapshot
+          ? await m.create({
+              region: this.#region,
+              name,
+              config,
+              labels,
+              isolated: true,
+              fromSnapshot: snapshot.id,
+              snapshotVersion: snapshot.version,
+            })
+          : await m.create({
+              region: this.#region,
+              name,
+              config,
+              spec: Machine.spec()
+                .size(`${preset.cpu}x${preset.memoryGiB}`)
+                .isolated()
+                .label(labels)
+                .egress(...entries),
+            }),
+      );
       try {
         assertMachineRegion(machine, this.#region);
         if (snapshot) {

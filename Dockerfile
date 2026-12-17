@@ -43,6 +43,8 @@ RUN pnpm install --offline --frozen-lockfile \
 
 FROM node:22.22.2-bookworm-slim AS runtime
 
+ARG OAO_RELEASE
+ENV OAO_RELEASE=${OAO_RELEASE}
 ENV NODE_ENV=production
 COPY --from=sandbox-tools / /opt/oao-sandbox-tools/
 ENV OAO_SANDBOX_TOOLS=/opt/oao-sandbox-tools/tools.tar.gz

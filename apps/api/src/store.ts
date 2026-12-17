@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type {
   AuthorizationAction,
@@ -16,6 +17,8 @@ import type {
 import { withTenantTransaction } from "@oao/db-postgres";
 import { HttpApiError, mapPostgresError } from "./errors.js";
 import type { ListCursor } from "./http.js";
+
+export const runRequest = new AsyncLocalStorage<string>();
 
 export interface ApiKeySecret {
   readonly id: string;
@@ -190,6 +193,7 @@ export class PostgresApiStore {
       action === undefined ? [] : Array.isArray(action) ? action : [action];
     if (actions.some((required) => !isAuthorized(principal, required, tenant)))
       throw new HttpApiError("forbidden", "Principal lacks the required scope");
+    const requestId = runRequest.getStore();
     try {
       return await withTenantTransaction(
         this.pool,
@@ -209,7 +213,7 @@ export class PostgresApiStore {
           }
           return callback(transaction, tenant);
         },
-        options,
+        requestId && !options.snapshot ? { ...options, requestId } : options,
       );
     } catch (error) {
       mapPostgresError(error);

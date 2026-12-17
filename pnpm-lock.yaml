@@ -78,6 +78,9 @@ importers:
       '@oao/models-openrouter':
         specifier: workspace:*
         version: link:../../packages/models-openrouter
+      '@oao/observability-sentry':
+        specifier: workspace:*
+        version: link:../../packages/observability-sentry
       '@oao/provider-credentials':
         specifier: workspace:*
         version: link:../../packages/provider-credentials
@@ -207,6 +210,9 @@ importers:
       '@oao/models-openrouter':
         specifier: workspace:*
         version: link:../../packages/models-openrouter
+      '@oao/observability-sentry':
+        specifier: workspace:*
+        version: link:../../packages/observability-sentry
       '@oao/provider-credentials':
         specifier: workspace:*
         version: link:../../packages/provider-credentials
@@ -387,6 +393,24 @@ importers:
       valibot:
         specifier: 1.6.0
         version: 1.6.0(typescript@5.9.3)
+
+  packages/observability-sentry:
+    dependencies:
+      '@oao/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@oao/db-postgres':
+        specifier: workspace:*
+        version: link:../db-postgres
+      '@oao/domain':
+        specifier: workspace:*
+        version: link:../domain
+      '@oao/event-webhooks':
+        specifier: workspace:*
+        version: link:../event-webhooks
+      '@oao/provider-credentials':
+        specifier: workspace:*
+        version: link:../provider-credentials
 
   packages/provider-credentials: {}
 

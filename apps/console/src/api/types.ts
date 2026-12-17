@@ -1,4 +1,12 @@
 import type {
+  SentryStatus,
+  SentryInput,
+  SentryAuthorization,
+  SentryExchange,
+  SentryChoices,
+  SentryTestResult,
+} from "@oao/contracts";
+import type {
   CostProvenance,
   ManagedAgentOaoTools,
   ModelCatalogEntry,
@@ -971,6 +979,13 @@ export interface ConsoleApi {
     providerId: string,
     input: UpdateSandboxProviderConfigurationInput,
   ): Promise<ProjectSandboxProvider>;
+  getSentry(): Promise<SentryStatus>;
+  saveSentry(input: SentryInput): Promise<SentryStatus>;
+  testSentry(): Promise<SentryTestResult>;
+  disconnectSentry(): Promise<void>;
+  startSentryAuthorization(): Promise<SentryAuthorization>;
+  exchangeSentryCode(input: SentryExchange): Promise<SentryChoices>;
+  listSentryProjects(organization: string): Promise<SentryChoices>;
   listEventWebhooks(): Promise<EventWebhookList>;
   createEventWebhook(input: CreateEventWebhookInput): Promise<EventWebhook>;
   updateEventWebhook(

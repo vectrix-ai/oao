@@ -2999,3 +2999,26 @@ describe("HTTP console adapter", () => {
     expect(updated.capabilities.canCancel).toBe(true);
   });
 });
+it("connects and tests Sentry inside the active project", async () => {
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce(jsonResponse(CONTEXT))
+    .mockResolvedValue(jsonResponse({}));
+  vi.stubGlobal("fetch", fetchMock);
+  const api = new HttpConsoleApi();
+  await api.getSentry();
+  await api.saveSentry({
+    environment: "dev",
+    minimumLevel: "error",
+    eventTypes: null,
+  });
+  await api.testSentry();
+  await api.disconnectSentry();
+  const root = "/v1/projects/" + PROJECT_ID + "/integrations/sentry";
+  expect(fetchMock.mock.calls.slice(1).map((call) => call[0])).toEqual([
+    root,
+    root,
+    root + "/test",
+    root,
+  ]);
+});

@@ -190,7 +190,7 @@ test(
     try {
       await t.test("migration applies cleanly and is idempotent", async () => {
         const first = await migrate(pool);
-        assert.equal(first.applied.length + first.alreadyApplied.length, 79);
+        assert.equal(first.applied.length + first.alreadyApplied.length, 80);
         const second = await migrate(pool);
         assert.deepEqual(second.alreadyApplied, [
           "0001_foundation.sql",
@@ -272,6 +272,7 @@ test(
           "0078_sandbox_retention.sql",
           "0079_sandbox_tool_snapshots.sql",
           "0080_sandbox_tool_snapshot_builds.sql",
+          "0081_observability.sql",
         ]);
         await seed(pool);
       });

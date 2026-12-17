@@ -1,3 +1,11 @@
+import type {
+  SentryStatus,
+  SentryInput,
+  SentryAuthorization,
+  SentryExchange,
+  SentryChoices,
+  SentryTestResult,
+} from "@oao/contracts";
 import { parseSessionVersionResolution } from "@oao/contracts";
 import type {
   AgentDetail,
@@ -2520,6 +2528,35 @@ export class HttpConsoleApi implements ConsoleApi {
       { method: "PUT", body: JSON.stringify(input) },
     );
 
+  getSentry = () => this.#projectRequest<SentryStatus>("/integrations/sentry");
+  saveSentry = (input: SentryInput) =>
+    this.#projectRequest<SentryStatus>("/integrations/sentry", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  testSentry = () =>
+    this.#projectRequest<SentryTestResult>("/integrations/sentry/test", {
+      method: "POST",
+      body: "{}",
+    });
+  disconnectSentry = async () => {
+    await this.#projectRequest("/integrations/sentry", { method: "DELETE" });
+  };
+  startSentryAuthorization = () =>
+    this.#projectRequest<SentryAuthorization>(
+      "/integrations/sentry/oauth/start",
+      { method: "POST" },
+    );
+  exchangeSentryCode = (input: SentryExchange) =>
+    this.#projectRequest<SentryChoices>("/integrations/sentry/oauth/exchange", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  listSentryProjects = (organization: string) =>
+    this.#projectRequest<SentryChoices>(
+      "/integrations/sentry/oauth/projects?organization=" +
+        encodeURIComponent(organization),
+    );
   listEventWebhooks = async (): Promise<EventWebhookList> => {
     const response = await this.#projectRequest<
       CursorPage<EventWebhook> & {

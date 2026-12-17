@@ -86,6 +86,7 @@
           "integrations/files",
           "integrations/codebase",
           "integrations/event-webhooks",
+          "integrations/sentry",
           "integrations/mcp",
           "integrations/oao-mcp-server"
         ]

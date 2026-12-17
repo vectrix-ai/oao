@@ -20,6 +20,8 @@ import {
   composeSandboxTools,
   sandboxShell,
   safeSandboxError,
+  sandboxOperation,
+  sandboxState,
   throwIfAborted,
 } from "@oao/sandbox-core";
 export * from "@oao/sandbox-core";
@@ -238,16 +240,17 @@ export class DaytonaManagedProvider implements FlueSandboxProviderPort {
         orphan = this.wrap(sandbox);
         continue;
       }
+      sandboxState(sandbox.state);
       const action = daytonaSandboxRecoveryAction(sandbox.state);
       if (action === "skip") continue;
       if (action === "recover") {
         try {
-          await sandbox.recover();
+          await sandboxOperation("recover", () => sandbox.recover());
         } catch {
           continue;
         }
       } else if (action === "start") {
-        await sandbox.start();
+        await sandboxOperation("start", () => sandbox.start());
       }
       return this.wrap(sandbox);
     }

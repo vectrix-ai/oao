@@ -35,6 +35,7 @@
     "@oao/mcp-remote": "workspace:*",
     "@oao/mcp-server": "workspace:*",
     "@oao/models-openrouter": "workspace:*",
+    "@oao/observability-sentry": "workspace:*",
     "@oao/provider-credentials": "workspace:*",
     "@oao/sandbox-boxd": "workspace:*",
     "@oao/sandbox-daytona": "workspace:*",

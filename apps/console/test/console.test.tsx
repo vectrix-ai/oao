@@ -17,7 +17,7 @@ import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import { ConsoleApp } from "../src/app";
 import { DemoConsoleApi } from "../src/api/context";
-import type { SessionUsage } from "../src/api/types";
+import type { ConsoleApi, SessionUsage } from "../src/api/types";
 import type { ProductEvent } from "@oao/contracts";
 
 /** Console paths start with the project; this is the demo's home project. */
@@ -6334,4 +6334,76 @@ describe("management console", () => {
       nowSpy.mockRestore();
     }
   });
+});
+it("finishes a Sentry callback in its original project and saves the selected destination", async () => {
+  const user = userEvent.setup();
+  const api: ConsoleApi = new DemoConsoleApi({ eventDelayMs: 60000 });
+  const status = { configured: true, oauthAvailable: true, connection: null };
+  vi.spyOn(api, "getSentry").mockResolvedValue(status);
+  const exchange = vi
+    .spyOn(api, "exchangeSentryCode")
+    .mockResolvedValue({ choices: ["team"] });
+  const projects = vi
+    .spyOn(api, "listSentryProjects")
+    .mockResolvedValue({ choices: ["agents"] });
+  const save = vi.spyOn(api, "saveSentry").mockResolvedValue(status);
+  sessionStorage.setItem(
+    "oao.sentry.authorization.state1",
+    DEMO_PROJECT.slice(1),
+  );
+  render(
+    <MemoryRouter
+      initialEntries={["/sentry/callback?state=state1&code=test-code"]}
+    >
+      <ConsoleApp api={api} />
+    </MemoryRouter>,
+  );
+  await user.selectOptions(
+    await screen.findByLabelText("Sentry organization"),
+    "team",
+  );
+  expect(exchange).toHaveBeenCalledExactlyOnceWith({
+    state: "state1",
+    code: "test-code",
+  });
+  expect(sessionStorage.getItem("oao.sentry.authorization.state1")).toBeNull();
+  const option = await screen.findByRole("option", { name: "agents" });
+  expect(projects).toHaveBeenCalledWith("team");
+  await user.selectOptions(screen.getByLabelText("Sentry project"), option);
+  await user.click(screen.getByRole("button", { name: "Save connection" }));
+  await waitFor(() =>
+    expect(save).toHaveBeenCalledWith({
+      destination: { organization: "team", project: "agents" },
+      environment: "production",
+      minimumLevel: "error",
+      eventTypes: null,
+    }),
+  );
+});
+
+it("connects a Sentry DSN and lets an admin filter, test and disconnect it", async () => {
+  const user = userEvent.setup();
+  const api = new DemoConsoleApi({ eventDelayMs: 60000 });
+  const { queryClient } = renderConsole("/integrations", api);
+  const secret = "https://fakepublickey@ingest.example.org/1";
+  await user.type(await screen.findByLabelText("Sentry DSN"), secret);
+  await user.click(screen.getByRole("checkbox", { name: /All event types/u }));
+  await user.click(screen.getByRole("checkbox", { name: /sandbox\.\*/u }));
+  vi.spyOn(api, "getSentry").mockRejectedValueOnce(new Error("offline"));
+  await act(() => queryClient.refetchQueries({ queryKey: ["sentry"] }));
+  await screen.findByText(/Couldn’t refresh Sentry status/u);
+  expect(screen.getByLabelText("Sentry DSN")).toHaveValue(secret);
+  await user.click(screen.getByRole("button", { name: "Save connection" }));
+  await screen.findByText("Connected");
+  expect(JSON.stringify(await api.getSentry())).not.toContain(secret);
+  expect((await api.getSentry()).connection?.eventTypes).toEqual(["sandbox.*"]);
+  await user.click(screen.getByRole("button", { name: "Send test event" }));
+  await screen.findByText("Demo test complete.");
+  await user.click(screen.getByRole("button", { name: "Disconnect" }));
+  await user.click(
+    within(screen.getByRole("dialog")).getByRole("button", {
+      name: "Disconnect",
+    }),
+  );
+  await screen.findByText("Disconnected");
 });

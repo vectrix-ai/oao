@@ -15,6 +15,9 @@ import {
   mcpResourceDestination,
   parseConfigurationBackup,
   parseConfigurationRestoreInput,
+  parseSentryInput,
+  type SentryStatus,
+  type SentryInput,
   parseCreateEventWebhookInput,
   parseRotateEventWebhookCredentialInput,
   parseUpdateEventWebhookInput,
@@ -4200,6 +4203,51 @@ export class DemoConsoleApi implements ConsoleApi {
     return webhook;
   }
 
+  #sentry: SentryStatus["connection"] = null;
+  async getSentry() {
+    this.#guard();
+    return {
+      configured: true,
+      oauthAvailable: false,
+      connection: this.#sentry,
+    };
+  }
+  async saveSentry(input: SentryInput) {
+    this.#guard();
+    const { dsn, environment, eventTypes, minimumLevel } =
+      parseSentryInput(input);
+    if (!dsn && !this.#sentry) throw new Error("Enter a DSN first.");
+    this.#sentry = {
+      environment,
+      eventTypes,
+      minimumLevel,
+      version: (this.#sentry?.version ?? 0) + (dsn ? 1 : 0),
+      fingerprint: "demo",
+      lastError: null,
+      lastDeliveredAt: this.#sentry?.lastDeliveredAt ?? null,
+      destination: null,
+    };
+    return this.getSentry();
+  }
+  async testSentry() {
+    this.#guard();
+    if (!this.#sentry) throw new Error("Connect Sentry first.");
+    this.#sentry.lastDeliveredAt = new Date().toISOString();
+    return { eventId: "demo" };
+  }
+  async disconnectSentry() {
+    this.#guard();
+    this.#sentry = null;
+  }
+  async startSentryAuthorization(): Promise<never> {
+    throw new Error("OAuth is unavailable in demo mode.");
+  }
+  async exchangeSentryCode(): Promise<never> {
+    return this.startSentryAuthorization();
+  }
+  async listSentryProjects(): Promise<never> {
+    return this.startSentryAuthorization();
+  }
   async listEventWebhooks(): Promise<EventWebhookList> {
     this.#guard();
     return {

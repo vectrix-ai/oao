@@ -1018,3 +1018,13 @@ export interface ProjectEventStreamOptions extends RequestOptions {
   readonly reconnect?: boolean;
   readonly reconnectDelayMs?: number;
 }
+export type {
+  SentryStatus,
+  SentryInput,
+  SentryAuthorization,
+  SentryExchange,
+  SentryChoices,
+  SentryTestResult,
+  ObservabilityType,
+  ObservabilityLevel,
+} from "@oao/contracts";

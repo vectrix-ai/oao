@@ -94,6 +94,17 @@ export function createRoutes(apiPrefix = "/v1") {
       `${project(projectId)}/model-providers/${segment(providerId)}`,
     modelProviderCredential: (projectId: string, providerId: string) =>
       `${project(projectId)}/model-providers/${segment(providerId)}/credential`,
+    sentry: (projectId: string) => project(projectId) + "/integrations/sentry",
+    sentryTest: (projectId: string) =>
+      project(projectId) + "/integrations/sentry/test",
+    sentryAuthorization: (projectId: string) =>
+      project(projectId) + "/integrations/sentry/oauth/start",
+    sentryExchange: (projectId: string) =>
+      project(projectId) + "/integrations/sentry/oauth/exchange",
+    sentryProjects: (projectId: string, organization: string) =>
+      project(projectId) +
+      "/integrations/sentry/oauth/projects?organization=" +
+      segment(organization),
     eventWebhooks: (projectId: string) =>
       `${project(projectId)}/event-webhooks`,
     eventWebhook: (projectId: string, webhookId: string) =>

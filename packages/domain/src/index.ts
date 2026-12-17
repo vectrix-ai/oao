@@ -560,3 +560,42 @@ export {
   type ModelPriceTier,
   type ModelUsageCounts,
 } from "./model-pricing.js";
+
+export interface FailureDiagnostic {
+  stage: string;
+  operation: string;
+  cause: string;
+  frames?: { filename: string; lineno: number; colno: number }[];
+  provider?: string;
+  previousState?: string;
+  elapsedMs?: number;
+  status?: number;
+  sandboxId?: string;
+  recoveryCause?: string;
+  restoreStarted?: boolean;
+  source?: string;
+}
+export interface Observation {
+  id: string;
+  type: string;
+  level: "debug" | "info" | "warning" | "error" | "fatal";
+  service: "api" | "runtime-worker";
+  timestamp: Date;
+  organizationId?: string;
+  projectId?: string;
+  runId?: string;
+  sessionId?: string;
+  threadId?: string;
+  agentVersionId?: string;
+  requestId?: string;
+  outcome?: string;
+  modelStarted?: boolean;
+  diagnostic?: FailureDiagnostic;
+}
+export interface ObservabilityPlugin {
+  deliver(
+    event: Observation,
+  ): Promise<{ status: number; retryAfterMs?: number }>;
+}
+
+export { safeDiagnostic } from "./diagnostic.js";

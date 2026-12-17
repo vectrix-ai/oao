@@ -1666,3 +1666,48 @@ test("client submits runs with delivery modes and sends mid-run steering message
     cancelPendingApprovals: false,
   });
 });
+test("Sentry client scopes settings, authorization and test delivery by project", async () => {
+  const calls: Request[] = [];
+  const client = new OaoClient({
+    baseUrl: "https://example.org",
+    fetch: async (input, init) => {
+      calls.push(new Request(input, init));
+      return Response.json({});
+    },
+  });
+  const options = { idempotencyKey: "test" };
+  await client.getSentry("one");
+  await client.saveSentry(
+    "one",
+    {
+      environment: "dev",
+      minimumLevel: "error",
+      eventTypes: null,
+      dsn: "https://fakepublickey@ingest.example.org/2",
+    },
+    options,
+  );
+  await client.startSentryAuthorization("one");
+  await client.exchangeSentryCode("one", { code: "sample", state: "state" });
+  await client.listSentryProjects("one", "org");
+  await client.testSentry("one", options);
+  await client.disconnectSentry("one", options);
+  assert.deepEqual(
+    calls.map((r) => r.method + " " + r.url.split("/integrations/sentry")[1]),
+    [
+      "GET ",
+      "POST ",
+      "POST /oauth/start",
+      "POST /oauth/exchange",
+      "GET /oauth/projects?organization=org",
+      "POST /test",
+      "DELETE ",
+    ],
+  );
+  assert.ok(
+    calls.every(
+      (r) =>
+        r.url.includes("/v1/projects/one/") && !r.url.includes("fakepublickey"),
+    ),
+  );
+});
