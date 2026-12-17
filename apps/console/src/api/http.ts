@@ -965,11 +965,15 @@ function sessionDetail(
     const entry = record(item);
     const type = text(entry.entryType, "runtime event");
     const detail = record(entry.safeDetail);
+    const kind =
+      type === "run" && detail.status === "failed"
+        ? "error"
+        : timelineKind(type);
     const completedAt = entry.completedAt;
     return {
       id: `${text(entry.runId, latestRunId)}:timeline:${text(entry.entrySequence, String(index))}`,
-      kind: timelineKind(type),
-      source: TRANSCRIPT_KINDS.has(timelineKind(type)) ? "activity" : "runtime",
+      kind,
+      source: TRANSCRIPT_KINDS.has(kind) ? "activity" : "runtime",
       title: type.replaceAll("_", " "),
       summary: text(
         detail.summary ?? detail.message ?? detail.model ?? detail.status,
@@ -977,12 +981,7 @@ function sessionDetail(
       ),
       createdAt: text(entry.startedAt, summary.createdAt),
       durationMs: durationMs(entry.startedAt, completedAt),
-      status:
-        timelineKind(type) === "error"
-          ? "error"
-          : completedAt
-            ? "success"
-            : "pending",
+      status: kind === "error" ? "error" : completedAt ? "success" : "pending",
       payload: safePayload(detail),
     };
   });

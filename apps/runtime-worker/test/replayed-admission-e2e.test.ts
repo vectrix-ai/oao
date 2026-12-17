@@ -17,6 +17,7 @@ import {
   fauxAssistantMessage,
   type FauxResponseStep,
 } from "@oao/models-openrouter";
+import { PostgresToolBroker } from "@oao/tool-broker";
 import { startRuntimeWorker, type RuntimeWorkerHandle } from "../src/main.js";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -336,6 +337,62 @@ test(
     });
     await seedBase(admin);
 
+    for (const approval of ["always", "never"] as const) {
+      const waiting =
+        approval === "always" ? "waiting_for_approval" : "waiting_for_tool";
+      await t.test(
+        `a finished submission cannot complete a run still in ${waiting}`,
+        async () => {
+          const chat = await seedChat(admin, waiting);
+          const runId = await seedRun(admin, chat, "hold this run");
+          await worker.orchestrator.handleWake(admitJob(runId));
+          await waitUntil("the run to reach the model", async () =>
+            held.length > 0 ? true : undefined,
+          );
+          // Leave the durable tool call behind without a live tool waiter, then
+          // let Flue finish successfully before the broker can resume the run.
+          const broker = new PostgresToolBroker(worker.pool, {
+            servicePrincipalId: service,
+          });
+          const toolId = await broker.publishCaller({
+            ...tenant,
+            runId,
+            flueToolCallId: "stranded",
+            toolName: "caller.approved",
+            approval,
+            safeArguments: {},
+          });
+          assert.equal(await runState(admin, runId), waiting);
+          held.shift()?.();
+          assert.equal(await waitSettled(admin, runId), "failed");
+          const result = await admin.query(
+            `SELECT a.status, c.stage, d.state AS dispatch, e.public_payload AS event
+             FROM oao.tool_calls c
+             LEFT JOIN oao.approvals a ON (a.organization_id,a.project_id,a.tool_call_id)=(c.organization_id,c.project_id,c.id)
+             JOIN oao.runtime_dispatches d ON (d.organization_id,d.project_id,d.run_id)=(c.organization_id,c.project_id,c.run_id)
+             JOIN oao.product_events e ON (e.organization_id,e.project_id,e.aggregate_id)=(c.organization_id,c.project_id,c.run_id)
+            WHERE c.id=$1 AND e.event_kind='run.state_changed'
+              AND e.public_payload->>'state' IN ('completed','failed')`,
+            [toolId],
+          );
+          assert.deepEqual(result.rows, [
+            {
+              status: approval === "always" ? "expired" : null,
+              stage: approval === "always" ? "approval_expired" : "cancelled",
+              dispatch: "settled",
+              event: { state: "failed", code: "unfinished_tool" },
+            },
+          ]);
+          const reply = await admin.query(
+            "SELECT 1 FROM oao.messages WHERE run_id=$1 AND role='assistant'",
+            [runId],
+          );
+          assert.equal(reply.rowCount, 0);
+          const next = await seedRun(admin, chat);
+          assert.equal(await admitAndSettle(worker, admin, next), "completed");
+        },
+      );
+    }
     await t.test(
       "replaying a settled run's admission leaves the chat ready",
       async () => {

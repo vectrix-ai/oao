@@ -110,6 +110,20 @@ normal tool-only completion, or after a final `length` stop), or a pre-dispatch
 code such as `model_preset_unavailable`, `skill_package_unavailable`, or
 `run_file_storage_unavailable`.
 
+## Unfinished tool calls
+
+If the runtime finishes successfully while the run is still in
+`waiting_for_approval` or `waiting_for_tool`, OAO marks the run as `failed`
+with `code: "unfinished_tool"` on the terminal `run.state_changed` event and
+the run timeline. OAO discards the final reply, expires pending approvals,
+cancels outstanding tool calls, and releases the chat for the next run.
+
+This also applies when a worker recovers a finished submission after a restart.
+A live run waiting for a decision keeps its normal approval deadline.
+In the console, open the failed run in the session’s **Debug** tab to see
+the error code. Check whether the tool already performed its action before
+retrying.
+
 ## Prompt suggestion events
 
 An agent version with

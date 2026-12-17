@@ -1518,6 +1518,36 @@ describe("HTTP console adapter", () => {
     });
   });
 
+  it("shows a failed run as an error even when it has an end time", async () => {
+    const id = "77777777-7777-4777-8777-777777777777";
+    const createdAt = "2026-08-20T19:21:48.150Z";
+    const session = {
+      id,
+      status: "failed",
+      createdAt,
+      timeline: [
+        {
+          entryType: "run",
+          entrySequence: 1,
+          startedAt: createdAt,
+          completedAt: "2026-08-20T19:21:49.000Z",
+          safeDetail: { status: "failed", code: "unfinished_tool" },
+        },
+      ],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponse(CONTEXT))
+        .mockResolvedValueOnce(jsonResponse(session)),
+    );
+    const detail = await new HttpConsoleApi().getSession(id);
+    expect(detail.events).toContainEqual(
+      expect.objectContaining({ title: "run", kind: "error", status: "error" }),
+    );
+  });
+
   it("maps reasoning and full sandbox calls into transcript activity", async () => {
     const createdAt = "2026-08-20T19:21:48.150Z";
     const session = {
