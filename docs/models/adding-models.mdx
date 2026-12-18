@@ -293,8 +293,12 @@ and that `OAO_CREDENTIAL_ENCRYPTION_KEY` is configured on the runtime worker.
 
 ## Bundled model catalog
 
-The runtime uses pi-ai 1.8.0 and Flue 2.3.1:
+The runtime uses pi-ai 1.10.0 and Flue 2.3.1:
 
+- pi-ai 1.9 adds optional model rank/label metadata and the Google AI Ultra
+  provider on the `google-interactions` API; OAO does not register that OAuth provider.
+  Version 1.10 adds GPT-6.3 Astra and an Anthropic OAuth tool-name option, and
+  fixes Qwen thinking toggles. OpenRouter routing is unchanged.
 - Provider fixes preserve reasoning signatures, retry Google malformed
   responses and gateway stream failures, and narrow OpenRouter empty-stop
   retries to malformed responses.
