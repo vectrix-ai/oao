@@ -5815,6 +5815,66 @@ describe("management console", () => {
     expect(await screen.findByText("Version 4")).toBeInTheDocument();
   });
 
+  it("shows and searches model providers in the Approved model preset picker", async () => {
+    const api = new DemoConsoleApi({ eventDelayMs: 60_000 });
+    const user = userEvent.setup();
+    const providers = await api.listModelProviders();
+    const anthropicProvider = providers.find(
+      (provider) => provider.key === "anthropic-primary",
+    )!;
+    const secondAnthropic = await api.createModelProvider({
+      key: "anthropic-eu",
+      displayName: "Anthropic EU",
+      providerType: "anthropic",
+      apiKey: "sk-ant-eu-demo-credential",
+    });
+    await api.createModelPreset({
+      key: "claude-sonnet-5-direct-v1",
+      displayName: "Claude Sonnet 5",
+      providerId: anthropicProvider.id,
+      model: "anthropic/claude-sonnet-5",
+      routing: {},
+    });
+    await api.createModelPreset({
+      key: "claude-sonnet-5-eu-v1",
+      displayName: "Claude Sonnet 5",
+      providerId: secondAnthropic.id,
+      model: "anthropic/claude-sonnet-5",
+      routing: {},
+    });
+
+    renderConsole("/agents/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", api);
+    const picker = await screen.findByRole("combobox", {
+      name: /^Approved model preset/u,
+    });
+    await user.click(picker);
+    expect(
+      await screen.findByRole("option", {
+        name: /Claude Sonnet 4\.6 \(zero retention\).*OpenRouter primary · openrouter/u,
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("option", {
+        name: /Claude Sonnet 5.*claude-sonnet-5-direct-v1.*Anthropic primary · anthropic/u,
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("option", {
+        name: /Claude Sonnet 5.*claude-sonnet-5-eu-v1.*Anthropic EU · anthropic/u,
+      }),
+    ).toBeInTheDocument();
+
+    await user.type(picker, "Anthropic EU");
+    const euOption = await screen.findByRole("option", {
+      name: /Claude Sonnet 5.*Anthropic EU · anthropic/u,
+    });
+    expect(
+      screen.queryByRole("option", { name: /Anthropic primary · anthropic/u }),
+    ).not.toBeInTheDocument();
+    await user.click(euOption);
+    expect(await screen.findByText("Anthropic EU · anthropic")).toBeVisible();
+  });
+
   it("edits and publishes a bounded model turn limit without changing older versions", async () => {
     const api = new DemoConsoleApi({ eventDelayMs: 60_000 });
     const user = userEvent.setup();

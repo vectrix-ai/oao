@@ -376,7 +376,11 @@
   white-space: nowrap;
 }
 .combo-opt-hint {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 11px;
   color: var(--text-2);
   white-space: nowrap;

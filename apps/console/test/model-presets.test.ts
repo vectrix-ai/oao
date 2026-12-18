@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
+import type { ModelPreset, ProjectModelProvider } from "../src/api/types";
 import {
   MODEL_PRESET_KEY_PATTERN,
   describeLimits,
+  describePresetProvider,
   limitsFormFromValues,
   limitsFromForm,
   suggestPresetKey,
@@ -115,5 +117,64 @@ describe("preset limits form", () => {
     ).toBe(
       "model's context window · model's output limit · 400,000 char cached prefix (default) · 24 hour cache",
     );
+  });
+});
+
+describe("describePresetProvider", () => {
+  const provider: ProjectModelProvider = {
+    id: "provider-1",
+    organizationId: "org-1",
+    key: "anthropic-eu",
+    displayName: "Anthropic EU",
+    providerType: "anthropic",
+    credentialConfigured: true,
+    credentialFingerprint: "abc123",
+    credentialVersion: 1,
+    createdByPrincipalId: "principal-1",
+    createdAt: "2026-08-18T11:00:00.000Z",
+    updatedAt: "2026-08-18T11:00:00.000Z",
+  };
+
+  const basePreset: ModelPreset = {
+    id: "preset-1",
+    organizationId: "org-1",
+    projectId: "proj-1",
+    key: "claude-sonnet-4-6-v1",
+    displayName: "Claude Sonnet 4.6",
+    origin: "project",
+    providerId: provider.id,
+    providerType: "anthropic",
+    model: "anthropic/claude-sonnet-4-6",
+    routing: {},
+    settings: null,
+    hosted: true,
+    available: true,
+    createdByPrincipalId: "principal-1",
+    createdAt: "2026-08-18T11:05:00.000Z",
+  };
+
+  it("formats the resolved provider connection name and type", () => {
+    expect(
+      describePresetProvider(basePreset, new Map([[provider.id, provider]])),
+    ).toBe("Anthropic EU · anthropic");
+  });
+
+  it("falls back to providerType when the connection is not in the loaded list", () => {
+    expect(describePresetProvider(basePreset, new Map())).toBe("anthropic");
+  });
+
+  it("returns null for deployment presets", () => {
+    expect(
+      describePresetProvider(
+        {
+          ...basePreset,
+          id: null,
+          origin: "deployment",
+          providerId: null,
+          providerType: null,
+        },
+        new Map([[provider.id, provider]]),
+      ),
+    ).toBeNull();
   });
 });
