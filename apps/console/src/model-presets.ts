@@ -7,6 +7,7 @@ import type {
   ModelPresetPrice,
   ModelPriceRates,
   ModelRoutingPolicy,
+  ProjectModelProvider,
   PromptCacheTtl,
 } from "./api/types";
 
@@ -34,6 +35,19 @@ export function describeRouting(routing: ModelRoutingPolicy): string {
   if (routing.maxCompletionPriceUsdPerMillion !== undefined)
     parts.push(`completion ≤ $${routing.maxCompletionPriceUsdPerMillion}/M`);
   return parts.length === 0 ? "Provider defaults" : parts.join(" · ");
+}
+
+/** Short provider connection label for one preset, or null for deployment presets. */
+export function describePresetProvider(
+  preset: ModelPreset,
+  providersById: ReadonlyMap<string, ProjectModelProvider>,
+): string | null {
+  if (preset.origin === "deployment") return null;
+  const provider = preset.providerId
+    ? providersById.get(preset.providerId)
+    : undefined;
+  if (provider) return `${provider.displayName} · ${provider.providerType}`;
+  return preset.providerType;
 }
 
 /** Deployment routing remains operator-managed and is not fully public. */

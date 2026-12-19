@@ -28,6 +28,7 @@ import type {
   AgentVersionConfig,
   HarnessOperationDefinition,
   ModelPreset,
+  ProjectModelProvider,
   ProjectSandboxProvider,
   SandboxSnapshotEntry,
   SkillSummary,
@@ -35,7 +36,10 @@ import type {
   McpCredentialPolicy,
   McpToolset,
 } from "../api/types";
-import { describePresetRouting } from "../model-presets";
+import {
+  describePresetProvider,
+  describePresetRouting,
+} from "../model-presets";
 import {
   OaoToolGrantFields,
   defaultOaoToolGrant,
@@ -198,19 +202,40 @@ const sandboxCapabilityOptions = [
  */
 function presetOptions(
   presets: readonly ModelPreset[],
+  providers: readonly ProjectModelProvider[],
 ): readonly ComboboxOption[] {
-  return presets.map((preset) => ({
-    value: preset.key,
-    label: preset.displayName,
-    description: preset.key,
-    keywords: preset.model,
-    hint: preset.available
-      ? preset.origin === "deployment"
+  const providersById = new Map(
+    providers.map((provider) => [provider.id, provider]),
+  );
+  return presets.map((preset) => {
+    const provider = preset.providerId
+      ? providersById.get(preset.providerId)
+      : undefined;
+    const providerLabel = describePresetProvider(preset, providersById);
+    const sourceLabel =
+      preset.origin === "deployment"
         ? "deployment"
-        : "project"
-      : "unavailable",
-    ...(preset.available ? {} : { disabled: true }),
-  }));
+        : (providerLabel ?? "project");
+    return {
+      value: preset.key,
+      label: preset.displayName,
+      description: preset.key,
+      keywords: [
+        preset.model,
+        provider?.displayName,
+        provider?.key,
+        preset.providerType,
+      ]
+        .filter(Boolean)
+        .join(" "),
+      hint: preset.available
+        ? sourceLabel
+        : providerLabel
+          ? `${providerLabel} · unavailable`
+          : "unavailable",
+      ...(preset.available ? {} : { disabled: true }),
+    };
+  });
 }
 
 function snapshotLabel(snapshot: SandboxSnapshotEntry): string {
@@ -458,10 +483,26 @@ function DelegatePickerDialog({
 }
 
 /** One line of preset facts under the picker; the name is already in the field. */
-function PresetMeta({ preset }: { readonly preset: ModelPreset }) {
+function PresetMeta({
+  preset,
+  providers,
+}: {
+  readonly preset: ModelPreset;
+  readonly providers: readonly ProjectModelProvider[];
+}) {
+  const providerLabel = describePresetProvider(
+    preset,
+    new Map(providers.map((provider) => [provider.id, provider])),
+  );
   return (
     <p className="preset-meta">
       <code>{preset.model}</code>
+      {providerLabel ? (
+        <>
+          <span aria-hidden="true">·</span>
+          <span>{providerLabel}</span>
+        </>
+      ) : null}
       <span aria-hidden="true">·</span>
       <span>
         {preset.origin === "deployment"
@@ -524,6 +565,10 @@ export function AgentsPage() {
   const modelPresets = useQuery({
     queryKey: ["model-presets"],
     queryFn: () => api.listModelPresets(),
+  });
+  const modelProviders = useQuery({
+    queryKey: ["model-providers"],
+    queryFn: () => api.listModelProviders(),
   });
   const sandboxProviders = useQuery({
     queryKey: ["sandbox-providers"],
@@ -736,6 +781,7 @@ export function AgentsPage() {
           modelPresets={modelPresets.data?.data ?? []}
           modelPresetsPending={modelPresets.isPending}
           modelPresetsError={modelPresets.error}
+          modelProviders={modelProviders.data ?? []}
           sandboxProviders={sandboxProviders.data?.data ?? []}
           sandboxProvidersPending={sandboxProviders.isPending}
           sandboxProvidersError={sandboxProviders.error}
@@ -781,6 +827,7 @@ function CreateAgentDialog({
   modelPresets,
   modelPresetsPending,
   modelPresetsError,
+  modelProviders,
   sandboxProviders,
   sandboxProvidersPending,
   sandboxProvidersError,
@@ -793,6 +840,7 @@ function CreateAgentDialog({
   readonly modelPresets: readonly ModelPreset[];
   readonly modelPresetsPending: boolean;
   readonly modelPresetsError: Error | null;
+  readonly modelProviders: readonly ProjectModelProvider[];
   readonly sandboxProviders: readonly ProjectSandboxProvider[];
   readonly sandboxProvidersPending: boolean;
   readonly sandboxProvidersError: Error | null;
@@ -944,7 +992,7 @@ function CreateAgentDialog({
           label="Approved model preset"
           name="modelPreset"
           value={modelPreset}
-          options={presetOptions(modelPresets)}
+          options={presetOptions(modelPresets, modelProviders)}
           onChange={setModelPreset}
           disabled={
             pending || modelPresetsPending || Boolean(modelPresetsError)
@@ -958,7 +1006,7 @@ function CreateAgentDialog({
         />
       </Field>
       {selectedPreset && !modelPresetsError ? (
-        <PresetMeta preset={selectedPreset} />
+        <PresetMeta preset={selectedPreset} providers={modelProviders} />
       ) : (
         <Alert
           tone={modelPresetsError ? "danger" : "info"}
@@ -1143,6 +1191,10 @@ export function AgentDetailPage() {
     queryKey: ["model-presets"],
     queryFn: () => api.listModelPresets(),
   });
+  const modelProviders = useQuery({
+    queryKey: ["model-providers"],
+    queryFn: () => api.listModelProviders(),
+  });
   const sandboxProviders = useQuery({
     queryKey: ["sandbox-providers"],
     queryFn: () => api.listSandboxProviders(),
@@ -1210,6 +1262,7 @@ export function AgentDetailPage() {
       onDelete={() => remove.mutate()}
       onDeleteReset={() => remove.reset()}
       modelPresets={modelPresets.data?.data ?? []}
+      modelProviders={modelProviders.data ?? []}
       sandboxProviders={sandboxProviders.data?.data ?? []}
       sandboxProvidersError={sandboxProviders.error}
       skills={skills.data ?? []}
@@ -1233,6 +1286,7 @@ function AgentEditor({
   onDelete,
   onDeleteReset,
   modelPresets,
+  modelProviders,
   sandboxProviders,
   sandboxProvidersError,
   skills,
@@ -1250,6 +1304,7 @@ function AgentEditor({
   readonly onDelete: () => void;
   readonly onDeleteReset: () => void;
   readonly modelPresets: readonly ModelPreset[];
+  readonly modelProviders: readonly ProjectModelProvider[];
   readonly sandboxProviders: readonly ProjectSandboxProvider[];
   readonly sandboxProvidersError: Error | null;
   readonly skills: readonly SkillSummary[];
@@ -1708,7 +1763,7 @@ function AgentEditor({
               <Combobox
                 label="Approved model preset"
                 value={modelPreset}
-                options={presetOptions(modelPresets)}
+                options={presetOptions(modelPresets, modelProviders)}
                 onChange={setModelPreset}
                 disabled={!isLatest}
                 emptyMessage="No approved preset matches this search"
@@ -1716,7 +1771,7 @@ function AgentEditor({
               />
             </Field>
             {selectedPreset ? (
-              <PresetMeta preset={selectedPreset} />
+              <PresetMeta preset={selectedPreset} providers={modelProviders} />
             ) : (
               <Alert tone="info" role="status">
                 <strong>Select an approved model preset</strong>
