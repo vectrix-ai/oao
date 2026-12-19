@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.27.0](https://github.com/vectrix-ai/oao/compare/v0.26.0...v0.27.0) (2026-12-19)
+
+
+### Features
+
+* **console:** show model providers in Approved model preset picker (VEC-2886) ([#110](https://github.com/vectrix-ai/oao/issues/110)) ([6143339](https://github.com/vectrix-ai/oao/commit/6143339cabb95d2152b5f7a5929d980d9c145188))
+
+
+### Tests
+
+* **console:** verify agent creation without waiting for navigation ([#108](https://github.com/vectrix-ai/oao/issues/108)) ([0828d7e](https://github.com/vectrix-ai/oao/commit/0828d7e4b73038f95dd1e845910ba83da953ba4b))
+
 ## [0.26.0](https://github.com/vectrix-ai/oao/compare/v0.25.0...v0.26.0) (2026-12-17)
 
 
