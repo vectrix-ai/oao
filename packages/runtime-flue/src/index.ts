@@ -162,7 +162,7 @@ export const FLUE_PACKAGE_VERSIONS = Object.freeze({
   runtime: "2.3.1",
   postgres: "2.3.1",
   opentelemetry: "2.3.1",
-  piAi: "1.8.0",
+  piAi: "1.10.0",
 });
 
 import {
