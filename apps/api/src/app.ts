@@ -1,3 +1,5 @@
+import { FILE_REFERENCE_ID, FILE_DELIVERY_HEADER } from "@oao/contracts";
+import { downloadFileReference } from "@oao/db-postgres";
 import { runRequest } from "./store.js";
 import { routePath } from "hono/route";
 import { registerSentry } from "./sentry.js";
@@ -2680,6 +2682,30 @@ export function createApiApp(dependencies: ApiDependencies): Hono<{
       authConfiguration.cookieSecure,
     );
     return c.json({ projectId });
+  });
+
+  // Server-to-server MCP transport. User sessions and API keys cannot
+  // redeem a reference, even if they can read the entire workspace backup.
+  app.get("/mcp/file-references/:fileId/content", async (c) => {
+    const token = c.req.header(FILE_DELIVERY_HEADER);
+    const fileId = c.req.param("fileId");
+    if (!token || !/^[a-f0-9]{64}$/u.test(token))
+      throw new HttpApiError(
+        "unauthenticated",
+        "An MCP file delivery credential is required",
+      );
+    const bytes = FILE_REFERENCE_ID.test(fileId)
+      ? await downloadFileReference(dependencies.store.pool, fileId, token)
+      : undefined;
+    if (!bytes)
+      throw new HttpApiError(
+        "not_found",
+        "File unavailable. Register it again and retry the tool call.",
+      );
+    return c.body(new Uint8Array(bytes), 200, {
+      "content-type": "application/octet-stream",
+      "content-disposition": "attachment",
+    });
   });
 
   app.use("/v1/projects/*", authenticate);

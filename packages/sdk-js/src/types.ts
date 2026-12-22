@@ -1028,3 +1028,11 @@ export type {
   ObservabilityType,
   ObservabilityLevel,
 } from "@oao/contracts";
+
+export type { FileReference } from "@oao/contracts";
+export interface FileDelivery {
+  readonly apiOrigin: string;
+  readonly fileId: string;
+  readonly token: string;
+  readonly signal?: AbortSignal;
+}

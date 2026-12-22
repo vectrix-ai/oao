@@ -19,6 +19,7 @@ import {
   createPool,
   createProjectWakeWaiter,
   databasePoolMax,
+  expireFileReferences,
   migrate,
   PostgresWakeNotifier,
   type PgPool,
@@ -129,6 +130,22 @@ export async function startRuntimeWorker(input: {
   readonly runFileDownloadTimeoutMs?: number;
 }): Promise<RuntimeWorkerHandle> {
   const env = input.env ?? process.env;
+  const fileReferences = {
+    maxBytes: integerSetting(
+      env,
+      "OAO_FILE_REFERENCE_MAX_BYTES",
+      10485760,
+      1,
+      67108864,
+    ),
+    ttlMinutes: integerSetting(
+      env,
+      "OAO_FILE_REFERENCE_TTL_MINUTES",
+      1440,
+      1,
+      43200,
+    ),
+  };
   const wakeConcurrency = integerSetting(
     env,
     "OAO_WAKE_CONCURRENCY",
@@ -341,6 +358,7 @@ export async function startRuntimeWorker(input: {
   let flue: Awaited<ReturnType<typeof startManagedFlueRuntime>>;
   try {
     flue = await startManagedFlueRuntime({
+      fileReferences,
       pool,
       providers,
       presets,
@@ -529,6 +547,25 @@ export async function startRuntimeWorker(input: {
         })
       : undefined;
 
+  let sweeping: Promise<void> | undefined;
+  const sweep = () => {
+    sweeping ??= expireFileReferences(pool)
+      .catch((error) => {
+        operator.report("retention", error);
+      })
+      .finally(() => {
+        sweeping = undefined;
+      });
+  };
+  const expiryTimer =
+    input.backgroundWakes === false ? undefined : setInterval(sweep, 60_000);
+  expiryTimer?.unref();
+  if (expiryTimer) sweep();
+  const stopExpiry = async () => {
+    clearInterval(expiryTimer);
+    await sweeping;
+  };
+
   let ready = true;
   let server: ServerType | undefined;
   const port = input.port ?? Number(env.PORT ?? 8788);
@@ -577,6 +614,7 @@ export async function startRuntimeWorker(input: {
     // to submit to it.
     await wakeWorker.stop({ graceMilliseconds: Number.POSITIVE_INFINITY });
     await runtimeWakes.close();
+    await stopExpiry();
     await retention?.stop();
     await webhookDispatcher?.stop();
     await observations?.stop();
@@ -606,6 +644,7 @@ export async function startRuntimeWorker(input: {
       await runtimeWakes.close();
       // An interrupted delivery keeps its batch; the lease expires and another
       // worker resends it under the same webhook-id.
+      await stopExpiry();
       await retention?.stop();
       await webhookDispatcher?.stop();
       await deliveryStopped;

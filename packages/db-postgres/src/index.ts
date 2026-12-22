@@ -830,3 +830,4 @@ export {
 } from "./project-wakes.js";
 
 export { isTransientDatabaseError } from "./transient-errors.js";
+export * from "./file-references.js";

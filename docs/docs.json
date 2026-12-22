@@ -88,6 +88,7 @@
           "integrations/event-webhooks",
           "integrations/sentry",
           "integrations/mcp",
+          "integrations/file-references",
           "integrations/oao-mcp-server"
         ]
       },

@@ -5359,3 +5359,15 @@ export interface SentryChoices {
 export interface SentryTestResult {
   eventId: string;
 }
+
+/** Receiver-only MCP transport. The ID is public metadata, never a credential. */
+export const FILE_REFERENCE_ID = /^oaofile_[a-f0-9]{64}$/u;
+export const FILE_DELIVERY_HEADER = "X-OAO-File-Token";
+export interface FileReference {
+  readonly fileId: string;
+  readonly name: string;
+  readonly sizeBytes: number;
+  readonly mediaType: string;
+  readonly sha256: string;
+  readonly expiresAt: string;
+}

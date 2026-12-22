@@ -1,3 +1,32 @@
+import { FakeSandboxProvider } from "@oao/sandbox-daytona";
+import {
+  fauxAssistantMessage,
+  fauxToolCall,
+  type FauxResponseStep,
+} from "@oao/models-openrouter";
+import { startRuntimeWorker } from "../src/main.js";
+import { exec } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { serve } from "@hono/node-server";
+import {
+  createApiApp,
+  PostgresApiStore,
+  PostgresRuntimeCommandPort,
+} from "@oao/api";
+import { DevelopmentAuthAdapter } from "@oao/auth-core";
+import { downloadFileReference } from "@oao/sdk-js";
+import { McpRemoteClient } from "@oao/mcp-remote";
+import {
+  registerFile,
+  expireFileReferences,
+  withTenantTransaction,
+  grantFileDelivery,
+} from "@oao/db-postgres";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
@@ -35,7 +64,7 @@ function hash(label: string): Buffer {
 
 const inputSchema = {
   type: "object" as const,
-  properties: { traceId: { type: "string" } },
+  properties: { traceId: { type: "string" }, fileId: { type: "string" } },
   required: ["traceId"],
   additionalProperties: false,
 };
@@ -56,6 +85,7 @@ interface Fixture {
 }
 
 interface FixtureOptions {
+  readonly agent?: boolean;
   readonly endpointUrl?: string;
   readonly policyOrigin?: string;
   readonly policyPathPrefix?: string;
@@ -266,8 +296,14 @@ async function seedMcpCall(
   await query(
     `INSERT INTO oao.mcp_toolset_version_tools (
        organization_id,project_id,toolset_version_id,server_version_id,remote_tool_name,approval
-     ) VALUES ($1,$2,$3,$4,'lookup_trace','never')`,
-    [organizationId, projectId, ids.toolsetVersion, ids.serverVersion],
+     ) VALUES ($1,$2,$3,$4,'lookup_trace',$5)`,
+    [
+      organizationId,
+      projectId,
+      ids.toolsetVersion,
+      ids.serverVersion,
+      options.agent ? "always" : "never",
+    ],
   );
   await query(
     `INSERT INTO oao.mcp_toolset_version_lifecycle (
@@ -285,7 +321,15 @@ async function seedMcpCall(
     modelPreset: "local-default",
     tools: [],
     mcpBindings: [binding],
-    sandbox: { enabled: false },
+    sandbox: options.agent
+      ? {
+          enabled: true,
+          provider: "test-daytona",
+          snapshotId: uuid(label + "-sandbox"),
+          network: "none",
+          capabilities: ["filesystem_read"],
+        }
+      : { enabled: false },
     limits: { maxTurns: 4, timeoutMs: 10_000 },
   };
   await query(
@@ -361,11 +405,12 @@ async function seedMcpCall(
       { message: "Look up trace-1." },
     ],
   );
-  await query(
-    `INSERT INTO oao.tool_calls (organization_id,project_id,id,run_id,tool_name)
+  if (!options.agent)
+    await query(
+      `INSERT INTO oao.tool_calls (organization_id,project_id,id,run_id,tool_name)
      VALUES ($1,$2,$3,$4,'mcp__traces__lookup_trace')`,
-    [organizationId, projectId, toolCallId, ids.run],
-  );
+      [organizationId, projectId, toolCallId, ids.run],
+    );
   return {
     tenant: {
       organizationId,
@@ -775,5 +820,400 @@ test(
       contexts[0]!.call!.runKeySha256,
       contexts[1]!.call!.runKeySha256,
     );
+  },
+);
+
+test(
+  "live workspace files reach only the authorized MCP invocation before backup",
+  { skip: !databaseUrl },
+  async (t) => {
+    assert.ok(databaseUrl && testAdminDatabaseUrl);
+    const admin = createPool(testAdminDatabaseUrl);
+    const pool = createPool(databaseUrl);
+    const dir = await mkdtemp(join(tmpdir(), "oao-reference-"));
+    const app = createApiApp({
+      store: new PostgresApiStore(pool, "synthetic-api-key-pepper"),
+      auth: new DevelopmentAuthAdapter(),
+      runtimeCommands: new PostgresRuntimeCommandPort(),
+    });
+    const api = serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1" });
+    await once(api, "listening");
+    const addr = api.address();
+    assert.ok(addr && typeof addr === "object");
+    const apiOrigin = `http://127.0.0.1:${addr.port}`;
+    t.after(async () => {
+      api.close();
+      await rm(dir, { recursive: true, force: true });
+      await Promise.all([pool.end(), admin.end()]);
+    });
+    const sandbox = {
+      exec: async (command: string) => {
+        const output = await promisify(exec)(command, { cwd: dir });
+        return { ...output, exitCode: 0 };
+      },
+    };
+    const fixtures = [
+      Buffer.from(
+        Array.from(
+          { length: 5000 },
+          (_, i) => `item-${String(i).padStart(5, "0")}\n`,
+        ).join(""),
+      ),
+      Buffer.from(Array.from({ length: 256 }, (_, i) => i)),
+    ];
+    assert.ok(fixtures[0]!.length >= 45242);
+    for (const bytes of fixtures) {
+      const label = suffix(t.name + bytes.length);
+      const { tenant, tool, toolCallId } = await seedMcpCall(admin, label);
+      await admin.query("UPDATE oao.runs SET state='running' WHERE id=$1", [
+        tenant.runId,
+      ]);
+      const path = "report.dat";
+      const original = { ...tenant, registrationId: uuid(label) };
+      const read = () =>
+        runtimeTesting.readWorkspaceFile(sandbox, path, 10485760);
+      await writeFile(join(dir, path), bytes);
+      const ref = await registerFile(pool, original, 1440, read);
+      assert.ok(ref);
+      assert.equal(
+        ref.sha256,
+        createHash("sha256").update(bytes).digest("hex"),
+      );
+      assert.equal(ref.sizeBytes, bytes.length);
+      assert.ok(JSON.stringify(ref).length < 512);
+      await writeFile(join(dir, path), "edited");
+      const changed = await registerFile(
+        pool,
+        { ...tenant, registrationId: uuid(label + "-edit") },
+        1440,
+        read,
+      );
+      assert.ok(changed);
+      assert.notEqual(changed.fileId, ref.fileId);
+      await rm(join(dir, path));
+      assert.deepEqual(await registerFile(pool, original, 1440, read), ref);
+      const args = { traceId: "test", fileId: ref.fileId };
+      let received = 0;
+      let token = "";
+      const receiver = createServer(async (req, res) => {
+        if (req.method !== "POST") {
+          res.writeHead(405).end();
+          return;
+        }
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(Buffer.from(chunk));
+        const rpc = JSON.parse(Buffer.concat(chunks).toString()) as {
+          id?: number;
+          method: string;
+          params: { protocolVersion: string; arguments: typeof args };
+        };
+        const grant = req.headers["x-oao-file-token"];
+        if (rpc.method !== "tools/call") assert.equal(grant, undefined);
+        if (rpc.id === undefined) {
+          res.writeHead(202).end();
+          return;
+        }
+        if (rpc.method === "tools/call") {
+          assert.deepEqual(rpc.params.arguments, args);
+          assert.equal(typeof grant, "string");
+          token = String(grant);
+          const fetchFile = (fileId: string) =>
+            downloadFileReference({ apiOrigin, fileId, token });
+          await assert.rejects(fetchFile(changed.fileId), /unavailable/);
+          for (let i = 0; i < 2; i++) {
+            const downloaded = await fetchFile(ref.fileId);
+            assert.deepEqual(Buffer.from(downloaded), bytes);
+            received++;
+          }
+        }
+        const result =
+          rpc.method === "initialize"
+            ? {
+                protocolVersion: rpc.params.protocolVersion,
+                capabilities: { tools: {} },
+                serverInfo: { name: "receiver", version: "1" },
+              }
+            : { content: [{ type: "text", text: "verified" }] };
+        res
+          .writeHead(200, { "content-type": "application/json" })
+          .end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result }));
+      });
+      receiver.listen(0, "127.0.0.1");
+      await once(receiver, "listening");
+      t.after(() => {
+        receiver.close();
+      });
+      const address = receiver.address();
+      assert.ok(address && typeof address === "object");
+      const origin = `http://receiver.test:${address.port}`;
+      const client = new McpRemoteClient({
+        allowPrivateNetwork: true,
+        resolve: async () => [{ address: "127.0.0.1", family: 4 }],
+      });
+      const remote: McpRemotePort = {
+        ...recordingRemote().remote,
+        call: (connection, input, signal) =>
+          client.call(
+            {
+              ...connection,
+              endpointUrl: origin + "/mcp",
+              exactOrigin: origin,
+              credentialDestination: { origin, pathPrefix: "/mcp" },
+            },
+            input,
+            signal,
+          ),
+      };
+      const executor = createPostgresMcpToolExecutor({
+        pool,
+        credentialCipher: cipher,
+        remote,
+      });
+      const other = await seedMcpCall(admin, label + "-other");
+      await assert.rejects(
+        executor.execute(other.tenant, other.tool, args),
+        /FileUnavailable/,
+      );
+      await assert.rejects(
+        executor.execute(
+          tenant,
+          { ...tool, serverVersionId: other.tool.serverVersionId },
+          args,
+        ),
+        /no longer active/,
+      );
+      assert.equal(received, 0);
+      const result = await executor.execute(tenant, tool, args);
+      assert.deepEqual(result, { content: "verified", isError: false });
+      assert.equal(received, 2);
+      await assert.rejects(
+        downloadFileReference({ apiOrigin, fileId: ref.fileId, token }),
+        /unavailable/,
+      );
+      await assert.rejects(
+        executor.execute(tenant, tool, args),
+        /already been executed/,
+      );
+      assert.equal(
+        (
+          await admin.query(
+            "SELECT 1 FROM oao.thread_workspace_backups WHERE project_id=$1",
+            [tenant.projectId],
+          )
+        ).rowCount,
+        0,
+      );
+      for (const scope of [
+        { sessionId: other.tenant.sessionId },
+        { projectId: other.tenant.projectId },
+        { organizationId: other.tenant.organizationId },
+      ]) {
+        const different: Fixture["tenant"] = { ...tenant, ...scope };
+        assert.equal(
+          await withTenantTransaction<string | undefined>(
+            pool,
+            different,
+            (tx) =>
+              grantFileDelivery(tx, different, toolCallId, ref.fileId, 1000),
+          ),
+          undefined,
+        );
+      }
+      await admin.query(
+        "UPDATE oao.file_references SET expires_at=now() WHERE id=$1",
+        [ref.fileId],
+      );
+      assert.equal(
+        await withTenantTransaction(pool, tenant, (tx) =>
+          grantFileDelivery(tx, tenant, toolCallId, ref.fileId, 1000),
+        ),
+        undefined,
+      );
+      await expireFileReferences(pool);
+      assert.equal(
+        (
+          await admin.query("SELECT 1 FROM oao.file_references WHERE id=$1", [
+            ref.fileId,
+          ])
+        ).rowCount,
+        0,
+      );
+      const audit = await admin.query<{ action: string }>(
+        "SELECT action FROM oao.audit_entries WHERE resource_id=$1 ORDER BY sequence",
+        [ref.fileId],
+      );
+      assert.deepEqual(
+        audit.rows.map((row) => row.action),
+        [
+          "file_reference.registered",
+          "file_reference.accessed",
+          "file_reference.accessed",
+          "file_reference.expired",
+        ],
+      );
+    }
+  },
+);
+
+test(
+  "the model registers a file but denied approval dispatches no bytes",
+  { skip: !databaseUrl, timeout: 30000 },
+  async (t) => {
+    assert.ok(databaseUrl && testAdminDatabaseUrl);
+    const admin = createPool(testAdminDatabaseUrl);
+    t.after(() => admin.end());
+    const label = suffix(t.name);
+    const { tenant, tool } = await seedMcpCall(admin, label, { agent: true });
+    const dir = await mkdtemp(join(tmpdir(), "oao-approval-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const payload = "synthetic record\n".repeat(3000);
+    class Workspace extends FakeSandboxProvider {
+      override flueFactory(
+        ...args: Parameters<FakeSandboxProvider["flueFactory"]>
+      ) {
+        const factory = super.flueFactory(...args);
+        return {
+          ...factory,
+          async createSandbox(options: { id: string }) {
+            const sandbox = await factory.createSandbox(options);
+            await writeFile(join(dir, "report.txt"), payload);
+            sandbox.exec = async (command) => {
+              assert.ok(command.startsWith("/usr/bin/python3 -IS -c "));
+              return {
+                ...(await promisify(exec)(command, { cwd: dir })),
+                exitCode: 0,
+              };
+            };
+            return sandbox;
+          },
+        };
+      }
+    }
+    const { remote, calls } = recordingRemote();
+    let fileId: string | undefined;
+    const respond: FauxResponseStep = (ctx) => {
+      const last = ctx.messages.findLast((m) => m.role === "toolResult");
+      if (!last)
+        return fauxAssistantMessage(
+          [fauxToolCall("register_file", { path: "report.txt" })],
+          { stopReason: "toolUse" },
+        );
+      const visible = JSON.stringify(last.content);
+      assert.ok(!visible.includes("synthetic record") && visible.length < 1024);
+      if (!fileId) {
+        fileId = visible.match(/oaofile_[a-f0-9]{64}/u)?.[0];
+        assert.ok(fileId, visible);
+        return fauxAssistantMessage(
+          [fauxToolCall(tool.name, { traceId: "test", fileId })],
+          { stopReason: "toolUse" },
+        );
+      }
+      return fauxAssistantMessage("Stopped.");
+    };
+    const principal = uuid(label + ":principal");
+    const worker = await startRuntimeWorker({
+      databaseUrl,
+      listen: false,
+      env: {
+        OAO_RUNTIME_SERVICE_PRINCIPAL_ID: principal,
+        OAO_CREDENTIAL_ENCRYPTION_KEY: Buffer.alloc(32, 9).toString("base64"),
+      },
+      daytonaProvider: new Workspace(),
+      mcpRemote: remote,
+      fakeResponses: [respond, respond, respond],
+      backgroundWakes: false,
+    });
+    t.after(() => worker.stop());
+    await worker.orchestrator.handleWake({
+      ...tenant,
+      id: uuid(label + "wake"),
+      dispatchKey: "admit:" + tenant.runId,
+      kind: "admit",
+      payload: { reason: "integration_test" },
+      attempts: 1,
+      fence: 1n,
+    });
+    const deadline = Date.now() + 15000;
+    let denied = false;
+    while (Date.now() < deadline) {
+      const row = (
+        await admin.query("SELECT state,settled_at FROM oao.runs WHERE id=$1", [
+          tenant.runId,
+        ])
+      ).rows[0];
+      if (row.settled_at) break;
+      if (row.state === "waiting_for_approval" && !denied) {
+        assert.ok(fileId);
+        await withTenantTransaction(admin, tenant, (tx) =>
+          tx.query(
+            "SELECT oao.resolve_approval(organization_id,project_id,id,'denied',$2,'test') FROM oao.approvals WHERE run_id=$1",
+            [tenant.runId, principal],
+          ),
+        );
+        denied = true;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    assert.ok(denied);
+    assert.equal(calls.length, 0);
+    assert.equal(
+      (
+        await admin.query(
+          "SELECT 1 FROM oao.file_deliveries WHERE file_id=$1",
+          [fileId],
+        )
+      ).rowCount,
+      0,
+    );
+  },
+);
+
+test(
+  "redacting an echoed grant preserves long findings and the tool outcome",
+  { skip: !databaseUrl },
+  async (t) => {
+    assert.ok(databaseUrl && testAdminDatabaseUrl);
+    const admin = createPool(testAdminDatabaseUrl);
+    const pool = createPool(databaseUrl);
+    t.after(async () => {
+      await Promise.all([pool.end(), admin.end()]);
+    });
+    for (const isError of [false, true]) {
+      const label = suffix(t.name + String(isError));
+      const { tenant, tool } = await seedMcpCall(admin, label);
+      const file = await registerFile(
+        pool,
+        { ...tenant, registrationId: uuid(label) },
+        1440,
+        async () => ({
+          name: "data",
+          mediaType: "text/plain",
+          bytes: Buffer.from("data"),
+        }),
+      );
+      assert.ok(file);
+      const summary = "Finding. ".repeat(512);
+      const executor = createPostgresMcpToolExecutor({
+        pool,
+        credentialCipher: cipher,
+        remote: {
+          ...recordingRemote().remote,
+          async call(connection) {
+            assert.ok(connection.fileDelivery);
+            const content = summary + connection.fileDelivery.token;
+            return {
+              content,
+              isError,
+              responseBytes: Buffer.byteLength(content),
+            };
+          },
+        },
+      });
+      const result = await executor.execute(tenant, tool, {
+        traceId: "test",
+        fileId: file.fileId,
+      });
+      assert.deepEqual(result, { content: summary + "[redacted]", isError });
+    }
   },
 );

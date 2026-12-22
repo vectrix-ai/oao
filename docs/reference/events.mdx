@@ -6,6 +6,10 @@ description: Consume the durable, redacted PostgreSQL event feed with resumable 
 To send selected event types and failure details to Sentry, see the
 [Sentry integration](/integrations/sentry).
 
+[MCP file transfers](/integrations/file-references) use the existing tool events.
+`file_reference.registered`, `file_reference.accessed` and `file_reference.expired`
+are audit actions. The event feed carries neither bytes nor delivery credentials.
+
 OAO exposes one ordered Server-Sent Events feed per project:
 
 ```http

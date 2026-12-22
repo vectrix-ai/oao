@@ -94,6 +94,9 @@ OTel SDK -> optional Collector -> configured OTLP backend
     forwarding call identity as `X-OAO-*` headers; the broker strips inbound
     ones and sets them only from trusted execution context. MCP secrets and
     tokens never enter Flue state, prompts, events, logs, or the sandbox.
+    A live file reference identifies a session-scoped, immutable PostgreSQL snapshot.
+    The MCP receiver can read it only with a grant bound to an active, authorized
+    tool attempt. Expiry cleanup deletes the bytes and grants together.
 15. API keys, model provider connections, storage provider connections,
     sandbox provider connections, and MCP servers/credentials/credential
     policies are organization-scoped rows shared by every project; their
