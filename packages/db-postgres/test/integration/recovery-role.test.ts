@@ -157,6 +157,16 @@ test(
           qual: "true",
         },
         {
+          tablename: "file_deliveries",
+          cmd: "SELECT",
+          qual: "(expires_at > now())",
+        },
+        {
+          tablename: "file_references",
+          cmd: "SELECT",
+          qual: "(expires_at <= now())",
+        },
+        {
           tablename: "observations",
           cmd: "ALL",
           qual: "true",
@@ -219,7 +229,9 @@ test(
               'claim_observations',
               'claim_runtime_wakes',
               'complete_runtime_wake',
+              'file_delivery_tenant',
               'find_runtime_dispatch',
+              'list_due_file_references',
               'list_due_sandbox_releases',
               'list_runtime_incarnation_repairs',
               'list_runtime_recovery_heads',
@@ -259,7 +271,21 @@ test(
           public_can_execute: false,
         },
         {
+          proname: "file_delivery_tenant",
+          owner: "oao_recovery",
+          app_can_execute: false,
+          runtime_can_execute: true,
+          public_can_execute: false,
+        },
+        {
           proname: "find_runtime_dispatch",
+          owner: "oao_recovery",
+          app_can_execute: false,
+          runtime_can_execute: true,
+          public_can_execute: false,
+        },
+        {
+          proname: "list_due_file_references",
           owner: "oao_recovery",
           app_can_execute: false,
           runtime_can_execute: true,

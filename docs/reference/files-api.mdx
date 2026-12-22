@@ -8,6 +8,8 @@ workspace backup retrievable by session ID and relative file path. It reads
 the archive and manifest from the workspace's configured persistent storage
 provider. It never reads files from a live or stopped sandbox.
 
+To deliver one live file before backup, use [MCP file references](/integrations/file-references).
+
 ## Authentication and tenant boundary
 
 Both endpoints require `session:read`:

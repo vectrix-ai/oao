@@ -224,3 +224,41 @@ test("x-oao-* names cannot be used as credential headers", async () => {
     /reserved/u,
   );
 });
+
+test("file grants are sent only on the matching tools/call request", async (t) => {
+  const mcp = await server(t);
+  const fileDelivery = {
+    token: "a".repeat(64),
+    fileId: "oaofile_" + "b".repeat(64),
+    toolName: tool.name,
+  };
+  const send = createBrokeredMcpFetch(
+    {
+      endpointUrl: mcp.endpointUrl,
+      transport: "streamable_http",
+      fileDelivery,
+    },
+    egress,
+  );
+  for (const [name, fileId] of [
+    ["different", fileDelivery.fileId],
+    [tool.name, "wrong"],
+    [tool.name, fileDelivery.fileId],
+  ]) {
+    const response = await send(mcp.endpointUrl, {
+      method: "POST",
+      headers: { "x-oao-file-token": "forged" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name, arguments: { fileId } },
+      }),
+    });
+    await response.text();
+  }
+  assert.deepEqual(
+    mcp.headers.map((h) => h["x-oao-file-token"]),
+    [undefined, undefined, fileDelivery.token],
+  );
+});

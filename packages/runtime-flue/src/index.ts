@@ -1,3 +1,10 @@
+import {
+  acceptsFile,
+  type FileReferenceLimits,
+  readWorkspaceFile,
+} from "./register-file.js";
+import { grantFileDelivery, registerFile } from "@oao/db-postgres";
+import { FILE_REFERENCE_ID, type FileReference } from "@oao/contracts";
 import { acceptsPdf, withPdfToolResults } from "./pdf-tool-results.js";
 import {
   readApprovalAwareDeadline,
@@ -383,6 +390,7 @@ interface ManagedAgentRuntimeConfig {
   readonly delegations?: AgentDelegationPort;
   readonly mcp?: McpToolExecutionPort;
   readonly oaoTools?: OaoToolExecutionPort;
+  readonly fileReferences?: FileReferenceLimits;
   readonly runFileStorage?: ProjectArtifactStoreResolverPort;
   readonly sandboxFactory?: (
     initial: ManagedAgentInstanceData,
@@ -2622,6 +2630,79 @@ export function ManagedAgent(): string {
       }),
     }),
   ]);
+  const limits = config.fileReferences;
+  if (
+    limits &&
+    config.sandboxFactory &&
+    initial.snapshot.sandbox.enabled &&
+    initial.snapshot.sandbox.capabilities.some(
+      (c) => c === "filesystem_read" || c === "shell",
+    ) &&
+    initial.snapshot.mcpTools.some(acceptsFile) &&
+    !initial.snapshot.tools.some((tool) => tool.name === "register_file") &&
+    !initial.snapshot.harnessOperations.some((op) => op.key === "register_file")
+  ) {
+    useTool({
+      name: "register_file",
+      description:
+        "Snapshot one regular file by workspace-relative path. Pass its fileId to a compatible MCP tool instead of copying file contents. Register edits again.",
+      input: v.strictObject({
+        path: v.pipe(v.string(), v.minLength(1), v.maxLength(1024)),
+      }),
+      output: mcpOutput,
+      harness: true,
+      durable: true,
+      async run({ data, harness, step, signal, toolCallId }) {
+        const obligation: ToolObligationInput = {
+          ...run,
+          flueToolCallId: toolCallId,
+          toolName: "register_file",
+          safeArguments: { path: data.path },
+          approval: "never",
+        };
+        const output = await step.do("register-file", () =>
+          withTextBefore(obligation, signal, (gated) =>
+            config.broker.executePlatform(
+              gated,
+              async (executeSignal) => {
+                const file = await registerFile(
+                  config.pool,
+                  {
+                    ...run,
+                    registrationId: eventUuid(
+                      `tool:${run.runId}:${toolCallId}`,
+                    ),
+                  },
+                  limits.ttlMinutes,
+                  () =>
+                    readWorkspaceFile(
+                      harness.sandbox,
+                      data.path,
+                      limits.maxBytes,
+                      executeSignal,
+                    ),
+                );
+                if (!file)
+                  return {
+                    isError: true,
+                    content: `Use a regular workspace-relative file up to ${limits.maxBytes} bytes, without symlinks or reserved paths. Check the sandbox has /usr/bin/python3.`,
+                  };
+                return {
+                  isError: false,
+                  content: JSON.stringify({
+                    ...file,
+                    expiresAt: file.expiresAt.toISOString(),
+                  } satisfies FileReference),
+                };
+              },
+              signal,
+            ),
+          ),
+        );
+        return { output };
+      },
+    });
+  }
   for (const tool of initial.snapshot.mcpTools)
     useTool({
       name: tool.name,
@@ -2646,18 +2727,28 @@ export function ManagedAgent(): string {
             config.broker.executePlatform(
               gated,
               (executeSignal) =>
-                config.mcp!.execute(
-                  {
-                    organizationId: initial.organizationId as OrganizationId,
-                    projectId: initial.projectId as ProjectId,
-                    sessionId: initial.sessionId,
-                    runId: delivery.runId as RunId,
-                    flueToolCallId: toolCallId,
-                  },
-                  tool,
-                  obligation.safeArguments,
-                  executeSignal,
-                ),
+                config
+                  .mcp!.execute(
+                    {
+                      organizationId: initial.organizationId as OrganizationId,
+                      projectId: initial.projectId as ProjectId,
+                      sessionId: initial.sessionId,
+                      runId: delivery.runId as RunId,
+                      flueToolCallId: toolCallId,
+                    },
+                    tool,
+                    obligation.safeArguments,
+                    executeSignal,
+                  )
+                  .catch((error: unknown) => {
+                    if (error instanceof FileUnavailable)
+                      return {
+                        content:
+                          "File unavailable or expired. Register the workspace file again in this session.",
+                        isError: true,
+                      };
+                    throw error;
+                  }),
               signal,
             ),
           ),
@@ -8353,6 +8444,10 @@ function mcpFailureCode(error: unknown): string {
   return error instanceof McpRemoteError ? error.code : "remote_call_failed";
 }
 
+class FileUnavailable extends Error {
+  override name = "FileUnavailable";
+}
+
 export function createPostgresMcpToolExecutor(input: {
   readonly pool: PgPool;
   readonly credentialCipher: ProviderCredentialCipher;
@@ -8526,6 +8621,13 @@ export function createPostgresMcpToolExecutor(input: {
           );
         return execution;
       };
+      const fileId =
+        acceptsFile(tool) &&
+        typeof arguments_.fileId === "string" &&
+        FILE_REFERENCE_ID.test(arguments_.fileId)
+          ? arguments_.fileId
+          : undefined;
+      let fileToken: string | undefined;
       const recordStarted = async (
         transaction: PgClient,
         execution: McpExecutionRow,
@@ -8551,6 +8653,16 @@ export function createPostgresMcpToolExecutor(input: {
               requestHash,
             ],
           );
+          if (fileId) {
+            fileToken = await grantFileDelivery(
+              transaction,
+              tenant,
+              toolCallId,
+              fileId,
+              execution.timeout_ms,
+            );
+            if (!fileToken) throw new FileUnavailable();
+          }
           await appendEventOnce(transaction, {
             organizationId: tenant.organizationId as OrganizationId,
             projectId: tenant.projectId as ProjectId,
@@ -8709,6 +8821,15 @@ export function createPostgresMcpToolExecutor(input: {
             timeoutMs: row.timeout_ms,
             maximumResponseBytes: row.maximum_response_bytes,
             credential,
+            ...(fileToken && fileId
+              ? {
+                  fileDelivery: {
+                    token: fileToken,
+                    fileId,
+                    toolName: tool.remoteToolName,
+                  },
+                }
+              : {}),
             // Opted in per policy version. The tool-call ID is OAO's
             // derived one, so it is stable across recovery.
             ...(row.forward_call_context
@@ -8814,6 +8935,15 @@ export function createPostgresMcpToolExecutor(input: {
           },
         });
       });
+      if (
+        fileToken &&
+        (result.content.includes(fileToken) ||
+          Buffer.byteLength(result.content) > 4096)
+      )
+        return {
+          content: "File tool returned an unsafe or oversized summary.",
+          isError: true,
+        };
       return { content: result.content, isError: result.isError };
     },
   };
@@ -9171,6 +9301,7 @@ export async function startManagedFlueRuntime(input: {
   readonly delegations?: AgentDelegationPort;
   readonly mcp?: McpToolExecutionPort;
   readonly oaoTools?: OaoToolExecutionPort;
+  readonly fileReferences?: FileReferenceLimits;
   readonly runFileStorage?: ProjectArtifactStoreResolverPort;
   readonly platformTools?: ReadonlyMap<string, PlatformToolHandler>;
   readonly sandboxFactory?: (
@@ -9188,6 +9319,7 @@ export async function startManagedFlueRuntime(input: {
     ...(input.delegations ? { delegations: input.delegations } : {}),
     ...(input.mcp ? { mcp: input.mcp } : {}),
     ...(input.oaoTools ? { oaoTools: input.oaoTools } : {}),
+    ...(input.fileReferences ? { fileReferences: input.fileReferences } : {}),
     ...(input.runFileStorage ? { runFileStorage: input.runFileStorage } : {}),
     ...(input.sandboxFactory ? { sandboxFactory: input.sandboxFactory } : {}),
   });
@@ -9199,6 +9331,7 @@ export async function startManagedFlueRuntime(input: {
 }
 
 export const runtimeTesting = {
+  readWorkspaceFile,
   prepareRuntimeProvider,
   runtimeModelAcceptsPdf,
   rememberRunModelLimits,

@@ -6,7 +6,11 @@ import {
   type FetchLike,
   type Tool,
 } from "@modelcontextprotocol/client";
-import { validateToolJsonSchema, validateToolJsonValue } from "@oao/contracts";
+import {
+  FILE_DELIVERY_HEADER,
+  validateToolJsonSchema,
+  validateToolJsonValue,
+} from "@oao/contracts";
 import {
   requestBody,
   requestedUrl,
@@ -112,6 +116,11 @@ export interface McpConnectionDefinition {
   readonly credential?: McpCredentialMaterial;
   /** Absent unless the credential policy forwards call context. */
   readonly context?: McpCallContext;
+  readonly fileDelivery?: {
+    readonly token: string;
+    readonly fileId: string;
+    readonly toolName: string;
+  };
 }
 
 export interface McpDiscoveredTool {
@@ -446,12 +455,28 @@ export function createBrokeredMcpFetch(
       input instanceof Request && method !== "GET" && method !== "HEAD"
         ? await input.arrayBuffer()
         : undefined;
+    const body = await requestBody(init.body ?? inheritedBody);
+    // Never attach a download credential to discovery, initialize, SSE
+    // subscriptions, other RPCs or a different destination.
+    const delivery = definition.fileDelivery;
+    if (delivery && method === "POST") {
+      const rpc = JSON.parse(body.toString("utf8")) as {
+        method?: string;
+        params?: { name?: string; arguments?: { fileId?: string } };
+      };
+      if (
+        rpc.method === "tools/call" &&
+        rpc.params?.name === delivery.toolName &&
+        rpc.params.arguments?.fileId === delivery.fileId
+      )
+        headers.set(FILE_DELIVERY_HEADER, delivery.token);
+    }
     const response = await sendPinned(
       requested,
       {
         method,
         headers,
-        body: await requestBody(init.body ?? inheritedBody),
+        body,
         signal: init.signal,
         timeoutMs: definition.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         maximumResponseBytes,

@@ -14,6 +14,7 @@ and should shape integrations:
   this monorepo can depend on `@oao/sdk-js` with `workspace:*`. External
   codebases should use the documented HTTP/SSE contracts until the SDK is
   published or distributed from a registry you control.
+- **[MCP file references](/integrations/file-references)** support one regular file per call, up to 10 MiB by default. The receiver needs network access to the OAO API and the sandbox needs Python 3.
 - **Run files are deliberately bounded.** Initial and later turns accept up to
   eight UTF-8 text/code/data files, supported images, PDFs, common Microsoft
   Office/OpenDocument/iWork documents, or EML/MSG emails. OAO uploads the

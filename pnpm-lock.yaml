@@ -238,9 +238,18 @@ importers:
         specifier: 4.13.23
         version: 4.13.23
     devDependencies:
+      '@oao/api':
+        specifier: workspace:*
+        version: link:../api
+      '@oao/auth-core':
+        specifier: workspace:*
+        version: link:../../packages/auth-core
       '@oao/mcp-server':
         specifier: workspace:*
         version: link:../../packages/mcp-server
+      '@oao/sdk-js':
+        specifier: workspace:*
+        version: link:../../packages/sdk-js
       '@oao/testkit':
         specifier: workspace:*
         version: link:../../packages/testkit

@@ -1,3 +1,6 @@
+import { FILE_REFERENCE_ID, FILE_DELIVERY_HEADER } from "@oao/contracts";
+import { fileReferenceRoute } from "./routes.js";
+import type { FileDelivery } from "./types.js";
 import type {
   SentryStatus,
   SentryInput,
@@ -2060,3 +2063,36 @@ async function abortableDelay(
 }
 
 export type { AgentToolInput, SandboxPolicyInput };
+
+/** Only for an MCP server during tools/call. Never use an agent-supplied origin. */
+export async function downloadFileReference(
+  delivery: FileDelivery,
+): Promise<Uint8Array> {
+  const url = new URL(delivery.apiOrigin);
+  if (
+    (url.protocol !== "https:" &&
+      !(
+        url.protocol === "http:" &&
+        ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+      )) ||
+    url.username ||
+    url.password ||
+    !FILE_REFERENCE_ID.test(delivery.fileId) ||
+    !/^[a-f0-9]{64}$/u.test(delivery.token)
+  )
+    throw new TypeError("Invalid MCP file delivery");
+  const response = await fetch(
+    new URL(fileReferenceRoute(delivery.fileId), url),
+    {
+      headers: { [FILE_DELIVERY_HEADER]: delivery.token },
+      redirect: "error",
+      credentials: "omit",
+      ...(delivery.signal ? { signal: delivery.signal } : {}),
+    },
+  );
+  if (!response.ok)
+    throw new Error(
+      "File unavailable. Register it again and retry the tool call.",
+    );
+  return new Uint8Array(await response.arrayBuffer());
+}

@@ -1,0 +1,109 @@
+---
+title: "Pass a sandbox file to an MCP tool"
+description: "Deliver an immutable text or binary file during an active run without putting its contents in model arguments."
+---
+
+An agent can generate a report and ask a remote tool to import it before the
+workspace backup runs. OAO copies the selected file once. The model passes a
+short ID and the receiving server downloads the bytes directly from OAO.
+
+## Enable the handoff
+
+1. Configure a [remote MCP server](/integrations/mcp) with a tool that declares
+   a top-level string property named `fileId`. Allowlist that tool in the
+   agent's toolset. Choose **Always require approval** for sensitive transfers.
+   Only bind trusted recipients. A tool allowed to run without approval can
+   receive a file without another prompt.
+2. Use a Linux sandbox with `/usr/bin/python3` and the `filesystem_read` or
+   `shell` capability. OAO adds `register_file` when a compatible tool is
+   bound. Leave that name free in custom tools and harness operations.
+3. Configure the receiving server with the trusted HTTPS origin of the OAO API.
+   Allow it to reach the receiver route below. Never take the origin from
+   model arguments. Proxies must preserve the delivery header and exclude it
+   from logs. The feature works independently of **Forward call context**.
+
+For example, ask the agent to generate `output/report.csv`, call
+`register_file` with `{"path":"output/report.csv"}`, then pass the returned
+`fileId` to `import_report`. Registration returns only `fileId`, `name`,
+`mediaType`, `sizeBytes`, `sha256` and an ISO timestamp in `expiresAt`.
+The media type is inferred from the bytes. Treat all files as untrusted.
+
+Paths are relative to the Daytona workdir or the boxd workspace
+(`/home/boxd/workspace`). Use a regular file. Absolute paths, dot segments,
+symlinks in any component, `.flue` and `.agents/skills` are rejected.
+The sandbox must be able to return the complete base64-encoded file in one
+command result. Truncated transfers fail checksum verification.
+
+## Receive the file
+
+The ID is an ordinary argument. After any required approval, OAO checks the
+session's pinned server, tool and credential policy and adds
+`X-OAO-File-Token` only to the matching `tools/call` request. The token grants
+read access to that one snapshot during that invocation, at most until the
+policy timeout or snapshot expiry. Use the same header on
+`GET /mcp/file-references/{fileId}/content` at the API origin. The response is
+`application/octet-stream` with caching disabled. Never log the token, store
+it for later, or return it to the agent.
+
+This example handles a Streamable HTTP MCP request after your server has
+authenticated OAO and dispatched the named tool. Advertise the definition
+from `tools/list` and pass the current request headers to the handler.
+
+```ts
+import { downloadFileReference } from "@oao/sdk-js";
+
+export const tool = {
+  name: "import_report",
+  description: "Inspect one report using a fileId from register_file.",
+  inputSchema: {
+    type: "object",
+    properties: { fileId: { type: "string" } },
+    required: ["fileId"],
+    additionalProperties: false,
+  },
+};
+
+export async function importReport(args: { fileId: string }, request: Request) {
+  const token = request.headers.get("X-OAO-File-Token");
+  if (!token) throw new Error("Missing file delivery grant");
+  const bytes = await downloadFileReference({
+    apiOrigin: "https://api.example.com",
+    fileId: args.fileId,
+    token,
+    signal: request.signal,
+  });
+  const sha256 = await crypto.subtle.digest("SHA-256", new Uint8Array(bytes));
+  const summary = {
+    sizeBytes: bytes.length,
+    sha256: Buffer.from(sha256).toString("hex"),
+  };
+  return { content: [{ type: "text", text: JSON.stringify(summary) }] };
+}
+```
+
+Return a summary of at most 4 KiB, subject to the policy's response limit.
+Keep file contents out of results, including errors. OAO suppresses oversized
+summaries and direct echoes of the token. A receiving server is responsible
+for any copies it retains.
+
+## Retention and retries
+
+- Worker settings `OAO_FILE_REFERENCE_MAX_BYTES` (default 10 MiB, range 1 to
+  67,108,864 bytes) and `OAO_FILE_REFERENCE_TTL_MINUTES` (default 1,440,
+  range 1 to 43,200) apply to new snapshots. Provision PostgreSQL for the
+  expected volume of temporary file data.
+- Editing or deleting the source leaves the snapshot unchanged. Replaying a
+  registration returns the recorded ID. Register edits with a new call.
+  A later call in the same session can reuse an unexpired ID with fresh
+  authorization. A delegated session needs its own registration.
+- Repeating the download during the call is safe. For tools with side effects,
+  deduplicate operations using the [call ID](/integrations/mcp#call-context-headers).
+  OAO never automatically repeats an invocation with an unknown outcome.
+- A missing or malformed credential returns 401. A wrong, expired or inactive
+  grant or unavailable file returns 404. Register the source again and make
+  a fresh authorized call. If the source is gone, regenerate it first.
+- Access ends at expiry even if cleanup is delayed. Workers sweep expired
+  snapshots and their grants every minute in batches of 100. The audit trail
+  records registration, each successful download and cleanup. Ordinary
+  [workspace backups](/storage/workspace-backups) and database backups have
+  their own retention policies.

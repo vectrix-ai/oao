@@ -234,3 +234,8 @@ export function createRoutes(apiPrefix = "/v1") {
 
 export type Routes = ReturnType<typeof createRoutes>;
 export const routes = createRoutes();
+
+/** Receiver transport lives outside the user and API-key route namespace. */
+export function fileReferenceRoute(fileId: string) {
+  return `/mcp/file-references/${segment(fileId)}/content`;
+}

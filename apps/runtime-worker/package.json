@@ -31,6 +31,9 @@
     "hono": "4.13.23"
   },
   "devDependencies": {
+    "@oao/api": "workspace:*",
+    "@oao/auth-core": "workspace:*",
+    "@oao/sdk-js": "workspace:*",
     "@oao/mcp-server": "workspace:*",
     "@oao/testkit": "workspace:*"
   }

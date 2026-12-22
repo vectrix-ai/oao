@@ -8,6 +8,11 @@ their deployment's HTTPS URL. All tenant resources below are scoped by the
 project in the path and by the authenticated principal resolved from the
 credential.
 
+The [MCP file receiver](/integrations/file-references#receive-the-file) uses
+`GET /mcp/file-references/{fileId}/content` outside `/v1`. Only the receiving
+server can use the invocation-specific `X-OAO-File-Token`. User sessions and
+API keys cannot redeem file IDs.
+
 ## Common headers
 
 ```http

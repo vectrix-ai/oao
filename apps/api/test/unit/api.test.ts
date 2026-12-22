@@ -643,3 +643,26 @@ test("session and run routes reject NUL characters before touching PostgreSQL", 
     assert.equal(payload.error.message, testCase.expectedMessage);
   }
 });
+
+test("the MCP file receiver rejects user or API credentials and unknown grants", async () => {
+  const app = createApiApp({
+    store: new PostgresApiStore(unusedPool, "unit-test-api-key-pepper"),
+    auth: new DevelopmentAuthAdapter(),
+    runtimeCommands: unusedRuntimeCommands,
+  });
+  const route = "/mcp/file-references/oaofile_" + "a".repeat(64) + "/content";
+  assert.equal(
+    (
+      await app.request(route, {
+        headers: { authorization: "Bearer oao_example" },
+      })
+    ).status,
+    401,
+  );
+  const response = await app.request(route, {
+    headers: { "X-OAO-File-Token": "b".repeat(64) },
+  });
+  assert.equal(response.status, 404);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.ok(!(await response.text()).includes("b".repeat(64)));
+});
