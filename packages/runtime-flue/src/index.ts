@@ -8935,16 +8935,14 @@ export function createPostgresMcpToolExecutor(input: {
           },
         });
       });
-      if (
-        fileToken &&
-        (result.content.includes(fileToken) ||
-          Buffer.byteLength(result.content) > 4096)
-      )
-        return {
-          content: "File tool returned an unsafe or oversized summary.",
-          isError: true,
-        };
-      return { content: result.content, isError: result.isError };
+      // Preserve the remote outcome even when sanitizing its summary: a
+      // fabricated failure can cause a second call after a successful write.
+      return {
+        content: fileToken
+          ? result.content.replaceAll(fileToken, "[redacted]")
+          : result.content,
+        isError: result.isError,
+      };
     },
   };
 }

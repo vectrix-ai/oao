@@ -1167,3 +1167,53 @@ test(
     );
   },
 );
+
+test(
+  "redacting an echoed grant preserves long findings and the tool outcome",
+  { skip: !databaseUrl },
+  async (t) => {
+    assert.ok(databaseUrl && testAdminDatabaseUrl);
+    const admin = createPool(testAdminDatabaseUrl);
+    const pool = createPool(databaseUrl);
+    t.after(async () => {
+      await Promise.all([pool.end(), admin.end()]);
+    });
+    for (const isError of [false, true]) {
+      const label = suffix(t.name + String(isError));
+      const { tenant, tool } = await seedMcpCall(admin, label);
+      const file = await registerFile(
+        pool,
+        { ...tenant, registrationId: uuid(label) },
+        1440,
+        async () => ({
+          name: "data",
+          mediaType: "text/plain",
+          bytes: Buffer.from("data"),
+        }),
+      );
+      assert.ok(file);
+      const summary = "Finding. ".repeat(512);
+      const executor = createPostgresMcpToolExecutor({
+        pool,
+        credentialCipher: cipher,
+        remote: {
+          ...recordingRemote().remote,
+          async call(connection) {
+            assert.ok(connection.fileDelivery);
+            const content = summary + connection.fileDelivery.token;
+            return {
+              content,
+              isError,
+              responseBytes: Buffer.byteLength(content),
+            };
+          },
+        },
+      });
+      const result = await executor.execute(tenant, tool, {
+        traceId: "test",
+        fileId: file.fileId,
+      });
+      assert.deepEqual(result, { content: summary + "[redacted]", isError });
+    }
+  },
+);

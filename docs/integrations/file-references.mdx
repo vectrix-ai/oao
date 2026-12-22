@@ -81,10 +81,10 @@ export async function importReport(args: { fileId: string }, request: Request) {
 }
 ```
 
-Return a summary of at most 4 KiB, subject to the policy's response limit.
-Keep file contents out of results, including errors. OAO suppresses oversized
-summaries and direct echoes of the token. A receiving server is responsible
-for any copies it retains.
+Return a compact summary within the credential policy's response limit.
+Keep file contents out of results, including errors. OAO redacts direct echoes
+of the delivery token and preserves the tool's success or failure status.
+A receiving server is responsible for any copies it retains.
 
 ## Retention and retries
 
