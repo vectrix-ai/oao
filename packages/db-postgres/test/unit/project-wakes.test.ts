@@ -28,7 +28,9 @@ function notifier() {
   };
 }
 
-test("a project wake ends the wait, at most once per minimum interval", async () => {
+test("a project wake ends the wait, at most once per minimum interval", async (t) => {
+  // Start past the initial lastResolved timestamp of zero.
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000 });
   const source = notifier();
   const waiter = createProjectWakeWaiter(source, {
     fallbackMilliseconds: 60_000,
@@ -37,14 +39,22 @@ test("a project wake ends the wait, at most once per minimum interval", async ()
   const watch = await waiter.watch(scope);
   // A wake that arrives before the first wait still counts.
   source.wakeAll();
-  let started = Date.now();
-  await watch.next();
-  assert.ok(Date.now() - started < 50);
-  started = Date.now();
-  setTimeout(() => source.wakeAll(), 5);
-  await watch.next();
-  // The second re-check waits out the minimum interval.
-  assert.ok(Date.now() - started >= 70, `${Date.now() - started} ms`);
+  const first = watch.next();
+  t.mock.timers.tick(0);
+  await first;
+
+  let resolved = false;
+  const second = watch.next().then(() => {
+    resolved = true;
+  });
+  t.mock.timers.tick(5);
+  source.wakeAll();
+  // The second wake must stay pending through 79 ms and resolve at 80 ms.
+  t.mock.timers.tick(74);
+  await Promise.resolve();
+  assert.equal(resolved, false);
+  t.mock.timers.tick(1);
+  await second;
   await watch.close();
   assert.equal(source.subscribers.size, 0);
 });
