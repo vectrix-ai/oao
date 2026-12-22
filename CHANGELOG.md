@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.28.0](https://github.com/vectrix-ai/oao/compare/v0.27.0...v0.28.0) (2026-12-22)
+
+
+### Features
+
+* pass live sandbox files to MCP tools by reference (VEC-2910) ([#112](https://github.com/vectrix-ai/oao/issues/112)) ([0fa0810](https://github.com/vectrix-ai/oao/commit/0fa0810f1d95db92b97b33fe1f2a7dc729cb2dff))
+
 ## [0.27.0](https://github.com/vectrix-ai/oao/compare/v0.26.0...v0.27.0) (2026-12-19)
 
 
