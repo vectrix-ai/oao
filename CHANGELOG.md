@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.28.1](https://github.com/vectrix-ai/oao/compare/v0.28.0...v0.28.1) (2026-12-22)
+
+
+### Tests
+
+* **db-postgres:** make the project wake interval test deterministic ([#114](https://github.com/vectrix-ai/oao/issues/114)) ([cc5d942](https://github.com/vectrix-ai/oao/commit/cc5d942335ca7674f27ea3ca4278ed362bf70b8e))
+
 ## [0.28.0](https://github.com/vectrix-ai/oao/compare/v0.27.0...v0.28.0) (2026-12-22)
 
 
