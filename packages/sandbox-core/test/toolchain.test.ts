@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -93,4 +100,31 @@ test("an archive replaced during remote staging is never uploaded", async (t) =>
   });
   await assert.rejects(prepare("pwd"), /Could not provision/);
   assert.equal(uploaded, false);
+});
+
+test("changing a directory alias during staging cannot redirect the archive upload", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "oao-tools-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const alias = join(root, "current");
+  const original = join(root, "release");
+  await mkdir(original);
+  await writeFile(join(original, "tools.tar.gz"), "bundle");
+  await writeFile(join(root, "tools.tar.gz"), "other");
+  await symlink(original, alias);
+  let uploaded: string | undefined;
+  const prepare = sandboxShell(join(alias, "tools.tar.gz"), {
+    async execute(cmd) {
+      if (cmd.startsWith("test -f")) return 1;
+      if (cmd.includes("mkdir")) {
+        await rm(alias);
+        await symlink(root, alias);
+      }
+      return 0;
+    },
+    async upload(path) {
+      uploaded = path;
+    },
+  });
+  await prepare("pwd");
+  assert.equal(uploaded, join(await realpath(original), "tools.tar.gz"));
 });

@@ -12,51 +12,77 @@ interface ToolchainTransport {
 // per running sandbox. The guest verifies the actual transfer before use.
 let cached: { key: string; digest: Promise<string> } | undefined;
 
-async function toolArchivePath(path: string) {
-  if (!isAbsolute(path) || normalize(path) !== path)
-    throw new Error("Sandbox tools require a normalized absolute archive path");
-  const directory = await realpath(dirname(path));
-  return join(directory, basename(path));
+// Resolve the operator's archive once so every check and the upload use
+// exactly the same location, even when a parent is a symbolic link.
+class ToolArchive {
+  private constructor(private readonly path: string) {}
+
+  static async resolve(path: string) {
+    if (!isAbsolute(path) || normalize(path) !== path)
+      throw new Error(
+        "Sandbox tools require a normalized absolute archive path",
+      );
+    const directory = await realpath(dirname(path));
+    return new ToolArchive(join(directory, basename(path)));
+  }
+
+  async upload(
+    remote: ToolchainTransport,
+    destination: string,
+    digest: string,
+  ) {
+    // The remote checks can take time. Revalidate the operator-owned file
+    // before handing the path to the provider SDK.
+    if ((await this.digest()) !== digest)
+      throw new Error("Sandbox tools changed before upload");
+    await remote.upload(this.path, destination);
+  }
+
+  async digest() {
+    const archive = await open(
+      this.path,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    try {
+      const file = await archive.stat();
+      if (!file.isFile())
+        throw new Error("Sandbox tools require a regular archive file");
+      const key = [this.path, file.dev, file.ino, file.size, file.ctimeMs].join(
+        ":",
+      );
+      if (cached?.key === key) return cached.digest;
+      const digest = (async () => {
+        const hash = createHash("sha256");
+        for await (const chunk of archive.createReadStream({
+          autoClose: false,
+        }))
+          hash.update(chunk);
+        return hash.digest("hex");
+      })();
+      cached = { key, digest };
+      try {
+        return await digest;
+      } catch (error) {
+        if (cached?.digest === digest) cached = undefined;
+        throw error;
+      }
+    } finally {
+      await archive.close();
+    }
+  }
 }
 
 export async function archiveDigest(path: string) {
-  const archivePath = await toolArchivePath(path);
-  const archive = await open(
-    archivePath,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
-  try {
-    const file = await archive.stat();
-    if (!file.isFile())
-      throw new Error("Sandbox tools require a regular archive file");
-    const key = [archivePath, file.dev, file.ino, file.size, file.ctimeMs].join(
-      ":",
-    );
-    if (cached?.key === key) return cached.digest;
-    const digest = (async () => {
-      const hash = createHash("sha256");
-      for await (const chunk of archive.createReadStream({ autoClose: false }))
-        hash.update(chunk);
-      return hash.digest("hex");
-    })();
-    cached = { key, digest };
-    try {
-      return await digest;
-    } catch (error) {
-      if (cached?.digest === digest) cached = undefined;
-      throw error;
-    }
-  } finally {
-    await archive.close();
-  }
+  const archive = await ToolArchive.resolve(path);
+  return archive.digest();
 }
 
 export async function provisionSandboxTools(
   path: string,
   remote: ToolchainTransport,
 ) {
-  const archive = await toolArchivePath(path);
-  const digest = await archiveDigest(archive);
+  const archive = await ToolArchive.resolve(path);
+  const digest = await archive.digest();
   const root = "/var/tmp/oao-tools-" + digest;
   const ready = "test -f " + root + "/.ready";
   if ((await remote.execute(ready)) === 0) return root;
@@ -71,11 +97,7 @@ export async function provisionSandboxTools(
       "Sandbox tools require a writable /var/tmp and Linux x86-64",
     );
   try {
-    // The remote checks can take time. Revalidate the operator-owned file
-    // before handing the path to the provider SDK.
-    if ((await archiveDigest(archive)) !== digest)
-      throw new Error("Sandbox tools changed before upload");
-    await remote.upload(archive, stage + "/tools.tar.gz");
+    await archive.upload(remote, stage + "/tools.tar.gz", digest);
     const install = [
       "set -eu",
       "cd " + stage,

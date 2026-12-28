@@ -80,3 +80,29 @@ test("a fresh private stack log replaces a link without truncating its target", 
   assert.equal(await readFile(path, "utf8"), "stack output");
   assert.equal((await stat(path)).mode & 0o777, 0o600);
 });
+
+test("setup rejects paths outside its allowlist and only reads the template", async (t) => {
+  const root = await checkout(t);
+  const template = join(root, ".env.example");
+  await writeFile(template, "OAO_API_PORT=3000\n");
+  // Exercise the runtime boundary even when a caller bypasses the TS union.
+  for (const name of ["../.env", ".oao/../.env", template, ".env.example"]) {
+    await assert.rejects(
+      createSetupFile(root, name as ".env", "replacement"),
+      /Unknown setup file|cannot overwrite/,
+    );
+  }
+  assert.equal(await readFile(template, "utf8"), "OAO_API_PORT=3000\n");
+  const environment = await ensureLocalEnvironment(root);
+  assert.equal(environment.values.OAO_API_PORT, "3000");
+});
+
+test("setup writes path-like contents literally to the selected file", async (t) => {
+  const root = await checkout(t);
+  const other = join(root, "other");
+  await writeFile(other, "untouched");
+  const { file } = await createSetupFile(root, ".env", other);
+  await file.close();
+  assert.equal(await readFile(join(root, ".env"), "utf8"), other);
+  assert.equal(await readFile(other, "utf8"), "untouched");
+});
