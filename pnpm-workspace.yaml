@@ -8,3 +8,18 @@ overrides:
 
   # OTel SDK parents pin vulnerable resources exactly (AIKIDO-2026-461086).
   "@opentelemetry/resources@3.0.0": 3.1.1
+
+  # The Daytona SDK pins older telemetry packages with exact core versions.
+  "@opentelemetry/core@3.1.1": 3.2.0
+
+  # Flue still requests Hono 4, including versions affected by AIKIDO-2026-984142.
+  "@flue/runtime@2.3.1>hono": 5.0.6
+
+  # standardwebhooks 1.4.2 drops the affected @stablelib/ed25519 dependency.
+  "@anthropic-ai/sdk>standardwebhooks": 1.4.2
+
+  # yargs 18 requires an explicit parser instance in the generator CLI.
+  "@grpc/proto-loader@0.8.1>yargs": 18.2.1
+
+patchedDependencies:
+  "@grpc/proto-loader@0.8.1": patches/grpc-proto-loader.patch

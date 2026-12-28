@@ -1234,7 +1234,7 @@ const modelProvidersSeed: readonly ProjectModelProvider[] = [
     displayName: "OpenRouter primary",
     providerType: "openrouter",
     credentialConfigured: true,
-    credentialFingerprint: "a1b2c3d4e5f6",
+    credentialFingerprint: demoSecretFingerprint(OPENROUTER_PROVIDER_ID),
     credentialVersion: 1,
     createdByPrincipalId: principalId,
     createdAt: "2026-08-18T11:00:00.000Z",
@@ -1247,7 +1247,7 @@ const modelProvidersSeed: readonly ProjectModelProvider[] = [
     displayName: "Anthropic primary",
     providerType: "anthropic",
     credentialConfigured: true,
-    credentialFingerprint: "c3d4e5f6a1b2",
+    credentialFingerprint: demoSecretFingerprint(ANTHROPIC_PROVIDER_ID),
     credentialVersion: 1,
     createdByPrincipalId: principalId,
     createdAt: "2026-08-18T11:05:00.000Z",
@@ -1260,7 +1260,7 @@ const modelProvidersSeed: readonly ProjectModelProvider[] = [
     displayName: "xAI primary",
     providerType: "xai",
     credentialConfigured: true,
-    credentialFingerprint: "d4e5f6a1b2c3",
+    credentialFingerprint: demoSecretFingerprint(XAI_PROVIDER_ID),
     credentialVersion: 1,
     createdByPrincipalId: principalId,
     createdAt: "2026-08-18T11:10:00.000Z",
@@ -1273,7 +1273,7 @@ const modelProvidersSeed: readonly ProjectModelProvider[] = [
     displayName: "Bedrock primary",
     providerType: "bedrock",
     credentialConfigured: true,
-    credentialFingerprint: "e5f6a1b2c3d4",
+    credentialFingerprint: demoSecretFingerprint(BEDROCK_PROVIDER_ID),
     credentialVersion: 1,
     createdByPrincipalId: principalId,
     createdAt: "2026-08-18T11:15:00.000Z",
@@ -1289,7 +1289,7 @@ const sandboxProvidersSeed: readonly ProjectSandboxProvider[] = [
     displayName: "Daytona primary",
     providerType: "daytona",
     credentialConfigured: true,
-    credentialFingerprint: "b2c3d4e5f6a1",
+    credentialFingerprint: demoSecretFingerprint(DAYTONA_PROVIDER_ID),
     credentialVersion: 1,
     target: null,
     restrictedEgress: {
@@ -1320,7 +1320,7 @@ const eventWebhooksSeed: readonly DemoEventWebhook[] = [
     eventKinds: ["run.*", "message.created"],
     includeMessageContent: true,
     credentialConfigured: true,
-    credentialFingerprint: "9c1e2f4a7b3d",
+    credentialFingerprint: demoSecretFingerprint(CONVEX_WEBHOOK_ID),
     credentialVersion: 1,
     previousCredentialExpiresAt: null,
     deliveredPosition: String(DEMO_COMMITTED_POSITION),
@@ -3960,7 +3960,7 @@ export class DemoConsoleApi implements ConsoleApi {
       displayName: input.displayName,
       providerType: input.providerType,
       credentialConfigured: true,
-      credentialFingerprint: "d4e5f6a1b2c3",
+      credentialFingerprint: demoSecretFingerprint(input.key),
       credentialVersion: 1,
       createdByPrincipalId: principalId,
       createdAt: new Date().toISOString(),
@@ -4008,7 +4008,9 @@ export class DemoConsoleApi implements ConsoleApi {
     const updated = {
       ...current,
       credentialVersion: current.credentialVersion + 1,
-      credentialFingerprint: "f6a1b2c3d4e5",
+      credentialFingerprint: demoSecretFingerprint(
+        `${providerId}:${current.credentialVersion + 1}`,
+      ),
       updatedAt: new Date().toISOString(),
     };
     this.#modelProviders = this.#modelProviders.map((entry) =>
@@ -4101,7 +4103,7 @@ export class DemoConsoleApi implements ConsoleApi {
       displayName: input.displayName,
       providerType: input.providerType,
       credentialConfigured: true,
-      credentialFingerprint: "c3d4e5f6a1b2",
+      credentialFingerprint: demoSecretFingerprint(input.key),
       credentialVersion: 1,
       target:
         input.providerType === "boxd"
@@ -4132,7 +4134,9 @@ export class DemoConsoleApi implements ConsoleApi {
     const updated = {
       ...current,
       credentialVersion: current.credentialVersion + 1,
-      credentialFingerprint: "e5f6a1b2c3d4",
+      credentialFingerprint: demoSecretFingerprint(
+        `${providerId}:${current.credentialVersion + 1}`,
+      ),
       updatedAt: new Date().toISOString(),
     };
     this.#sandboxProviders = this.#sandboxProviders.map((entry) =>
@@ -4466,7 +4470,7 @@ export class DemoConsoleApi implements ConsoleApi {
       forcePathStyle: input.forcePathStyle,
       default: makeDefault,
       credentialConfigured: true,
-      credentialFingerprint: "a1b2c3d4e5f6",
+      credentialFingerprint: demoSecretFingerprint(input.key),
       credentialVersion: 1,
       createdByPrincipalId: principalId,
       createdAt: now,
@@ -4492,7 +4496,9 @@ export class DemoConsoleApi implements ConsoleApi {
     const updated = {
       ...current,
       credentialVersion: current.credentialVersion + 1,
-      credentialFingerprint: "b2c3d4e5f6a1",
+      credentialFingerprint: demoSecretFingerprint(
+        `${providerId}:${current.credentialVersion + 1}`,
+      ),
       updatedAt: new Date().toISOString(),
     };
     this.#storageProviders = this.#storageProviders.map((provider) =>

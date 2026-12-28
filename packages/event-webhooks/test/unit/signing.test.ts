@@ -9,8 +9,9 @@ import {
 } from "../../src/index.js";
 
 // Test vector from the Standard Webhooks reference implementations.
+const referenceVector = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
 const vector = {
-  secret: "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw",
+  secret: referenceVector,
   webhookId: "msg_p5jXN8AQM9LWM0D4loKWxJek",
   timestamp: 1614265330,
   body: '{"test": 2432232314}',

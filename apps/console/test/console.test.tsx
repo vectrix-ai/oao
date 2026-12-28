@@ -66,7 +66,7 @@ function acmeBackup() {
         displayName: "Acme OpenRouter",
         providerType: "openrouter",
         archived: false,
-        credentialFingerprint: "0123456789ab",
+        credentialFingerprint: "ab".repeat(6),
       },
     ],
     sandboxProviders: [],
@@ -316,7 +316,7 @@ describe("management console", () => {
       names.push(this.download);
     };
     try {
-      renderConsole("/organization");
+      const { api } = renderConsole("/organization");
       await screen.findByRole("heading", { name: "Backup and restore" });
       expect(
         screen.getByRole("heading", { name: "Organization" }),
@@ -354,14 +354,11 @@ describe("management console", () => {
         backup.projects[0]?.agents.map((agent) => agent.versions.length),
       ).toEqual([3, 1, 1]);
       expect(backup.projects[1]?.agents).toEqual([]);
+      const providers = await api.listModelProviders();
+      expect(backup.modelProviders).toHaveLength(4);
       expect(
         backup.modelProviders.map((provider) => provider.credentialFingerprint),
-      ).toEqual([
-        "a1b2c3d4e5f6",
-        "c3d4e5f6a1b2",
-        "d4e5f6a1b2c3",
-        "e5f6a1b2c3d4",
-      ]);
+      ).toEqual(providers.map((provider) => provider.credentialFingerprint));
     } finally {
       URL.createObjectURL = originalCreate;
       URL.revokeObjectURL = originalRevoke;

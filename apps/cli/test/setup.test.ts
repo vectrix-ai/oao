@@ -134,7 +134,7 @@ class FakeApi implements SetupApi {
       displayName: input.displayName,
       providerType: input.providerType,
       credentialConfigured: true,
-      credentialFingerprint: "0123456789ab",
+      credentialFingerprint: "ab".repeat(6),
       credentialVersion: 1,
       createdByPrincipalId: "principal-1",
       createdAt: "2026-08-27T00:00:00.000Z",

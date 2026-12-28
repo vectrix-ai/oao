@@ -319,10 +319,11 @@ test("a database from an earlier setup is reused by default, an unknown one is n
 });
 
 test("setup asks for a PostgreSQL user when none of the defaults sign in", async () => {
+  const punctuation = "$&:@";
   const server = new FakeServer({
-    accepts: [{ user: "admin", password: "s3cret$&:@" }],
+    accepts: [{ user: "admin", password: punctuation }],
   });
-  const io = new FakeIo(["admin", "y"], ["s3cret$&:@"]);
+  const io = new FakeIo(["admin", "y"], [punctuation]);
   const { result, env } = await withEnv((repositoryRoot) =>
     useExistingPostgres({
       repositoryRoot,
@@ -335,11 +336,11 @@ test("setup asks for a PostgreSQL user when none of the defaults sign in", async
   );
   assert.equal(
     result.DATABASE_URL,
-    "postgresql://admin:s3cret%24%26%3A%40@127.0.0.1:55432/oao",
+    "postgresql://admin:%24%26%3A%40@127.0.0.1:55432/oao",
   );
   assert.match(
     env,
-    /^DATABASE_URL=postgresql:\/\/admin:s3cret%24%26%3A%40@127\.0\.0\.1:55432\/oao$/mu,
+    /^DATABASE_URL=postgresql:\/\/admin:%24%26%3A%40@127\.0\.0\.1:55432\/oao$/mu,
   );
   assert.deepEqual(
     server.connections.map((url) => new URL(url).username),

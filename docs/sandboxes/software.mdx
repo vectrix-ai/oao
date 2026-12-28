@@ -27,8 +27,10 @@ Enable **Read files** if the agent should inspect that page as an image.
   Docker host that can build Linux amd64 images. Restart the local stack.
   The local launcher discovers `.oao/tools/tools.tar.gz` in the checkout.
 - **Other worker deployments** — Copy the archive to every worker and set
-  `OAO_SANDBOX_TOOLS` to its absolute path. Use only a trusted, read-only
-  archive. Leave the variable empty to keep the provider's native software,
+  `OAO_SANDBOX_TOOLS` to its absolute path without `..` or `.` components.
+  Use a trusted, read-only regular file in a directory controlled by the
+  operator. The archive itself cannot be a symbolic link.
+  Leave the variable empty to keep the provider's native software,
   for example when using a custom Daytona Python environment.
 
 On boxd, bundled commands take precedence, including `python` and `python3`.

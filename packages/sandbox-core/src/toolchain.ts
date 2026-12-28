@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, realpath } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 
 interface ToolchainTransport {
   execute(command: string): Promise<number>;
@@ -11,21 +12,42 @@ interface ToolchainTransport {
 // per running sandbox. The guest verifies the actual transfer before use.
 let cached: { key: string; digest: Promise<string> } | undefined;
 
+async function toolArchivePath(path: string) {
+  if (!isAbsolute(path) || normalize(path) !== path)
+    throw new Error("Sandbox tools require a normalized absolute archive path");
+  const directory = await realpath(dirname(path));
+  return join(directory, basename(path));
+}
+
 export async function archiveDigest(path: string) {
-  const file = await stat(path);
-  const key = [path, file.ino, file.size, file.ctimeMs].join(":");
-  if (cached?.key === key) return cached.digest;
-  const digest = (async () => {
-    const hash = createHash("sha256");
-    for await (const chunk of createReadStream(path)) hash.update(chunk);
-    return hash.digest("hex");
-  })();
-  cached = { key, digest };
+  const archivePath = await toolArchivePath(path);
+  const archive = await open(
+    archivePath,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
   try {
-    return await digest;
-  } catch (error) {
-    if (cached?.digest === digest) cached = undefined;
-    throw error;
+    const file = await archive.stat();
+    if (!file.isFile())
+      throw new Error("Sandbox tools require a regular archive file");
+    const key = [archivePath, file.dev, file.ino, file.size, file.ctimeMs].join(
+      ":",
+    );
+    if (cached?.key === key) return cached.digest;
+    const digest = (async () => {
+      const hash = createHash("sha256");
+      for await (const chunk of archive.createReadStream({ autoClose: false }))
+        hash.update(chunk);
+      return hash.digest("hex");
+    })();
+    cached = { key, digest };
+    try {
+      return await digest;
+    } catch (error) {
+      if (cached?.digest === digest) cached = undefined;
+      throw error;
+    }
+  } finally {
+    await archive.close();
   }
 }
 
@@ -33,7 +55,8 @@ export async function provisionSandboxTools(
   path: string,
   remote: ToolchainTransport,
 ) {
-  const digest = await archiveDigest(path);
+  const archive = await toolArchivePath(path);
+  const digest = await archiveDigest(archive);
   const root = "/var/tmp/oao-tools-" + digest;
   const ready = "test -f " + root + "/.ready";
   if ((await remote.execute(ready)) === 0) return root;
@@ -48,7 +71,11 @@ export async function provisionSandboxTools(
       "Sandbox tools require a writable /var/tmp and Linux x86-64",
     );
   try {
-    await remote.upload(path, stage + "/tools.tar.gz");
+    // The remote checks can take time. Revalidate the operator-owned file
+    // before handing the path to the provider SDK.
+    if ((await archiveDigest(archive)) !== digest)
+      throw new Error("Sandbox tools changed before upload");
+    await remote.upload(archive, stage + "/tools.tar.gz");
     const install = [
       "set -eu",
       "cd " + stage,

@@ -5486,7 +5486,10 @@ test(
           { ...valid, endpointUrl: "http://hooks.example.com/oao" },
           { ...valid, endpointUrl: "https://127.0.0.1/oao" },
           { ...valid, endpointUrl: "https://user:pass@hooks.example.com/" },
-          { ...valid, signingSecret: "whsec_c2hvcnQ=" },
+          {
+            ...valid,
+            signingSecret: `whsec_${Buffer.alloc(5).toString("base64")}`,
+          },
           { ...valid, signingSecret: "not-a-webhook-secret" },
           { ...valid, eventKinds: ["run.unknown"] },
           { ...valid, eventKinds: [] },
