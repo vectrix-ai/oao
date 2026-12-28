@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { existsSync, rmSync } from "node:fs";
 import {
   mkdir,
@@ -166,11 +167,12 @@ test("reset refuses a different Docker context without deleting anything", async
 test("reset keeps the database on an existing PostgreSQL server and skips Docker", async () => {
   const directory = await mkdtemp(resolve(tmpdir(), "oao-cli-reset-existing-"));
   const output = [];
+  const key = Buffer.alloc(32, 1).toString("base64");
   try {
     await mkdir(resolve(directory, ".oao/logs"), { recursive: true });
     await writeFile(
       resolve(directory, ".env"),
-      "OAO_POSTGRES_MODE=existing\nDATABASE_URL=postgresql://Jane%20Doe:secret@127.0.0.1:5433/oao\nOAO_CREDENTIAL_ENCRYPTION_KEY=a2V5LWZvci1yZXRhaW5lZC1jcmVkZW50aWFscw==\nOAO_API_PORT=3100\n",
+      `OAO_POSTGRES_MODE=existing\nDATABASE_URL=postgresql://Jane%20Doe:secret@127.0.0.1:5433/oao\nOAO_CREDENTIAL_ENCRYPTION_KEY=${key}\nOAO_API_PORT=3100\n`,
     );
     const result = await resetLocalState({
       repositoryRoot: directory,
@@ -185,10 +187,7 @@ test("reset keeps the database on an existing PostgreSQL server and skips Docker
     // The kept database's credentials need the encryption key; nothing else
     // in .env survives.
     const env = await readFile(resolve(directory, ".env"), "utf8");
-    assert.match(
-      env,
-      /^OAO_CREDENTIAL_ENCRYPTION_KEY=a2V5LWZvci1yZXRhaW5lZC1jcmVkZW50aWFscw==$/mu,
-    );
+    assert.ok(env.split("\n").includes(`OAO_CREDENTIAL_ENCRYPTION_KEY=${key}`));
     assert.doesNotMatch(env, /DATABASE_URL|OAO_POSTGRES_MODE|OAO_API_PORT/u);
     assert.equal((await stat(resolve(directory, ".env"))).mode & 0o777, 0o600);
     assert.equal(existsSync(resolve(directory, ".oao")), false);
@@ -207,7 +206,7 @@ test("reset keeps the database on an existing PostgreSQL server and skips Docker
 
 test("later resets keep the key that an earlier reset kept for an existing server", async () => {
   const directory = await mkdtemp(resolve(tmpdir(), "oao-cli-reset-again-"));
-  const key = "a2V5LWZvci1yZXRhaW5lZC1jcmVkZW50aWFscw==";
+  const key = Buffer.alloc(32, 2).toString("base64");
   const removed = [];
   const reset = (runCommand) =>
     resetLocalState({

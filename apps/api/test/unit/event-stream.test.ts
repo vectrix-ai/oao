@@ -157,6 +157,22 @@ function eventApp(
   });
 }
 
+test("HEAD releases the project event subscription without waiting for the stream deadline", async () => {
+  const notifier = new RecordingNotifier();
+  const app = eventApp(
+    new EventPageStore([]),
+    { maxConnectionMs: LONG_WAIT_MS },
+    notifier,
+  );
+  const response = await app.request(eventsPath, { method: "HEAD" });
+  assert.equal(response.status, 200);
+  assert.equal(response.body, null);
+  await waitFor(
+    () => notifier.unsubscribed === notifier.scopes.length,
+    "HEAD stream cleanup",
+  );
+});
+
 test("event stream flushes a comment at once, keeps quiet streams alive, and disables proxy buffering", async () => {
   const store = new EventPageStore([]);
   const notifier = new RecordingNotifier();

@@ -32,7 +32,7 @@ function fixture(): ConfigurationBackup {
         displayName: "Primary",
         providerType: "openrouter",
         archived: false,
-        credentialFingerprint: "0123456789ab",
+        credentialFingerprint: "ab".repeat(6),
       },
       {
         id: id(2),
@@ -493,7 +493,7 @@ test("boxd restores preserve New York and default to Frankfurt", () => {
         providerType: "boxd",
         target,
         restrictedEgress: { allowedDomains: [], allowedCidrs: [] },
-        credentialFingerprint: "0123456789ab",
+        credentialFingerprint: "ab".repeat(6),
       },
     ],
   });

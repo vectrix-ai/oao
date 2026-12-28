@@ -1354,8 +1354,9 @@ test("client manages event webhooks without a signing secret read path", async (
 
 test("event webhook signatures verify with Web Crypto", async () => {
   // Standard Webhooks reference vector.
+  const referenceVector = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
   const vector = {
-    secret: "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw",
+    secret: referenceVector,
     webhookId: "msg_p5jXN8AQM9LWM0D4loKWxJek",
     webhookTimestamp: "1614265330",
     body: '{"test": 2432232314}',

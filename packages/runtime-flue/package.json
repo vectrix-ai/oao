@@ -33,7 +33,7 @@
     "@oao/tool-broker": "workspace:*",
     "@opentelemetry/api": "1.10.0",
     "@opentelemetry/exporter-trace-otlp-http": "0.301.2",
-    "@opentelemetry/resources": "2.12.1",
+    "@opentelemetry/resources": "3.2.0",
     "@opentelemetry/sdk-node": "0.301.2",
     "pg": "8.23.1",
     "valibot": "1.6.0"

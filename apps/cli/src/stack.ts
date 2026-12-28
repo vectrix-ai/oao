@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdir, open, readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { createSetupFile } from "./setup-files.js";
 
 export interface StackAddresses {
   readonly apiOrigin: string;
@@ -95,33 +94,35 @@ export async function startLocalStack(
     };
   }
 
-  const logDirectory = resolve(repositoryRoot, ".oao/logs");
-  await mkdir(logDirectory, { recursive: true, mode: 0o700 });
-  const logPath = resolve(logDirectory, "setup-stack.log");
-  const log = await open(logPath, "w", 0o600);
-  const child = spawn("pnpm", ["dev:local"], {
-    cwd: repositoryRoot,
-    env: stackEnvironment(values),
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  const append = (chunk: Buffer) => void log.write(chunk);
-  child.stdout?.on("data", append);
-  child.stderr?.on("data", append);
-  let exited:
-    | { readonly code: number | null; readonly signal: NodeJS.Signals | null }
-    | undefined;
-  child.once("exit", (code, signal) => {
-    exited = { code, signal };
-  });
+  const { file: log, path: logPath } = await createSetupFile(
+    repositoryRoot,
+    ".oao/logs/setup-stack.log",
+  );
+  // The child inherits its own descriptors. Do not reopen the log or echo
+  // potentially sensitive service output into setup errors.
+  let exited: string | undefined;
+  let child;
+  try {
+    child = spawn("pnpm", ["dev:local"], {
+      cwd: repositoryRoot,
+      env: stackEnvironment(values),
+      stdio: ["ignore", log.fd, log.fd],
+    });
+    child.once("error", () => {
+      exited = "could not launch pnpm";
+    });
+    child.once("exit", (code, signal) => {
+      exited = String(signal ?? code ?? "unknown");
+    });
+  } finally {
+    await log.close();
+  }
   onProgress("Starting PostgreSQL, migrations, API, runtime, and console…\n");
   const deadline = Date.now() + 300_000;
   while (Date.now() < deadline) {
     if (exited) {
-      await log.close();
-      const contents = await readFile(logPath, "utf8");
-      const tail = contents.split(/\r?\n/u).slice(-25).join("\n");
       throw new Error(
-        `Local stack exited before becoming ready (${exited.signal ?? exited.code ?? "unknown"}).\n${tail}`,
+        `Local stack exited before becoming ready (${exited}). Inspect ${logPath}`,
       );
     }
     if (await stackIsReady(stackAddresses)) {
@@ -143,14 +144,12 @@ export async function startLocalStack(
             if (child.exitCode === null && child.signalCode === null)
               child.kill("SIGKILL");
           }
-          await log.close();
         },
       };
     }
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 500));
   }
   child.kill("SIGINT");
-  await log.close();
   throw new Error(
     `OAO did not become ready within five minutes; inspect ${logPath}`,
   );

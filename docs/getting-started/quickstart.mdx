@@ -79,6 +79,12 @@ The wizard:
 8. Starts a durable session, waits for its first run to settle, and prints the
    assistant response and console URL.
 
+Run setup in a trusted checkout. Use regular files for `.env`,
+`.env.example`, and `.oao/setup-state.json` without symbolic or hard links.
+Keep `.oao` and `.oao/logs` as real directories. If a service exits during
+startup, setup points you to the private `.oao/logs/setup-stack.log` file.
+Each new stack launch replaces this log.
+
 Provider API keys are written only through OAO's encrypted, write-only
 credential API. They are not stored in shell history, `.env`, logs, or
 `.oao/setup-state.json`. The local state file contains only non-secret resource

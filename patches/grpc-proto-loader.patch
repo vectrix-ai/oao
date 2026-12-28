@@ -1,0 +1,12 @@
+diff --git a/build/bin/proto-loader-gen-types.js b/build/bin/proto-loader-gen-types.js
+--- a/build/bin/proto-loader-gen-types.js
++++ b/build/bin/proto-loader-gen-types.js
+@@ -21,7 +21,7 @@
+ const fs = require("fs");
+ const path = require("path");
+ const Protobuf = require("protobufjs");
+-const yargs = require("yargs");
++const yargs = require("yargs")(process.argv.slice(2));
+ const camelCase = require("lodash.camelcase");
+ const util_1 = require("../src/util");
+ const templateStr = "%s";
