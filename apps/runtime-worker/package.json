@@ -28,7 +28,7 @@
     "@oao/sandbox-core": "workspace:*",
     "@oao/sandbox-daytona": "workspace:*",
     "@oao/tool-broker": "workspace:*",
-    "hono": "5.0.6"
+    "hono": "5.0.7"
   },
   "devDependencies": {
     "@oao/api": "workspace:*",

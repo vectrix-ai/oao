@@ -69,6 +69,36 @@ async function openRouterRequest(
   return { payload, sent, request };
 }
 
+test("new pinned chat models preserve OpenRouter routing on both hosts", async () => {
+  for (const providerType of ["openrouter", "openrouter-eu"] as const) {
+    for (const [catalogId, api, contextWindow] of [
+      ["anthropic/claude-opus-5.6", "anthropic-messages", 1_000_000],
+      ["anthropic/claude-sonnet-5.6", "anthropic-messages", 1_000_000],
+      ["openai/gpt-6.3-astra", "openai-responses", 1_050_000],
+    ] as const) {
+      const { providers, registry } = projectRegistry();
+      registry.activate({
+        ...tenantA,
+        providerType,
+        key: "catalog-upgrade-v1",
+        model: `${providerType}/${catalogId}`,
+        routing: { zeroDataRetention: true, allowFallbacks: false },
+      });
+      const provider = providers[0]!;
+      const model = provider.getModels()[0]!;
+      assert.equal(model.api, api);
+      assert.equal(model.contextWindow, contextWindow);
+      assert.equal(model.maxTokens, 128_000);
+      const { sent, request } = await openRouterRequest(provider, model);
+      assert.equal(
+        new URL(request.url).hostname,
+        providerType === "openrouter" ? "openrouter.ai" : "eu.openrouter.ai",
+      );
+      assert.deepEqual(sent.provider, { zdr: true, allow_fallbacks: false });
+    }
+  }
+});
+
 test("test-only deterministic preset remains available to isolated tests", () => {
   const registry = new ImmutableModelPresetRegistry(DEFAULT_LOCAL_PRESETS, {
     hostedEnabled: false,

@@ -40,11 +40,11 @@
     "@oao/sandbox-boxd": "workspace:*",
     "@oao/sandbox-daytona": "workspace:*",
     "@oao/sdk-js": "workspace:*",
-    "hono": "5.0.6",
+    "hono": "5.0.7",
     "pg": "8.23.1"
   },
   "devDependencies": {
-    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/client": "2.6.0",
     "@oao/testkit": "workspace:*",
     "@types/pg": "8.23.1"
   }
