@@ -1,4 +1,9 @@
-export type { BoxdRegion } from "@oao/contracts";
+export type {
+  BoxdRegion,
+  CompletionSummary,
+  CompletionDetail,
+  CompletionListOptions,
+} from "@oao/contracts";
 import type {
   AgentDefinition,
   AgentVersion,

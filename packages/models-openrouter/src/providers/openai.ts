@@ -191,7 +191,7 @@ function withOpenAIModelGenerationSettings<T extends Provider>(
           ...payloadRecord,
           text: {
             ...text,
-            format: { type: settings.textFormat },
+            format: text.format ?? { type: settings.textFormat },
             verbosity: settings.verbosity,
           },
           reasoning: {

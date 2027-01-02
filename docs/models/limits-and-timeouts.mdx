@@ -9,6 +9,8 @@ shared prompt cache prefix may be, and which prompt cache lifetime is
 requested. Unlike immutable generation `settings`, limits have a mutable
 history so you can tune them without publishing new agent versions.
 
+[Chat Completions](/integrations/completions) use the latest preset limits and a 240-second provider deadline. The API admits ten concurrent calls per process by default. Set `OAO_COMPLETION_CONCURRENCY` to a positive integer to change this limit. Excess requests return 429. Agent compaction and worker retries apply only to runs.
+
 ## Preset limits
 
 A model preset accepts four optional limits:

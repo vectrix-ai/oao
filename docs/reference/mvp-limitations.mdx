@@ -6,6 +6,7 @@ description: Know which workflows are implemented now and which remain explicit 
 The current repository is a local-first MVP. These boundaries are intentional
 and should shape integrations:
 
+- **[Chat Completions](/integrations/completions)** support one text or JSON answer, optionally streamed. Tools, files, audio, images, sandboxes, durable retries and OpenAI stored-completion routes are unavailable. Use OAO’s own read endpoints for history.
 - **PostgreSQL is the only application database.** OAO has no Convex or Redis
   dependency. [Event webhooks](/integrations/event-webhooks) can push product
   events to a receiver you run, such as a Convex HTTP action, but OAO never

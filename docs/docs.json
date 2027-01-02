@@ -83,6 +83,7 @@
       {
         "group": "Connect your app",
         "pages": [
+          "integrations/completions",
           "integrations/files",
           "integrations/codebase",
           "integrations/event-webhooks",

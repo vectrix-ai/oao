@@ -7,6 +7,8 @@ A model price belongs to one model preset in USD per one million tokens, so
 each project maintains its own negotiated or list rates independently. Past runs
 always keep the exact cost and rate snapshot recorded when they ran.
 
+[Chat Completions](/integrations/completions) use the same price snapshot at call start, including cache rates and long-context tiers. Without a preset price, OAO uses provider-reported cost or catalog pricing when available. Failed and cancelled calls may lack usage and understate cost.
+
 ## The four token rates
 
 Providers bill each token category differently, so every price tier defines

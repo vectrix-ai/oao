@@ -1,3 +1,9 @@
+import {
+  registerCompletionRoutes,
+  isOpenAIPath,
+  openAIError,
+  type ChatPort,
+} from "./completions.js";
 import { FILE_REFERENCE_ID, FILE_DELIVERY_HEADER } from "@oao/contracts";
 import { downloadFileReference } from "@oao/db-postgres";
 import { runRequest } from "./store.js";
@@ -195,6 +201,10 @@ const EMPTY_MODEL_CATALOG: ModelCatalogPort = Object.freeze({
 });
 
 export interface ApiDependencies {
+  readonly completions?: ChatPort;
+  readonly completionConcurrency?: number;
+  readonly completionTimeoutMs?: number;
+  readonly shutdown?: AbortSignal;
   readonly sentryOAuth?: SentryOAuth;
   readonly onSystemError?: (operation: string, error: unknown) => void;
   readonly store: PostgresApiStore;
@@ -244,8 +254,8 @@ export interface ApiAuthConfiguration {
   readonly refreshCookieMaxAgeSeconds?: number;
 }
 
-type Variables = { principal: Principal; requestId: string };
-type ApiContext = Context<{ Variables: Variables }>;
+export type Variables = { principal: Principal; requestId: string };
+export type ApiContext = Context<{ Variables: Variables }>;
 const ALLOWED_SCOPES = new Set<string>(["*", ...AUTHORIZATION_ACTIONS]);
 const UNSAFE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
@@ -2327,7 +2337,11 @@ export function createApiApp(dependencies: ApiDependencies): Hono<{
     )
       await runRequest.run(correlation, next);
     else await next();
-    if (c.res.status >= 500 && !["/readyz", "/healthz"].includes(c.req.path)) {
+    if (
+      c.res.status >= 500 &&
+      !(isOpenAIPath(c.req.path) && [502, 504].includes(c.res.status)) &&
+      !["/readyz", "/healthz"].includes(c.req.path)
+    ) {
       const actor = c.get("principal");
       if (actor && dependencies.credentialCipher) {
         // Use the registered template, never the incoming URL or query.
@@ -3596,6 +3610,7 @@ export function createApiApp(dependencies: ApiDependencies): Hono<{
     assertOrganizationAdministrator,
     parseSkillVersionInput,
   });
+  registerCompletionRoutes(app, dependencies, assertProject, pagination);
   registerRunRoutes(app, dependencies);
   registerEventRoutes(app, dependencies);
   registerOaoMcpRoute(
@@ -3604,6 +3619,8 @@ export function createApiApp(dependencies: ApiDependencies): Hono<{
   );
 
   app.notFound((c) => {
+    if (isOpenAIPath(c.req.path))
+      return openAIError(404, "not_found", "Route not found");
     const requestId = c.get("requestId") ?? randomUUID();
     return c.json(
       {
@@ -3614,8 +3631,14 @@ export function createApiApp(dependencies: ApiDependencies): Hono<{
   });
   app.onError((error, c) => {
     const requestId = c.get("requestId") ?? randomUUID();
-    dependencies.onError?.({ requestId, error });
     const envelope = errorEnvelope(error, requestId);
+    if (isOpenAIPath(c.req.path))
+      return openAIError(
+        envelope.status,
+        envelope.body.error.code,
+        envelope.body.error.message,
+      );
+    dependencies.onError?.({ requestId, error });
     return new Response(JSON.stringify(envelope.body), {
       status: envelope.status,
       headers: {

@@ -1712,3 +1712,31 @@ test("Sentry client scopes settings, authorization and test delivery by project"
     ),
   );
 });
+
+test("completion reads and OpenAI base URL use the configured prefix", async () => {
+  const urls: string[] = [];
+  const client = new OaoClient({
+    baseUrl: "https://example.test/",
+    apiPrefix: "api/v1",
+    fetch: async (input) => {
+      urls.push(String(input));
+      return Response.json({});
+    },
+  });
+  assert.equal(
+    client.openAIBaseURL("p"),
+    "https://example.test/api/v1/projects/p/openai/v1",
+  );
+  await client.listCompletions("p", {
+    status: "failed",
+    modelPreset: "small",
+    createdOn: "2026-01-01",
+    limit: 2,
+    cursor: "a+",
+  });
+  await client.getCompletion("p", "chatcmpl-a/b");
+  assert.deepEqual(urls, [
+    "https://example.test/api/v1/projects/p/completions?status=failed&modelPreset=small&createdOn=2026-01-01&limit=2&cursor=a%2B",
+    "https://example.test/api/v1/projects/p/completions/chatcmpl-a%2Fb",
+  ]);
+});

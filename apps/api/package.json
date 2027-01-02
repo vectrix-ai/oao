@@ -41,11 +41,13 @@
     "@oao/sandbox-daytona": "workspace:*",
     "@oao/sdk-js": "workspace:*",
     "hono": "5.0.7",
-    "pg": "8.23.1"
+    "pg": "8.23.1",
+    "valibot": "1.6.0"
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "2.6.0",
     "@oao/testkit": "workspace:*",
-    "@types/pg": "8.23.1"
+    "@types/pg": "8.23.1",
+    "openai": "7.59.0"
   }
 }

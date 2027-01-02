@@ -185,6 +185,10 @@ export function createRoutes(apiPrefix = "/v1") {
     agentVersions,
     agentVersion: (projectId: string, agentId: string, versionId: string) =>
       `${agentVersions(projectId, agentId)}/${segment(versionId)}`,
+    openAI: (projectId: string) => `${project(projectId)}/openai/v1`,
+    completions: (projectId: string) => `${project(projectId)}/completions`,
+    completion: (projectId: string, id: string) =>
+      `${project(projectId)}/completions/${segment(id)}`,
     sessions: (projectId: string) => `${project(projectId)}/sessions`,
     session: (projectId: string, sessionId: string) =>
       `${project(projectId)}/sessions/${segment(sessionId)}`,

@@ -10,6 +10,9 @@ import type {
   SentryTestResult,
 } from "./types.js";
 import type {
+  CompletionListOptions,
+  CompletionSummary,
+  CompletionDetail,
   AgentDefinition,
   AgentVersion,
   AgentDelegation,
@@ -1445,6 +1448,29 @@ export class OaoClient {
       this.routes.agentVersion(projectId, agentId, versionId),
       options,
     );
+  }
+
+  openAIBaseURL(projectId: string): string {
+    return this.#url(this.routes.openAI(projectId));
+  }
+
+  listCompletions(
+    projectId: string,
+    filters: CompletionListOptions = {},
+    options?: RequestOptions,
+  ): Promise<Page<CompletionSummary>> {
+    return this.#request(
+      this.#path(this.routes.completions(projectId), filters),
+      options,
+    );
+  }
+
+  getCompletion(
+    projectId: string,
+    id: string,
+    options?: RequestOptions,
+  ): Promise<CompletionDetail> {
+    return this.#request(this.routes.completion(projectId, id), options);
   }
 
   listSessions(

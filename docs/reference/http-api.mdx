@@ -22,7 +22,7 @@ Content-Type: application/json
 Idempotency-Key: unique-key-for-this-logical-write
 ```
 
-`Idempotency-Key` is required for operations that change application state.
+`Idempotency-Key` is required for operations that change application state except Chat Completions. Each completion request starts a new call.
 
 An organization API key authenticates against any project of its
 organization: the project addressed in the URL path selects the acting
@@ -36,6 +36,22 @@ resolved and what a project key may not do.
 HTTP for external agents. It accepts only an API key as a bearer token; see
 [Manage OAO through MCP](/integrations/oao-mcp-server).
 
+## Chat Completions
+
+Append these routes to `/v1/projects/{projectId}`. See [OpenAI-compatible completions](/integrations/completions) for request fields, responses and streaming examples.
+
+| Method and path                    | Scope               | Result                                                                                                        |
+| ---------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `POST /openai/v1/chat/completions` | `completion:create` | One `chat.completion` or an SSE stream of `chat.completion.chunk` events.                                     |
+| `GET /openai/v1/models`            | `completion:create` | A list object with active presets in `data`.                                                                  |
+| `GET /openai/v1/models/{id}`       | `completion:create` | Model object with preset key `id`, `created` in Unix seconds and `owned_by: "oao"`.                           |
+| `GET /completions`                 | `session:read`      | Newest first, with `limit`, `cursor`, `status`, exact `modelPreset` and UTC `createdOn` (YYYY-MM-DD) filters. |
+| `GET /completions/{completionId}`  | `session:read`      | Stored detail by UUID with or without the `chatcmpl-` prefix.                                                 |
+
+The `status` filter accepts `in_progress`, `completed`, `failed`, `cancelled` or `interrupted`. List entries contain `id`, `modelPreset`, `providerModel`, `status`, `streamed`, `format`, `contentStored`, `startedAt`, `completedAt`, `inputTokens`, `outputTokens` and `costMicrounits` (millionths of USD). Missing usage and cost are null. Detail adds `createdByPrincipalId`, `finishReason`, `failureCode`, `parsedJson`, `messages`, `responseFormat`, `settings`, `metadata`, `endUser` and `outputText`. Content fields are null when storage was disabled.
+
+The OAO SDK provides `openAIBaseURL(projectId)`, `listCompletions(projectId, filters)` and `getCompletion(projectId, id)`. Use an OpenAI client for generation.
+
 ## TypeScript SDK helpers
 
 The workspace SDK exposes the same context and run-settling operations used by
@@ -45,7 +61,7 @@ the guided setup:
 import { OaoClient } from "@oao/sdk-js";
 
 const oao = new OaoClient({
-  baseUrl: "http://127.0.0.1:3000/v1",
+  baseUrl: "http://127.0.0.1:3000",
   apiKey: process.env.OAO_API_KEY,
 });
 
@@ -1621,7 +1637,7 @@ Never parse or synthesize a cursor. Pass `nextCursor` back unchanged.
 
 ## Errors
 
-Non-success responses use a redacted envelope and include the request ID:
+The project `/openai/` routes use `{ "error": { "message": "...", "type": "invalid_request_error", "param": "model", "code": "model_not_found" } }`, including for authentication and routing errors. Only a provider 400 can include a redacted, truncated provider message. Other routes use the OAO envelope with a request ID:
 
 ```json
 {

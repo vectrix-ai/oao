@@ -138,6 +138,8 @@ curl -sS -c "$COOKIE_JAR" -X POST \
 PROJECT_ID="$(curl -sS -b "$COOKIE_JAR" "$API/v1/context" | jq -r '.project.id')"
 ```
 
+For [Chat Completions](/integrations/completions), grant `completion:create` to list and call presets. Owners and admins have this permission. Members, viewers and the default API key selection do not. Existing explicit keys keep their scopes. Grant `session:read` only to readers who may inspect stored exchanges as well as session transcripts.
+
 For a client that creates and watches sessions, grant only:
 
 ```text
@@ -261,7 +263,7 @@ project, and no caller can delete the organization's last project.
 
 ## Write safety
 
-Every project-state mutation requires a caller-generated `Idempotency-Key` header.
+Except for Chat Completions, every project-state mutation requires a caller-generated `Idempotency-Key` header.
 Retry the same logical request with the same key and identical body. Reusing a
 key with a different body produces a conflict instead of creating ambiguous
 duplicate work.

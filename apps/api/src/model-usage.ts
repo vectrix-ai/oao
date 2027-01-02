@@ -1,3 +1,4 @@
+import { COMPLETIONS_AGENT_ID } from "@oao/contracts";
 import type {
   CostProvenance,
   ProjectUsage,
@@ -479,7 +480,10 @@ const GROUPS: Readonly<
     key: `to_char(m.started_at AT TIME ZONE 'UTC','YYYY-MM-DD')`,
     label: `to_char(m.started_at AT TIME ZONE 'UTC','YYYY-MM-DD')`,
   },
-  agent: { key: "d.id::text", label: "max(d.name)" },
+  agent: {
+    key: `COALESCE(d.id::text,'${COMPLETIONS_AGENT_ID}')`,
+    label: "COALESCE(max(d.name),'Completions')",
+  },
   model: { key: "m.model_key", label: "m.model_key" },
 };
 
@@ -493,17 +497,17 @@ const AGGREGATES = `count(DISTINCT r.session_id)::int AS session_count,
   (count(*) FILTER (WHERE ${UNPRICED_INVOCATION_SQL}))::int AS unpriced_calls`;
 
 const FROM_INVOCATIONS = `FROM oao.model_invocations m
-  JOIN oao.runs r
+  LEFT JOIN oao.runs r
     ON r.organization_id=m.organization_id AND r.project_id=m.project_id
    AND r.id=m.run_id
-  JOIN oao.agent_versions v
+  LEFT JOIN oao.agent_versions v
     ON v.organization_id=r.organization_id AND v.project_id=r.project_id
    AND v.id=r.agent_version_id
-  JOIN oao.agent_definitions d
+  LEFT JOIN oao.agent_definitions d
     ON d.organization_id=v.organization_id AND d.project_id=v.project_id
    AND d.id=v.agent_definition_id
  WHERE m.organization_id=$1 AND m.project_id=$2
-   AND m.started_at>=$3 AND m.started_at<$4`;
+   AND (m.run_id IS NULL OR d.id IS NOT NULL) AND m.started_at>=$3 AND m.started_at<$4`;
 
 /** A project's model usage over a period, one row per hour, day, agent, or model. */
 export async function readProjectUsage(
@@ -761,7 +765,7 @@ export async function readProjectUsageDashboard(
     }
   >(
     `SELECT u.agent_id,
-            COALESCE(max(d.name), u.agent_id::text) AS agent_name,
+            CASE WHEN u.agent_id='${COMPLETIONS_AGENT_ID}' THEN 'Completions' ELSE COALESCE(max(d.name), u.agent_id::text) END AS agent_name,
             ${DASHBOARD_ROLLUP_COLUMNS}
        FROM ${table} u
        LEFT JOIN oao.agent_definitions d

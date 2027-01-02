@@ -7,6 +7,7 @@ import {
 import { isOpenRouterProviderType } from "@oao/contracts";
 import { createPool, migrate, PostgresWakeNotifier } from "@oao/db-postgres";
 import {
+  completionPort,
   isApprovedCatalogModel,
   listApprovedModelCatalog,
   listBedrockModelCatalog,
@@ -70,7 +71,11 @@ const credentialCipher = process.env.OAO_CREDENTIAL_ENCRYPTION_KEY
     )
   : undefined;
 
+const shutdown = new AbortController();
 const app = createApiApp({
+  completions: completionPort,
+  shutdown: shutdown.signal,
+  completionConcurrency: configuration.completionConcurrency,
   onSystemError: operator.report,
   ...(process.env.OAO_SENTRY_CLIENT_ID && process.env.OAO_SENTRY_CLIENT_SECRET
     ? {
@@ -204,6 +209,7 @@ process.stdout.write(
 );
 
 const close = (): void => {
+  shutdown.abort();
   server.close(() => {
     void notifier
       .close()
