@@ -27,6 +27,35 @@ export async function findRunModelPresetPrice(
     readonly at: Date;
   },
 ): Promise<{ readonly id: string; readonly rates: ModelPriceRates } | null> {
+  return lookupPrice(
+    client,
+    input,
+    `SELECT v.config->>'modelPreset'
+       FROM oao.runs r JOIN oao.agent_versions v
+         ON v.organization_id=r.organization_id AND v.project_id=r.project_id AND v.id=r.agent_version_id
+      WHERE r.organization_id=$1 AND r.project_id=$2 AND r.id=$3`,
+    input.runId,
+  );
+}
+
+export function findModelPresetPrice(
+  client: Queryable,
+  input: {
+    organizationId: string;
+    projectId: string;
+    modelPreset: string;
+    at: Date;
+  },
+) {
+  return lookupPrice(client, input, "$3", input.modelPreset);
+}
+
+async function lookupPrice(
+  client: Queryable,
+  input: { organizationId: string; projectId: string; at: Date },
+  selector: string,
+  key: string,
+): Promise<{ readonly id: string; readonly rates: ModelPriceRates } | null> {
   const result = await client.query(
     `SELECT price.id,
             price.input_usd_per_million::float8 AS input_usd_per_million,
@@ -38,15 +67,7 @@ export async function findRunModelPresetPrice(
             price.long_context_cached_input_usd_per_million::float8 AS long_context_cached_input_usd_per_million,
             price.long_context_cache_write_usd_per_million::float8 AS long_context_cache_write_usd_per_million,
             price.long_context_output_usd_per_million::float8 AS long_context_output_usd_per_million
-       FROM oao.runs r
-       JOIN oao.agent_versions v
-         ON v.organization_id=r.organization_id
-        AND v.project_id=r.project_id
-        AND v.id=r.agent_version_id
-       JOIN oao.project_model_presets p
-         ON p.organization_id=v.organization_id
-        AND p.project_id=v.project_id
-        AND p.preset_key=v.config->>'modelPreset'
+       FROM oao.project_model_presets p
        JOIN LATERAL (
          SELECT candidate.* FROM oao.model_preset_prices candidate
           WHERE candidate.organization_id=p.organization_id
@@ -55,8 +76,8 @@ export async function findRunModelPresetPrice(
             AND candidate.valid_from<=$4
           ORDER BY candidate.valid_from DESC LIMIT 1
        ) price ON true
-      WHERE r.organization_id=$1 AND r.project_id=$2 AND r.id=$3`,
-    [input.organizationId, input.projectId, input.runId, input.at],
+      WHERE p.organization_id=$1 AND p.project_id=$2 AND p.preset_key=(${selector})`,
+    [input.organizationId, input.projectId, key, input.at],
   );
   const row = result.rows[0] as RunPresetPriceRow | undefined;
   if (!row) return null;

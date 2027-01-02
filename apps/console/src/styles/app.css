@@ -3459,3 +3459,22 @@ span.usage-entity-name.mono {
     );
   }
 }
+
+.completion-settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+  gap: var(--sp-4);
+}
+
+.completion-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.completion-preview {
+  display: block;
+  max-width: 15rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

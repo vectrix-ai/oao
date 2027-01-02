@@ -1,4 +1,8 @@
 import type {
+  CompletionSummary,
+  CompletionDetail,
+  CompletionListOptions,
+  Page,
   SentryStatus,
   SentryInput,
   SentryAuthorization,
@@ -2195,6 +2199,18 @@ export class HttpConsoleApi implements ConsoleApi {
       method: "POST",
       body: JSON.stringify(input),
     });
+
+  listCompletions = async (
+    filters: CompletionListOptions,
+  ): Promise<Page<CompletionSummary>> => {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(filters))
+      if (value !== undefined) params.set(key, String(value));
+    return this.#projectRequest("/completions?" + params.toString());
+  };
+
+  getCompletion = async (id: string): Promise<CompletionDetail> =>
+    this.#projectRequest("/completions/" + encodeURIComponent(id));
 
   listSessions = async (filters: ListFilters) => {
     const response = await this.#projectRequest<

@@ -118,6 +118,8 @@ loop. Set `DATABASE_POOL_MAX` on both workloads and the others on the worker:
 | `OAO_WAKE_CONCURRENCY` | `32`    | 1 to 256     | Runtime wakes, such as run admissions, one worker handles at the same time.             |
 | `OAO_WAKE_POLL_MS`     | `1000`  | 100 to 60000 | How often the worker looks for due wakes when no notification arrives; only a fallback. |
 
+For [Chat Completions](/integrations/completions), the API also needs outbound access to the configured model providers. Set `OAO_COMPLETION_CONCURRENCY` on the API to limit simultaneous calls per process (default 10). Allow enough request time for the 240-second deadline and final database write. Streaming needs a proxy that forwards SSE without buffering.
+
 A new run notifies the worker when its transaction commits, so it starts within
 milliseconds; the poll only covers a lost notification. Each worker also keeps
 up to two LISTEN connections outside its pool, one for runtime wakes and one for

@@ -16,3 +16,4 @@ export * from "./providers/openai.js";
 export * from "./providers/openrouter.js";
 export * from "./providers/xai.js";
 export * from "./testing.js";
+export * from "./completion.js";

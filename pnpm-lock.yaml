@@ -107,6 +107,9 @@ importers:
       pg:
         specifier: 8.23.1
         version: 8.23.1
+      valibot:
+        specifier: 1.6.0
+        version: 1.6.0(typescript@5.9.3)
     devDependencies:
       '@modelcontextprotocol/client':
         specifier: 2.6.0
@@ -117,6 +120,9 @@ importers:
       '@types/pg':
         specifier: 8.23.1
         version: 8.23.1
+      openai:
+        specifier: 7.59.0
+        version: 7.59.0(@aws-sdk/credential-provider-node@3.973.5)(@smithy/signature-v4@5.8.0)(google-auth-library@10.9.1)(undici@8.14.1)(ws@8.23.4)(zod@4.6.7)
 
   apps/cli:
     dependencies:
@@ -407,6 +413,9 @@ importers:
       '@oao/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@oao/domain':
+        specifier: workspace:*
+        version: link:../domain
       valibot:
         specifier: 1.6.0
         version: 1.6.0(typescript@5.9.3)
@@ -6225,6 +6234,15 @@ snapshots:
   openai@7.59.0(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.8.0)(google-auth-library@10.9.1)(undici@8.14.1)(ws@8.23.4)(zod@4.6.7):
     optionalDependencies:
       '@aws-sdk/credential-provider-node': 3.972.82
+      '@smithy/signature-v4': 5.8.0
+      google-auth-library: 10.9.1
+      undici: 8.14.1
+      ws: 8.23.4
+      zod: 4.6.7
+
+  openai@7.59.0(@aws-sdk/credential-provider-node@3.973.5)(@smithy/signature-v4@5.8.0)(google-auth-library@10.9.1)(undici@8.14.1)(ws@8.23.4)(zod@4.6.7):
+    optionalDependencies:
+      '@aws-sdk/credential-provider-node': 3.973.5
       '@smithy/signature-v4': 5.8.0
       google-auth-library: 10.9.1
       undici: 8.14.1

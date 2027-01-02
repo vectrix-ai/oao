@@ -18,6 +18,7 @@ export interface ApiServerConfiguration {
   readonly databaseUrl: string;
   /** Pool size from `DATABASE_POOL_MAX`, 1 to 200; 10 when unset. */
   readonly databasePoolMax: number;
+  readonly completionConcurrency: number;
   readonly port: number;
   readonly appOrigins: readonly string[];
   readonly appOrigin: string;
@@ -70,6 +71,11 @@ export function loadServerConfiguration(
   return {
     authProvider,
     databaseUrl,
+    completionConcurrency: parsePositiveInteger(
+      environment.OAO_COMPLETION_CONCURRENCY,
+      "OAO_COMPLETION_CONCURRENCY",
+      10,
+    ),
     databasePoolMax: databasePoolMax(environment),
     port,
     appOrigins,

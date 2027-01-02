@@ -1,3 +1,4 @@
+import { COMPLETIONS_AGENT_ID } from "@oao/contracts";
 import { BarChart3, RefreshCw, X } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -786,6 +787,7 @@ export function UsageDashboardPage() {
             onChange={(event) => setAgentId(event.target.value)}
           >
             <option value="">All agents</option>
+            <option value={COMPLETIONS_AGENT_ID}>Completions (no agent)</option>
             {(agents.data ?? []).map((agent) => (
               <option key={agent.id} value={agent.id}>
                 {agent.name}
@@ -1157,13 +1159,21 @@ export function UsageDashboardPage() {
                     <td className="usage-entity">
                       <Link
                         className="usage-entity-name"
-                        to={`/agents/${row.agentId}`}
+                        to={
+                          row.agentId === COMPLETIONS_AGENT_ID
+                            ? "/completions"
+                            : `/agents/${row.agentId}`
+                        }
                         title={row.agentName}
                       >
                         {row.agentName}
                       </Link>
                     </td>
-                    <td className="numeric">{formatNumber(row.runsStarted)}</td>
+                    <td className="numeric">
+                      {row.agentId === COMPLETIONS_AGENT_ID
+                        ? "—"
+                        : formatNumber(row.runsStarted)}
+                    </td>
                     <td className="numeric">{formatNumber(row.modelCalls)}</td>
                     <td>
                       <HitRateCell rate={row.cacheHitRate} />

@@ -1,0 +1,97 @@
+---
+title: OpenAI-compatible completions
+description: Call a project model preset with an OpenAI client, stream text or JSON, and inspect usage and stored exchanges.
+---
+
+Use Chat Completions for a single text task such as extracting a date, classifying a message or rewriting a paragraph. The API calls the model directly. You don't need an agent, session, worker or polling loop. Each request supplies its own history.
+
+## Connect a client
+
+1. In **Models**, connect a provider and approve a project preset. Its key is the client’s `model`. OAO uses the preset's credential, routing (including OpenRouter EU), generation settings, limits and pricing.
+2. In **API keys**, create a project key with `completion:create`. Keep it on your server. To read stored exchanges, grant `session:read` separately.
+3. Set the OpenAI client's base URL to `https://<host>/v1/projects/<projectId>/openai/v1`. Send the key as `Authorization: Bearer <key>`. Behind Identity-Aware Proxy, also supply the IAP token as `Proxy-Authorization: Bearer <token>` through the client's default headers.
+
+```ts
+import OpenAI from "openai";
+
+const client = new OpenAI({
+  baseURL: "https://api.example.com/v1/projects/<projectId>/openai/v1",
+  apiKey: process.env.OAO_API_KEY,
+  maxRetries: 0,
+});
+
+const request = {
+  model: "small-v1",
+  messages: [
+    { role: "system" as const, content: "Extract the delivery date." },
+    { role: "user" as const, content: "The order arrives on 12 May." },
+  ],
+};
+const result = await client.chat.completions.create(request);
+console.log(result.id, result.usage);
+```
+
+Use `client.models.list()` and `client.models.retrieve("small-v1")` to discover active presets. The result has a `chatcmpl-<uuid>` ID, one choice, text in `choices[0].message.content` and a finish reason of `stop` or `length`. When available, `usage` includes `prompt_tokens` (including cache reads and writes), `prompt_tokens_details.cached_tokens`, `completion_tokens`, `total_tokens` and an extra numeric `cost` in USD. A zero cost may indicate missing pricing.
+
+## Request structured output
+
+```ts
+const structured = await client.chat.completions.create({
+  ...request,
+  response_format: {
+    type: "json_schema",
+    json_schema: {
+      name: "delivery",
+      strict: true,
+      schema: {
+        type: "object",
+        properties: { date: { type: "string" } },
+        required: ["date"],
+        additionalProperties: false,
+      },
+    },
+  },
+});
+```
+
+Parse and validate the returned string in your application, including when `strict` is true. The provider controls decoding. A truncated or mismatched answer can still return HTTP 200. OAO records whether JSON parsing succeeded. OpenAI wire formats receive the supplied schema. Anthropic and Bedrock use their native structured-output formats and omit numeric, length and array-size bounds. Providers can reject unsupported schemas. For an unspecified object shape use `{ type: "json_object" }`, which adds an instruction to return only JSON and uses native JSON mode where available.
+
+## Stream an answer
+
+```ts
+const stream = await client.chat.completions.create({
+  ...request,
+  stream: true,
+  stream_options: { include_usage: true },
+  store: false,
+});
+for await (const chunk of stream) {
+  const text = chunk.choices[0]?.delta.content;
+  if (text) process.stdout.write(text);
+  if (chunk.usage) console.log(chunk.usage);
+}
+```
+
+Server-sent events carry an assistant role, text deltas, a finish reason, then `[DONE]`. Request `include_usage` to receive one extra chunk with empty `choices` before `[DONE]`. Ignore keepalive comments. A failure after streaming starts sends an error object and closes the stream without `[DONE]`. Disconnecting cancels generation. Partial answers can have incomplete or unavailable billing data.
+
+## Supported fields
+
+| Fields                                                                                    | Behavior                                                                                                                                                                                                      |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`, `messages`                                                                       | Required. Use the exact preset key and a nonempty array. Roles are `system`, `developer` (treated as system), `user` and `assistant`. Content is a string or an array of `{ type: "text", text: "…" }` parts. |
+| `response_format`                                                                         | `text`, `json_object` or `json_schema` with `name`, `schema`, optional `description` and `strict`.                                                                                                            |
+| `max_tokens`, `max_completion_tokens`                                                     | Positive integers limited by the preset. If you send both they must agree. Presets that use the Responses API need at least 16.                                                                               |
+| `temperature`, `top_p`                                                                    | Forwarded. Individual models may refuse sampling options.                                                                                                                                                     |
+| `stop`                                                                                    | One string or up to four strings. Supported on Chat Completions, Anthropic Messages and Bedrock Converse. Responses presets reject it.                                                                        |
+| `seed`, `frequency_penalty`, `presence_penalty`, `logit_bias`, `logprobs`, `top_logprobs` | Only for presets using the upstream Chat Completions protocol. `top_logprobs` requires `logprobs: true`.                                                                                                      |
+| `n`, `tools`, `tool_choice`                                                               | Only `1`, `[]` and `"none"`, respectively.                                                                                                                                                                    |
+| `stream`, `stream_options.include_usage`                                                  | Both default to false. Only send stream options when streaming.                                                                                                                                               |
+| `store`, `user`, `metadata`                                                               | Storage defaults to true. User is a string. Metadata accepts up to 16 string pairs with 64-character keys and 512-character values.                                                                           |
+
+An optional field set to `null` counts as unset. Other fields return 400 with a parameter name. This includes tools and function calls, files, images, audio, reasoning controls, verbosity, service tiers, prediction, web search and provider-specific routing, plugins, usage or cache overrides.
+
+## Storage and errors
+
+**Observe → Completions** lists stored calls by the start of their last user message. By default project readers with `session:read` can see messages, response format, settings, metadata, user and answer, including partial text on failure. As with sessions, records remain until project deletion. Don't put credentials in prompts. With `store: false`, OAO retains operational data such as preset, caller principal, format type, timing, outcome, usage and cost. It omits all message and answer text, schema, request settings, user and custom metadata. This setting governs OAO storage only. Check your provider's retention policy separately.
+
+Requests are limited to 1 MiB. The [API reference](/reference/http-api#chat-completions) covers stored reads and error fields. A 400 indicates an invalid parameter or provider rejection, 401 and 403 indicate authentication and permission failures, and 404 can mean an unknown or archived preset. Respect `Retry-After` on 429. A provider failure returns 502. The 240-second deadline returns 504 with `x-should-retry: false` before streaming starts. Every retry is a new, potentially billable call, even if you reuse an idempotency key.

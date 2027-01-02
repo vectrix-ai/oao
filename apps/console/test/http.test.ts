@@ -3022,3 +3022,34 @@ it("connects and tests Sentry inside the active project", async () => {
     root,
   ]);
 });
+
+it("sends completion filters and reads the stored exchange through project routes", async () => {
+  const page = {
+    data: [{ id: "chatcmpl-1" }],
+    pageInfo: { hasMore: false, nextCursor: null },
+  };
+  const detail = { ...page.data[0], outputText: "Answer" };
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce(jsonResponse(CONTEXT))
+    .mockResolvedValueOnce(jsonResponse(page))
+    .mockResolvedValueOnce(jsonResponse(detail));
+  vi.stubGlobal("fetch", fetchMock);
+  const api = new HttpConsoleApi();
+  expect(
+    await api.listCompletions({
+      status: "completed",
+      modelPreset: "small",
+      createdOn: "2026-01-03",
+      cursor: "a+",
+      limit: 2,
+    }),
+  ).toEqual(page);
+  expect(await api.getCompletion("chatcmpl-1")).toEqual(detail);
+  expect(fetchMock.mock.calls[1]?.[0]).toBe(
+    `/v1/projects/${PROJECT_ID}/completions?status=completed&modelPreset=small&createdOn=2026-01-03&cursor=a%2B&limit=2`,
+  );
+  expect(fetchMock.mock.calls[2]?.[0]).toBe(
+    `/v1/projects/${PROJECT_ID}/completions/chatcmpl-1`,
+  );
+});

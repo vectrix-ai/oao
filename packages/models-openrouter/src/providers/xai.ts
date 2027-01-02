@@ -213,7 +213,9 @@ function withXAIModelGenerationSettings<T extends Provider>(
           },
           text: {
             ...(record(payloadRecord.text) ?? {}),
-            format: { type: settings.textFormat },
+            format: record(payloadRecord.text)?.format ?? {
+              type: settings.textFormat,
+            },
           },
         };
       },

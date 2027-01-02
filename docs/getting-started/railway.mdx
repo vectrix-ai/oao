@@ -65,6 +65,8 @@ outbound HTTPS access to their endpoints. `DATABASE_POOL_MAX`,
 worker's wake loop; see [Database connections and run
 start](/getting-started/gcp#database-connections-and-run-start).
 
+The web service makes [Chat Completions](/integrations/completions) requests directly. Give it outbound HTTPS access to model providers and configure `OAO_COMPLETION_CONCURRENCY` there if you need a limit other than ten simultaneous calls per process.
+
 ## Provision the first identity
 
 Migrations run idempotently when the API and runtime start, but migrations do

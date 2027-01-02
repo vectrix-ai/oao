@@ -33,6 +33,8 @@ PostgreSQL <---------------------------- Flue runtime worker
 OTel SDK -> optional Collector -> configured OTLP backend
 ```
 
+The API also serves one-shot Chat Completions directly through the project model adapters. A short tenant transaction records the request, the provider streams outside the transaction, and a second transaction records the outcome and one model invocation. Calls have no session or run. With storage disabled the record excludes caller content.
+
 ## Non-negotiable invariants
 
 1. At most one Flue submission is admitted and unsettled per thread. Later runs remain queued in platform PostgreSQL.
@@ -240,6 +242,7 @@ created_at ASC, id ASC`) so an interrupt jumps ahead of already-queued
 - Organization-shared S3-compatible storage connections, automatic latest-thread workspace backup, and safe restore diagnostics
 - Organization-shared remote MCP servers, write-only credentials, exact-origin
   policies, discovery snapshots, project-scoped restricted toolsets, and agent bindings
+- Completions list and detail with project-scoped usage, cost and optional stored content
 - Sessions list with status, agent, usage, cost, creation and last activity
 - Session detail with Transcript and Debug tabs, resolved agent, Skill, and delegate versions, plus persistent child-session links
 - Pending tool calls and approvals

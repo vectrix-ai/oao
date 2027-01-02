@@ -7,6 +7,7 @@ import {
   Boxes,
   CircleHelp,
   Clock3,
+  MessagesSquare,
   Cpu,
   Database,
   KeyRound,
@@ -69,6 +70,7 @@ const navGroups: readonly {
     items: [
       { to: "/usage", label: "Usage", icon: BarChart3 },
       { to: "/sessions", label: "Sessions", icon: Clock3 },
+      { to: "/completions", label: "Completions", icon: MessagesSquare },
       {
         to: "/pending-work",
         label: "Pending Work",
