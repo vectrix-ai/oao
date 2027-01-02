@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.28.2](https://github.com/vectrix-ai/oao/compare/v0.28.1...v0.28.2) (2027-01-02)
+
+
+### Bug Fixes
+
+* **deps:** refresh weekly dependencies and patch vulnerable packages ([#118](https://github.com/vectrix-ai/oao/issues/118)) ([ef33c72](https://github.com/vectrix-ai/oao/commit/ef33c72657c5309e6df021715161b25d3d0947dd))
+* patch vulnerable dependencies and harden setup and sandbox file access ([#116](https://github.com/vectrix-ai/oao/issues/116)) ([f859cf4](https://github.com/vectrix-ai/oao/commit/f859cf4785f1e96a3e64931a07f19867114c2f96))
+
 ## [0.28.1](https://github.com/vectrix-ai/oao/compare/v0.28.0...v0.28.1) (2026-12-22)
 
 
