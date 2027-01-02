@@ -49,6 +49,10 @@ const duration = (row: CompletionSummary) =>
   row.completedAt
     ? formatElapsed(Date.parse(row.completedAt) - Date.parse(row.startedAt))
     : "—";
+const sentence = (value: string) => {
+  const text = humanize(value);
+  return text.charAt(0).toUpperCase() + text.slice(1);
+};
 const limit = 25;
 
 export function CompletionsPage() {
@@ -92,7 +96,7 @@ export function CompletionsPage() {
             <option value="">All statuses</option>
             {CompletionStatusSchema.options.map((status) => (
               <option key={status} value={status}>
-                {humanize(status)}
+                {sentence(status)}
               </option>
             ))}
           </Select>
@@ -279,7 +283,7 @@ export function CompletionDetailPage() {
         ]}
       />
       {row.failureCode ? (
-        <Note>{humanize(row.failureCode)}</Note>
+        <Note>{sentence(row.failureCode)}</Note>
       ) : row.status === "interrupted" ? (
         <Note>
           This call did not finish recording. Usage and cost are unavailable.

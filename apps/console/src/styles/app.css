@@ -3473,7 +3473,7 @@ span.usage-entity-name.mono {
 
 .completion-preview {
   display: block;
-  max-width: 24rem;
+  max-width: 15rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
