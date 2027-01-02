@@ -293,15 +293,29 @@ and that `OAO_CREDENTIAL_ENCRYPTION_KEY` is configured on the runtime worker.
 
 ## Bundled model catalog
 
-The runtime uses pi-ai 1.8.0 and Flue 2.3.1:
+The runtime uses pi-ai 1.12.0 and Flue 2.3.1:
 
 - Provider fixes preserve reasoning signatures, retry Google malformed
   responses and gateway stream failures, and narrow OpenRouter empty-stop
   retries to malformed responses.
-- The catalog adds GPT-6.2 Astra and GPT-6.2 Sol (272,000-token context window,
-  128,000-token output limit), GPT-6.1 Terra (500K context on Codex), and newer
-  OpenRouter chat models; realtime and image-only models are excluded from chat
-  choices.
+- The catalog adds GPT-6.3 Astra (272,000-token context window on direct
+  OpenAI, 1,050,000 on OpenRouter; 128,000-token output limit) and direct
+  Claude Opus 5.6 and Sonnet 5.6 (1,000,000-token context, 128,000-token
+  output). Astra cannot disable reasoning. Realtime and image-only models
+  remain excluded from chat choices.
+- Existing OpenRouter models keep their API assignments. New Claude entries
+  default to Anthropic Messages; other chat entries use Responses. OAO's
+  provider routing policy applies to both APIs on the global and EU hosts.
+- Catalog limits can shrink: OpenRouter's `nvidia/nemotron-3.5-lightning`
+  context drops from 1,048,576 to 262,144 tokens, and `openrouter/auto` now
+  allows up to 65,536 output tokens instead of 4,096. Some retired entries
+  also disappear, including direct OpenAI `gpt-5` and `o3`. An account-visible
+  OpenRouter model absent from the bundled catalog can still be configured,
+  but defaults to 128,000 context and 4,096 output tokens until preset limits
+  override those fallback values.
+- Existing direct OpenAI presets on `gpt-5`, `gpt-5-mini`, `gpt-5-nano`,
+  `gpt-5-pro`, `o3`, or `o3-pro` cannot activate with this catalog. Switch
+  those presets to a supported model before upgrading.
 - Presets without explicit `limits` follow updated catalog context/output
   windows across releases, so set explicit preset limits whenever a run depends
   on a fixed window.
