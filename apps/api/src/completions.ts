@@ -82,6 +82,22 @@ function unsupported(param: string) {
 const missingModel = () =>
   openAIError(404, "model_not_found", "Model preset not found", "model");
 
+/** Start of the last user message: how the console names a stored call. */
+function preview(messages: ChatCompletionRequest["messages"]) {
+  const content = messages.findLast(({ role }) => role === "user")?.content;
+  const text =
+    typeof content === "string"
+      ? content
+      : content?.map((part) => part.text).join("");
+  return text
+    ? jsonbSafeText(
+        [...text.slice(0, 1000).replace(/\s+/gu, " ").trim()]
+          .slice(0, 120)
+          .join(""),
+      ) || null
+    : null;
+}
+
 async function parseRequest(req: Request) {
   const limit = 1024 * 1024;
   if (
@@ -113,7 +129,14 @@ async function parseRequest(req: Request) {
     const raw: unknown = JSON.parse(
       new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)),
     );
-    const result = v.safeParse(ChatCompletionRequestSchema, raw, {
+    // OpenAI's optional fields are nullable, and clients send null for "unset".
+    const body =
+      raw && typeof raw === "object" && !Array.isArray(raw)
+        ? Object.fromEntries(
+            Object.entries(raw).filter(([, value]) => value !== null),
+          )
+        : raw;
+    const result = v.safeParse(ChatCompletionRequestSchema, body, {
       abortEarly: true,
     });
     if (!result.success) {
@@ -193,8 +216,8 @@ async function begin(
   });
   await tx.query(
     `INSERT INTO oao.completions
- (organization_id,project_id,id,created_by_principal_id,model_preset,provider_model,streamed,format,content_stored,messages,response_format,settings,metadata,end_user,started_at)
- VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+ (organization_id,project_id,id,created_by_principal_id,model_preset,provider_model,streamed,format,content_stored,messages,response_format,settings,metadata,end_user,started_at,preview)
+ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
     [
       actor.organizationId,
       actor.projectId,
@@ -211,6 +234,7 @@ async function begin(
       keep ? JSON.stringify(metadata) : null,
       keep ? user : null,
       startedAt,
+      keep ? preview(messages) : null,
     ],
   );
   return { id, startedAt, call, preset, price };
@@ -536,7 +560,7 @@ async function execute(
 const statusSql =
   "CASE WHEN c.status='in_progress' AND c.started_at<now()-interval '5 minutes' THEN 'interrupted' ELSE c.status END";
 const summarySql = `SELECT 'chatcmpl-'||c.id AS id,c.model_preset AS "modelPreset",c.provider_model AS "providerModel",
- ${statusSql} AS status,c.streamed,c.format,c.content_stored AS "contentStored",
+ ${statusSql} AS status,c.streamed,c.format,c.content_stored AS "contentStored",c.preview,
  c.started_at AS "startedAt",c.completed_at AS "completedAt",
  (m.input_tokens+m.cache_read_tokens+m.cache_write_tokens)::float8 AS "inputTokens",
  m.output_tokens::float8 AS "outputTokens",m.cost_microunits::float8 AS "costMicrounits"`;
@@ -674,6 +698,8 @@ export function registerCompletionRoutes(
         rows: [row],
       } = await tx.query(
         `${summarySql},c.created_by_principal_id AS "createdByPrincipalId",
+ (SELECT k.name FROM oao.principals p JOIN oao.api_keys k ON k.organization_id=p.organization_id AND p.subject='api-key:'||k.id::text
+  WHERE p.organization_id=c.organization_id AND p.project_id=c.project_id AND p.id=c.created_by_principal_id) AS "apiKeyName",
  c.finish_reason AS "finishReason",c.failure_code AS "failureCode",c.parsed_json AS "parsedJson",
  c.messages,c.response_format AS "responseFormat",c.settings,c.metadata,c.end_user AS "endUser",c.output_text AS "outputText"
  ${fromSql} AND c.id=$3`,

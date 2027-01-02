@@ -3470,3 +3470,11 @@ span.usage-entity-name.mono {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.completion-preview {
+  display: block;
+  max-width: 24rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

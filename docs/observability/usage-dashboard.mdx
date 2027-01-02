@@ -86,7 +86,7 @@ from X of Y cached calls with itemized pricing"` (and `X/Y calls` in table
 
 **By agent** includes a **Completions** link for [one-shot calls](/integrations/completions). Select **Completions (no agent)** to filter the dashboard, or pass `agentId=00000000-0000-0000-0000-000000000000` to the dashboard endpoint. These calls contribute to costs, token counts, throughput, time series and model breakdowns. They add zero runs and sessions. Cache hits have no session idle gap.
 
-Open **Observe → Completions** to filter by status, preset and UTC date. Select an ID to see the exchange and settings, usage, timing and outcome. Completed, failed and cancelled calls retain any available usage. An in-progress call older than five minutes appears as interrupted. A process crash can leave that entry without usage or cost. Calls with storage disabled show **Content not stored**.
+Open **Observe → Completions** to filter by status, preset and UTC date. Select a call to see the exchange and settings, usage, timing and outcome. Completed, failed and cancelled calls retain any available usage. An in-progress call older than five minutes appears as interrupted. A process crash can leave that entry without usage or cost. Calls with storage disabled show **Content not stored**.
 
 ### Long cache hits and 5m / 1h write reporting
 

@@ -14,6 +14,7 @@ CREATE TABLE oao.completions (
   failure_code text,
   parsed_json boolean,
   content_stored boolean NOT NULL,
+  preview text,
   messages json,
   response_format json,
   settings json,
@@ -24,7 +25,7 @@ CREATE TABLE oao.completions (
   completed_at timestamptz,
   PRIMARY KEY (organization_id, project_id, id),
   FOREIGN KEY (organization_id, project_id) REFERENCES oao.projects(organization_id, id) ON DELETE CASCADE,
-  CHECK (content_stored OR (messages IS NULL AND response_format IS NULL AND
+  CHECK (content_stored OR (preview IS NULL AND messages IS NULL AND response_format IS NULL AND
     settings IS NULL AND metadata IS NULL AND end_user IS NULL AND output_text IS NULL))
 );
 CREATE INDEX completions_recent ON oao.completions (organization_id, project_id, started_at DESC, id DESC);

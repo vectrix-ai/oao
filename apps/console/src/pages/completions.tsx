@@ -182,12 +182,19 @@ export function CompletionsPage() {
             {rows.map((row) => (
               <tr key={row.id}>
                 <td>
-                  <Link to={`/completions/${row.id}`} title={row.id}>
-                    <code>{shortId(row.id)}</code>
+                  <Link
+                    className="completion-preview"
+                    to={`/completions/${row.id}`}
+                    title={row.preview ?? row.id}
+                  >
+                    {row.preview ??
+                      (row.contentStored
+                        ? "No user message"
+                        : "Content not stored")}
                   </Link>
-                  {!row.contentStored ? (
-                    <div className="muted">Content not stored</div>
-                  ) : null}
+                  <div className="muted" title={row.id}>
+                    <code>{shortId(row.id)}</code>
+                  </div>
                 </td>
                 <td>
                   <StatusChip value={row.status} />
@@ -238,13 +245,14 @@ export function CompletionDetailPage() {
           { label: "Completions", to: "/completions" },
           { label: shortId(row.id) },
         ]}
-        title={row.modelPreset}
+        title={row.preview ?? row.modelPreset}
         description={row.id}
         actions={<StatusChip value={row.status} />}
       />
       <MetaGrid
         items={[
           { label: "Created", value: formatDate(row.startedAt) },
+          { label: "Model preset", value: row.modelPreset },
           { label: "Provider model", value: row.providerModel },
           {
             label: "Output",
@@ -257,8 +265,10 @@ export function CompletionDetailPage() {
           { label: "Cost", value: cost(row) },
           { label: "Duration", value: duration(row) },
           {
-            label: "Caller principal",
-            value: shortId(row.createdByPrincipalId),
+            label: "Called by",
+            value: row.apiKeyName
+              ? `API key “${row.apiKeyName}”`
+              : shortId(row.createdByPrincipalId),
             title: row.createdByPrincipalId,
           },
           {

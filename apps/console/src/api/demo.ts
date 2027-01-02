@@ -1537,12 +1537,14 @@ export class DemoConsoleApi implements ConsoleApi {
       streamed: index === 2,
       format: json ? "json_schema" : "text",
       contentStored: stored,
+      preview: stored ? "The order arrives on 12 May." : null,
       modelPreset: "global-small-v1",
       providerModel: "openrouter/@preset/global-small",
       inputTokens: completed ? 412 : null,
       outputTokens: completed ? 188 : null,
       costMicrounits: completed ? 700 : null,
       createdByPrincipalId: "33333333-3333-4333-8333-333333333333",
+      apiKeyName: "Backend",
       finishReason: completed ? "stop" : null,
       failureCode:
         status === "failed"
@@ -3047,6 +3049,7 @@ export class DemoConsoleApi implements ConsoleApi {
       streamed: row.streamed,
       format: row.format,
       contentStored: row.contentStored,
+      preview: row.preview,
       startedAt: row.startedAt,
       completedAt: row.completedAt,
       inputTokens: row.inputTokens,

@@ -203,6 +203,8 @@ test(
     const stored = await detail(result.id.slice(9));
     assert.equal(stored.outputText, "Hello");
     assert.equal(stored.costMicrounits, 70);
+    assert.equal(stored.preview, "Write text");
+    assert.equal(stored.apiKeyName, "Caller");
     assert.equal(
       (await app.request(path + "/completions", { headers: headers(secret) }))
         .status,
@@ -287,6 +289,8 @@ test(
       assert.equal(response.status, 400);
     }
     assert.equal(calls, 1);
+    const nulls = { stop: null, temperature: null, tools: null, stream: null };
+    assert.equal((await post(nulls)).status, 200);
     for (const include_usage of [true, false]) {
       const chunks = [];
       for await (const chunk of await client.chat.completions.create({
@@ -334,6 +338,7 @@ test(
     const privateId = (await privateResponse.json()).id;
     const privateRow = await detail(privateId);
     assert.equal(privateRow.contentStored, false);
+    assert.equal(privateRow.preview, null);
     const raw = await pool.query(
       "SELECT c,m FROM oao.completions c JOIN oao.model_invocations m USING(organization_id,project_id,id) WHERE c.id=$1",
       [privateId.slice(9)],

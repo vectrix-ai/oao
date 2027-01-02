@@ -116,6 +116,8 @@ export const CompletionSummarySchema = v.object({
   streamed: v.boolean(),
   format: v.picklist(["text", "json_object", "json_schema"]),
   contentStored: v.boolean(),
+  /** Start of the last user message, or null when content is not stored. */
+  preview: v.nullable(v.string()),
   startedAt: v.string(),
   completedAt: v.nullable(v.string()),
   inputTokens: v.nullable(v.number()),
@@ -125,6 +127,7 @@ export const CompletionSummarySchema = v.object({
 export const CompletionDetailSchema = v.object({
   ...CompletionSummarySchema.entries,
   createdByPrincipalId: v.string(),
+  apiKeyName: v.nullable(v.string()),
   finishReason: v.nullable(v.picklist(["stop", "length"])),
   failureCode: v.nullable(v.string()),
   parsedJson: v.nullable(v.boolean()),

@@ -203,7 +203,9 @@ function contextFor(request: ChatCompletionRequest, model: Model<Api>) {
     else instructions.push(text);
   }
   if (request.response_format?.type === "json_object")
-    instructions.push("Respond with a single JSON object and no other text.");
+    instructions.push(
+      "Respond with a single JSON object and no other text. Do not wrap it in a Markdown code fence.",
+    );
   return normalizeContext({
     systemPrompt: instructions.join("\n\n"),
     messages,

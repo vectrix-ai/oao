@@ -6453,7 +6453,7 @@ it("connects a Sentry DSN and lets an admin filter, test and disconnect it", asy
   await screen.findByText("Disconnected");
 });
 
-it("opens completion logs from usage and filters the demo list without exposing messages", async () => {
+it("opens completion logs from usage and names each call by its prompt", async () => {
   const user = userEvent.setup();
   const { api } = renderConsole("/usage");
   const table = await screen.findByRole("region", { name: "Usage by agent" });
@@ -6471,9 +6471,6 @@ it("opens completion logs from usage and filters the demo list without exposing 
     "page",
   );
   expect(await screen.findByText("Content not stored")).toBeInTheDocument();
-  expect(
-    screen.queryByText("The order arrives on 12 May."),
-  ).not.toBeInTheDocument();
   const status = screen.getByRole("combobox", { name: "Status" });
   await user.selectOptions(status, "interrupted");
   expect(
@@ -6483,10 +6480,15 @@ it("opens completion logs from usage and filters the demo list without exposing 
   const rows = await api.listCompletions({ limit: 1 });
   expect(rows.pageInfo.hasMore).toBe(true);
   expect(rows.data[0]).not.toHaveProperty("messages");
-  await user.click(await screen.findByTitle(rows.data[0]!.id));
+  await user.click(
+    (await screen.findAllByRole("link", { name: rows.data[0]!.preview! }))[0]!,
+  );
   expect(
-    await screen.findByText("The order arrives on 12 May."),
+    await screen.findByRole("heading", {
+      name: "The order arrives on 12 May.",
+    }),
   ).toBeInTheDocument();
+  expect(screen.getByText("API key “Backend”")).toBeInTheDocument();
   expect(screen.getByText("Response format")).toBeInTheDocument();
   expect(screen.getByText("Request settings")).toBeInTheDocument();
 });
