@@ -1428,3 +1428,17 @@ test("project usage cache telemetry migration adds fast-default rollup columns w
     /FROM oao\.model_invocations|CREATE TRIGGER|NO FORCE ROW LEVEL SECURITY|DROP TABLE|DELETE FROM|BYPASSRLS/u,
   );
 });
+
+test("completion storage is project isolated and calls never count as runs", async () => {
+  const sql = await readFile(
+    new URL("../../migrations/0083_completions.sql", import.meta.url),
+    "utf8",
+  );
+  assert.match(sql, /ALTER TABLE oao\.completions FORCE ROW LEVEL SECURITY/u);
+  assert.match(
+    sql,
+    /REFERENCES oao\.projects\(organization_id, id\) ON DELETE CASCADE/u,
+  );
+  assert.match(sql, /NEW.run_id IS NOT NULL AND NEW.attempt = 1/u);
+  assert.match(sql, /m.role='admin' AND p.kind='human'/u);
+});

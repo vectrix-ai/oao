@@ -1,3 +1,5 @@
+import type { ModelCallUsage, ModelPriceRates } from "./model-pricing.js";
+
 export type Brand<T, Name extends string> = T & { readonly __brand: Name };
 
 export type OrganizationId = Brand<string, "OrganizationId">;
@@ -66,6 +68,7 @@ export const AUTHORIZATION_ACTIONS = [
   "credential:write",
   "credential:rotate",
   "credential:revoke",
+  "completion:create",
   "session:read",
   "session:write",
   "run:create",
@@ -554,6 +557,8 @@ export {
 
 export {
   priceModelCall,
+  modelCallCost,
+  type ModelCallUsage,
   type ModelCallCost,
   type ModelCostByKind,
   type ModelPriceRates,
@@ -599,3 +604,35 @@ export interface ObservabilityPlugin {
 }
 
 export { safeDiagnostic } from "./diagnostic.js";
+
+export type CompletionEvent =
+  | { type: "start" }
+  | {
+      type: "text";
+      delta: string;
+      logprobs?: unknown[];
+      usage?: ModelCallUsage | null;
+    }
+  | {
+      type: "done";
+      finishReason: "stop" | "length";
+      usage: ModelCallUsage | null;
+    }
+  | {
+      type: "error";
+      badRequest?: string;
+      usage: ModelCallUsage | null;
+    };
+
+export interface CompletionPort<Preset, Request> {
+  prepare(
+    preset: Preset,
+    request: Request,
+  ):
+    | { unsupported: string }
+    | {
+        catalogPrice?: ModelPriceRates;
+        promptCacheTtl?: string | null;
+        stream(signal: AbortSignal): AsyncIterable<CompletionEvent>;
+      };
+}

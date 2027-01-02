@@ -20,7 +20,11 @@ export const AUTHORIZATION_SCOPE_CATALOG = [
     "delegation:cancel",
     "Request delegation cancellation. Also requires run:cancel.",
   ],
-  ["session:read", "Read sessions and their public transcripts."],
+  [
+    "completion:create",
+    "Call project model presets and list available models.",
+  ],
+  ["session:read", "Read sessions, public transcripts and stored completions."],
   ["session:write", "Create sessions."],
   ["run:create", "Start initial and follow-up runs."],
   ["run:read", "Read runs and connect to project events."],
@@ -5371,3 +5375,4 @@ export interface FileReference {
   readonly sha256: string;
   readonly expiresAt: string;
 }
+export * from "./completions.js";

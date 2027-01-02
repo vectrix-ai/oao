@@ -818,7 +818,10 @@ export {
   scheduleApprovalDeadline,
 } from "./approval-deadline.js";
 
-export { findRunModelPresetPrice } from "./model-preset-prices.js";
+export {
+  findModelPresetPrice,
+  findRunModelPresetPrice,
+} from "./model-preset-prices.js";
 
 export {
   abortableDelay,
@@ -831,3 +834,25 @@ export {
 
 export { isTransientDatabaseError } from "./transient-errors.js";
 export * from "./file-references.js";
+
+/** Callers starting a new completion must also exclude archived presets. */
+export const PROJECT_MODEL_PRESET_SQL = `SELECT p.preset_key,p.model,p.routing,p.settings,p.provider_id,
+                    c.provider_type,c.encrypted_api_key,c.encryption_nonce,
+                    c.encryption_tag,c.encryption_key_version,
+                    (c.archived_at IS NOT NULL) AS provider_removed,
+                    l.id AS limits_id,l.context_window,l.max_output_tokens,
+                    l.prompt_cache_ttl,l.created_at AS limits_created_at
+             FROM oao.project_model_presets p
+             JOIN oao.project_model_providers c
+               ON c.organization_id=p.organization_id
+              AND c.id=p.provider_id
+             LEFT JOIN LATERAL (
+               SELECT latest.id,latest.context_window,latest.max_output_tokens,
+                      latest.prompt_cache_ttl,latest.created_at
+                 FROM oao.model_preset_limits latest
+                WHERE latest.organization_id=p.organization_id
+                  AND latest.project_id=p.project_id
+                  AND latest.preset_id=p.id
+                ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1
+             ) l ON true
+             WHERE p.organization_id=$1 AND p.project_id=$2 AND p.preset_key=$3`;

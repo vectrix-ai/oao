@@ -91,6 +91,7 @@ import type {
 } from "@oao/db-postgres";
 import {
   abortableDelay,
+  PROJECT_MODEL_PRESET_SQL,
   findRunModelPresetPrice,
   isTransientDatabaseError,
   sleepingProjectWakeWatch,
@@ -105,7 +106,7 @@ import {
 } from "@oao/mcp-remote";
 import { availableOaoTools } from "@oao/mcp-server";
 import type {
-  ModelUsageCounts,
+  ModelCallUsage,
   OrganizationId,
   ProjectArtifactStoreResolverPort,
   ProjectId,
@@ -116,7 +117,7 @@ import type {
 import {
   jsonbSafePublicValue,
   jsonbSafeText,
-  priceModelCall,
+  modelCallCost,
   redactForPublic,
   serializeSkillPackageForHash,
   serializeLegacySkillPackageForHash,
@@ -3052,16 +3053,7 @@ function eventUuid(value: string): string {
 export async function modelCallPricing(
   transaction: Queryable,
   dispatch: Pick<DispatchRow, "organization_id" | "project_id" | "run_id">,
-  usage: ModelUsageCounts & {
-    readonly cost: {
-      readonly input: number;
-      readonly output: number;
-      readonly cacheRead: number;
-      readonly cacheWrite: number;
-      readonly total: number;
-      readonly totalFromProvider?: boolean;
-    };
-  },
+  usage: ModelCallUsage,
   startedAt: Date,
   model: string,
   promptCacheTtl?: PromptCacheTtl | null,
@@ -3070,171 +3062,20 @@ export async function modelCallPricing(
   readonly costMicrounits: number;
   readonly snapshot: Record<string, PublicValue>;
 }> {
-  const ttl = promptCacheTtl ?? null;
-  const ttlSnapshot = ttl ? { cacheWriteTtl: ttl } : {};
-  // Record 5m/1h write tokens when pi-ai's Anthropic/Bedrock adapter exposed a
-  // numeric cacheWrite1h: non-zero 1h writes are always explicitly provider-
-  // reported, and default-TTL (null) calls on Anthropic/Bedrock write at 5m
-  // unless PI_CACHE_RETENTION=long overrode pi-ai's default retention.
-  // Omit the split when retention may be long and cacheWrite1h is 0 so proxies
-  // that strip Anthropic's cache_creation object are not misclassified as 5m.
-  const hasConfirmedWriteSplit =
-    usage.cacheWrite > 0 &&
-    typeof usage.cacheWrite1h === "number" &&
-    Number.isFinite(usage.cacheWrite1h) &&
-    (usage.cacheWrite1h > 0 ||
-      (ttl === null && process.env.PI_CACHE_RETENTION !== "long"));
-  const confirmedWriteSplitSnapshot: Record<string, number> =
-    hasConfirmedWriteSplit
-      ? (() => {
-          const cacheWrite1hTokens = Math.min(
-            usage.cacheWrite,
-            Math.max(0, Math.round(usage.cacheWrite1h!)),
-          );
-          const cacheWrite5mTokens = Math.max(
-            0,
-            usage.cacheWrite - cacheWrite1hTokens,
-          );
-          return { cacheWrite5mTokens, cacheWrite1hTokens };
-        })()
-      : {};
-  const needs1hAdjustment =
-    ttl === "1h" && usage.cacheWrite > 0 && (usage.cacheWrite1h ?? 0) === 0;
-  const needs12hAdjustment =
-    ttl === "12h" && usage.cacheWrite > 0 && (usage.cacheWrite12h ?? 0) === 0;
-  const adjustedUsage: ModelUsageCounts = needs1hAdjustment
-    ? { ...usage, cacheWrite1h: usage.cacheWrite }
-    : needs12hAdjustment
-      ? { ...usage, cacheWrite12h: usage.cacheWrite }
-      : usage;
   const price = await findRunModelPresetPrice(transaction, {
     organizationId: dispatch.organization_id,
     projectId: dispatch.project_id,
     runId: dispatch.run_id,
     at: startedAt,
   });
-  if (price) {
-    const { costMicrounits, costByKind, tier, longContext } = priceModelCall(
-      price.rates,
-      adjustedUsage,
-    );
-    return {
-      costMicrounits,
-      snapshot: {
-        model,
-        source: "preset_price",
-        costByKind: { ...costByKind },
-        priceId: price.id,
-        inputUsdPerMillion: tier.inputUsdPerMillion,
-        cachedInputUsdPerMillion: tier.cachedInputUsdPerMillion,
-        cacheWriteUsdPerMillion: tier.cacheWriteUsdPerMillion,
-        outputUsdPerMillion: tier.outputUsdPerMillion,
-        longContext,
-        ...ttlSnapshot,
-        ...confirmedWriteSplitSnapshot,
-      },
-    };
-  }
-  if (usage.cost.totalFromProvider === true) {
-    const costMicrounits = Math.round(usage.cost.total * 1_000_000);
-    if (costMicrounits === 0)
-      return {
-        costMicrounits,
-        snapshot: {
-          model,
-          source: "none",
-          ...ttlSnapshot,
-          ...confirmedWriteSplitSnapshot,
-        },
-      };
-    // Provider-reported billing gives the total without per-kind splits.
-    return {
-      costMicrounits,
-      snapshot: {
-        model,
-        source: "catalog",
-        ...ttlSnapshot,
-        ...confirmedWriteSplitSnapshot,
-      },
-    };
-  }
-  if ((needs1hAdjustment || needs12hAdjustment) && catalogRates) {
-    const { costMicrounits, costByKind, tier } = priceModelCall(
-      catalogRates,
-      adjustedUsage,
-    );
-    if (costMicrounits === 0)
-      return {
-        costMicrounits,
-        snapshot: {
-          model,
-          source: "none",
-          ...ttlSnapshot,
-          ...confirmedWriteSplitSnapshot,
-        },
-      };
-    return {
-      costMicrounits,
-      snapshot: {
-        model,
-        source: "catalog",
-        costByKind: { ...costByKind },
-        inputUsdPerMillion: tier.inputUsdPerMillion,
-        ...ttlSnapshot,
-        ...confirmedWriteSplitSnapshot,
-      },
-    };
-  }
-  const adjustedCacheWriteCost =
-    needs12hAdjustment && usage.input > 0 && usage.cost.input > 0
-      ? usage.cacheWrite * (usage.cost.input / usage.input) * 2.5
-      : needs1hAdjustment && usage.input > 0 && usage.cost.input > 0
-        ? usage.cacheWrite * (usage.cost.input / usage.input) * 2
-        : needs12hAdjustment && usage.cost.cacheWrite > 0
-          ? usage.cost.cacheWrite * 2
-          : needs1hAdjustment && usage.cost.cacheWrite > 0
-            ? usage.cost.cacheWrite * 1.6
-            : usage.cost.cacheWrite;
-  const adjustedTotalCost =
-    usage.cost.total + (adjustedCacheWriteCost - usage.cost.cacheWrite);
-  const costMicrounits = Math.round(adjustedTotalCost * 1_000_000);
-  if (costMicrounits === 0)
-    return {
-      costMicrounits,
-      snapshot: {
-        model,
-        source: "none",
-        ...ttlSnapshot,
-        ...confirmedWriteSplitSnapshot,
-      },
-    };
-  // Record the exact unrounded input rate (USD per 1M tokens) so the SQL
-  // rollup's cache-savings calculation does not amplify microunit rounding
-  // errors when uncached input_tokens is tiny (common with prompt caching).
-  // Fall back to the catalog tier when usage.input or usage.cost.input is 0.
-  const inputUsdPerMillion =
-    usage.input > 0 && usage.cost.input > 0
-      ? (usage.cost.input / usage.input) * 1_000_000
-      : catalogRates
-        ? priceModelCall(catalogRates, adjustedUsage).tier.inputUsdPerMillion
-        : undefined;
-  return {
-    costMicrounits,
-    snapshot: {
-      model,
-      source: "catalog",
-      // The catalog's parts, so a cost from it splits by kind too.
-      costByKind: {
-        inputMicrounits: Math.round(usage.cost.input * 1_000_000),
-        cacheReadMicrounits: Math.round(usage.cost.cacheRead * 1_000_000),
-        cacheWriteMicrounits: Math.round(adjustedCacheWriteCost * 1_000_000),
-        outputMicrounits: Math.round(usage.cost.output * 1_000_000),
-      },
-      ...(inputUsdPerMillion !== undefined ? { inputUsdPerMillion } : {}),
-      ...ttlSnapshot,
-      ...confirmedWriteSplitSnapshot,
-    },
-  };
+  return modelCallCost(
+    usage,
+    model,
+    price,
+    promptCacheTtl,
+    catalogRates,
+    process.env.PI_CACHE_RETENTION === "long",
+  );
 }
 
 /** Flue stamps completed turn observations; recover the actual model window. */
@@ -9001,29 +8842,11 @@ export function createProjectModelPresetActivator(input: {
         input.pool,
         tenant,
         (transaction) =>
-          transaction.query<ProjectModelPresetRow>(
-            `SELECT p.preset_key,p.model,p.routing,p.settings,p.provider_id,
-                    c.provider_type,c.encrypted_api_key,c.encryption_nonce,
-                    c.encryption_tag,c.encryption_key_version,
-                    (c.archived_at IS NOT NULL) AS provider_removed,
-                    l.id AS limits_id,l.context_window,l.max_output_tokens,
-                    l.prompt_cache_ttl,l.created_at AS limits_created_at
-             FROM oao.project_model_presets p
-             JOIN oao.project_model_providers c
-               ON c.organization_id=p.organization_id
-              AND c.id=p.provider_id
-             LEFT JOIN LATERAL (
-               SELECT latest.id,latest.context_window,latest.max_output_tokens,
-                      latest.prompt_cache_ttl,latest.created_at
-                 FROM oao.model_preset_limits latest
-                WHERE latest.organization_id=p.organization_id
-                  AND latest.project_id=p.project_id
-                  AND latest.preset_id=p.id
-                ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1
-             ) l ON true
-             WHERE p.organization_id=$1 AND p.project_id=$2 AND p.preset_key=$3`,
-            [tenant.organizationId, tenant.projectId, presetKey],
-          ),
+          transaction.query<ProjectModelPresetRow>(PROJECT_MODEL_PRESET_SQL, [
+            tenant.organizationId,
+            tenant.projectId,
+            presetKey,
+          ]),
       );
       const row = result.rows[0];
       if (!row && input.deploymentPresetKeys.has(presetKey)) return undefined;
