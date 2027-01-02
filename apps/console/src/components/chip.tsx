@@ -28,11 +28,13 @@ const toneByStatus: Record<string, ChipTone> = {
   xai: "info",
   bedrock: "info",
   project: "info",
+  in_progress: "info",
   queued: "info",
   retry_scheduled: "info",
   info: "info",
 
   caller_pending: "warning",
+  interrupted: "warning",
   degraded: "warning",
   disabled: "warning",
   draft: "warning",

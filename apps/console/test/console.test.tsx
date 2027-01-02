@@ -6452,3 +6452,41 @@ it("connects a Sentry DSN and lets an admin filter, test and disconnect it", asy
   );
   await screen.findByText("Disconnected");
 });
+
+it("opens completion logs from usage and filters the demo list without exposing messages", async () => {
+  const user = userEvent.setup();
+  const { api } = renderConsole("/usage");
+  const table = await screen.findByRole("region", { name: "Usage by agent" });
+  const link = within(table).getByRole("link", { name: "Completions" });
+  expect(link).toHaveAttribute("href", DEMO_PROJECT + "/completions");
+  expect(
+    screen.getByRole("option", { name: "Completions (no agent)" }),
+  ).toBeInTheDocument();
+  await user.click(link);
+  expect(
+    await screen.findByRole("heading", { name: "Completions" }),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Completions" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  expect(await screen.findByText("Content not stored")).toBeInTheDocument();
+  expect(
+    screen.queryByText("The order arrives on 12 May."),
+  ).not.toBeInTheDocument();
+  const status = screen.getByRole("combobox", { name: "Status" });
+  await user.selectOptions(status, "interrupted");
+  expect(
+    await screen.findByText("interrupted", { selector: "span" }),
+  ).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Clear filters" }));
+  const rows = await api.listCompletions({ limit: 1 });
+  expect(rows.pageInfo.hasMore).toBe(true);
+  expect(rows.data[0]).not.toHaveProperty("messages");
+  await user.click(await screen.findByTitle(rows.data[0]!.id));
+  expect(
+    await screen.findByText("The order arrives on 12 May."),
+  ).toBeInTheDocument();
+  expect(screen.getByText("Response format")).toBeInTheDocument();
+  expect(screen.getByText("Request settings")).toBeInTheDocument();
+});

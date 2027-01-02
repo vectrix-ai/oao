@@ -1,4 +1,8 @@
 import type {
+  CompletionSummary,
+  CompletionDetail,
+  CompletionListOptions,
+  Page,
   SentryStatus,
   SentryInput,
   SentryAuthorization,
@@ -915,6 +919,10 @@ export interface ConsoleApi {
   ): Promise<McpCredentialPolicy>;
   listMcpToolsets(): Promise<McpToolsetList>;
   createMcpToolset(input: CreateMcpToolsetInput): Promise<McpToolset>;
+  listCompletions(
+    filters: CompletionListOptions,
+  ): Promise<Page<CompletionSummary>>;
+  getCompletion(id: string): Promise<CompletionDetail>;
   listSessions(filters: ListFilters): Promise<PageResult<SessionSummary>>;
   /**
    * Reads one session. `include` limits the response to those sections, so a

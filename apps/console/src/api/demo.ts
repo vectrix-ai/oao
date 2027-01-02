@@ -1,4 +1,8 @@
 import {
+  COMPLETIONS_AGENT_ID,
+  type CompletionDetail,
+  type CompletionListOptions,
+  type CompletionSummary,
   BOXD_MACHINE_PRESETS,
   MAX_SANDBOX_RETENTION_MINUTES,
   DEFAULT_BOXD_REGION,
@@ -1517,6 +1521,69 @@ export class DemoConsoleApi implements ConsoleApi {
   >();
   /** Restored archived model providers: hidden, but restored presets keep them. */
   #archivedModelProviders: ConfigurationBackup["modelProviders"] = [];
+  #completions = (
+    ["completed", "failed", "cancelled", "interrupted", "completed"] as const
+  ).map((status, index): CompletionDetail => {
+    const stored = index !== 4;
+    const start = Date.now() - (index + 1) * 600000;
+    const completed = status === "completed";
+    const json = index === 0;
+    return {
+      id: `chatcmpl-0000000${index}-0000-4000-8000-00000000000${index}`,
+      status,
+      startedAt: new Date(start).toISOString(),
+      completedAt:
+        status === "interrupted" ? null : new Date(start + 1900).toISOString(),
+      streamed: index === 2,
+      format: json ? "json_schema" : "text",
+      contentStored: stored,
+      modelPreset: "global-small-v1",
+      providerModel: "openrouter/@preset/global-small",
+      inputTokens: completed ? 412 : null,
+      outputTokens: completed ? 188 : null,
+      costMicrounits: completed ? 700 : null,
+      createdByPrincipalId: "33333333-3333-4333-8333-333333333333",
+      finishReason: completed ? "stop" : null,
+      failureCode:
+        status === "failed"
+          ? "timeout"
+          : status === "cancelled"
+            ? "cancelled"
+            : null,
+      parsedJson: json ? true : null,
+      messages: stored
+        ? [
+            { role: "system", content: "Extract the delivery date." },
+            { role: "user", content: "The order arrives on 12 May." },
+          ]
+        : null,
+      outputText:
+        !stored || status === "interrupted" || status === "failed"
+          ? null
+          : json
+            ? '{"date":"12 May"}'
+            : "12",
+      responseFormat: json
+        ? {
+            type: "json_schema",
+            json_schema: {
+              name: "delivery",
+              strict: true,
+              schema: {
+                type: "object",
+                properties: { date: { type: "string" } },
+                required: ["date"],
+                additionalProperties: false,
+              },
+            },
+          }
+        : null,
+      settings: stored ? { max_tokens: 1024 } : null,
+      metadata: stored ? { feature: "delivery" } : null,
+      endUser: null,
+    };
+  });
+
   #sessions = structuredClone(sessionsSeed);
   #pending = structuredClone(pendingSeed);
   #counter = 0;
@@ -2957,6 +3024,54 @@ export class DemoConsoleApi implements ConsoleApi {
     return structuredClone(created);
   }
 
+  async listCompletions(filters: CompletionListOptions) {
+    this.#guard();
+    const rows =
+      this.#options.scenario === "empty"
+        ? []
+        : this.#completions.filter(
+            (row) =>
+              (!filters.status || row.status === filters.status) &&
+              (!filters.modelPreset ||
+                row.modelPreset === filters.modelPreset) &&
+              (!filters.createdOn ||
+                row.startedAt.startsWith(filters.createdOn)),
+          );
+    const start = Number(filters.cursor ?? 0);
+    const end = start + (filters.limit ?? 50);
+    const data = rows.slice(start, end).map((row): CompletionSummary => ({
+      id: row.id,
+      status: row.status,
+      modelPreset: row.modelPreset,
+      providerModel: row.providerModel,
+      streamed: row.streamed,
+      format: row.format,
+      contentStored: row.contentStored,
+      startedAt: row.startedAt,
+      completedAt: row.completedAt,
+      inputTokens: row.inputTokens,
+      outputTokens: row.outputTokens,
+      costMicrounits: row.costMicrounits,
+    }));
+    return {
+      data,
+      pageInfo: {
+        hasMore: end < rows.length,
+        nextCursor: end < rows.length ? String(end) : null,
+      },
+    };
+  }
+
+  async getCompletion(id: string) {
+    this.#guard();
+    const row = this.#completions.find(
+      (item) => item.id === id || item.id === "chatcmpl-" + id,
+    );
+    if (!row || this.#options.scenario === "empty")
+      throw new ConsoleRequestError(404, "Completion not found", "not_found");
+    return structuredClone(row);
+  }
+
   async listSessions(filters: ListFilters) {
     this.#guard();
     const data =
@@ -3065,6 +3180,30 @@ export class DemoConsoleApi implements ConsoleApi {
     );
 
     const allProfiles = [
+      {
+        agentId: COMPLETIONS_AGENT_ID,
+        agentName: "Completions",
+        modelPreset: "global-small-v1",
+        model: "openrouter/@preset/global-small",
+        ttl: "default" as const,
+        callsPerHour: 60,
+        runsPerHour: 0,
+        failedRate: 0.01,
+        inputPerCall: 412,
+        cacheReadPerCall: 0,
+        cacheWritePerCall: 0,
+        outputPerCall: 188,
+        inputUsd: 0.5,
+        outputUsd: 2.5,
+        cacheReadUsd: 0,
+        cacheWriteUsd: 0,
+        avgMs: 1900,
+        read5mShare: 0,
+        read1hShare: 0,
+        readOver1hShare: 0,
+        longHitCallShare: 0,
+        confirmedWriteTier: null,
+      },
       {
         agentId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         agentName: "Support operator",

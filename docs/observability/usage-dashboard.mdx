@@ -82,6 +82,12 @@ from X of Y cached calls with itemized pricing"` (and `X/Y calls` in table
 - **By model:** Top 50 `(modelPreset, model)` pairs by spend with calls, hit
   rate, **Long hits (>5m)**, read/write volume, total cost, and net savings.
 
+### Completions
+
+**By agent** includes a **Completions** link for [one-shot calls](/integrations/completions). Select **Completions (no agent)** to filter the dashboard, or pass `agentId=00000000-0000-0000-0000-000000000000` to the dashboard endpoint. These calls contribute to costs, token counts, throughput, time series and model breakdowns. They add zero runs and sessions. Cache hits have no session idle gap.
+
+Open **Observe → Completions** to filter by status, preset and UTC date. Select an ID to see the exchange and settings, usage, timing and outcome. Completed, failed and cancelled calls retain any available usage. An in-progress call older than five minutes appears as interrupted. A process crash can leave that entry without usage or cost. Calls with storage disabled show **Content not stored**.
+
 ### Long cache hits and 5m / 1h write reporting
 
 Model providers return a single `cache_read` token counter per call without
@@ -126,7 +132,7 @@ when thousands of agents emit tens of thousands of model calls per hour.
    `AFTER INSERT` trigger keyed by
    `(organization_id, project_id, bucket, agent_id, model_preset, model_key, cache_write_ttl, shard)`.
 2. **4-way write sharding:** Each row is hashed into 4 shards
-   (`(hashtext(run_id::text) & 3)`) so thousands of concurrent agent runs
+   (`hashtext(COALESCE(run_id, id)::text) & 3`) so thousands of concurrent agent runs
    hitting the same agent/model/hour spread row-lock contention across 4 rows
    while keeping read cardinality tiny.
 3. **Consistent snapshot reads:** `GET /usage/dashboard` executes all rollup

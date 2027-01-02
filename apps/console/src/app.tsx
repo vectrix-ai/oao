@@ -10,6 +10,7 @@ import { ToastProvider } from "./components/feedback";
 import { AgentDetailPage, AgentsPage } from "./pages/agents";
 import { ModelsPage } from "./pages/models";
 import { PendingWorkPage } from "./pages/pending-work";
+import { CompletionDetailPage, CompletionsPage } from "./pages/completions";
 import { SessionDetailPage, SessionsPage } from "./pages/sessions";
 import { SkillDetailPage, SkillsPage } from "./pages/skills";
 import { IntegrationsPage, SentryCallback } from "./pages/integrations";
@@ -47,6 +48,11 @@ export function ConsoleApp({
           <Route path="skills/:skillId" element={<SkillDetailPage />} />
           <Route path="models" element={<ModelsPage />} />
           <Route path="usage" element={<UsageDashboardPage />} />
+          <Route path="completions" element={<CompletionsPage />} />
+          <Route
+            path="completions/:completionId"
+            element={<CompletionDetailPage />}
+          />
           <Route path="sessions" element={<SessionsPage />} />
           <Route path="sessions/:sessionId" element={<SessionDetailPage />} />
           <Route path="pending-work" element={<PendingWorkPage />} />
