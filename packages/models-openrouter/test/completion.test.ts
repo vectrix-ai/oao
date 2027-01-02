@@ -6,7 +6,10 @@ import {
   completionEvents,
   completionPayload,
   completionPort,
+  ImmutableModelPresetRegistry,
+  ProjectModelPresetRegistry,
 } from "../src/index.js";
+import { normalizeContext, type Provider } from "@earendil-works/pi-ai";
 import type { ChatCompletionRequest } from "@oao/contracts";
 
 const schema = {
@@ -190,6 +193,70 @@ test("Responses presets reject unsupported options before starting a call", () =
   }
 });
 
+test("Responses presets reject a token cap below the API minimum", () => {
+  const preset = {
+    organizationId: "org",
+    projectId: "project",
+    key: "small",
+    providerId: "provider",
+    providerType: "openrouter" as const,
+    apiKey: "test",
+    credentialVersion: 1,
+    model: "openrouter/@preset/support",
+    routing: {},
+  };
+  const rest = { model: request.model, messages: request.messages };
+  assert.deepEqual(
+    completionPort.prepare(preset, { ...rest, max_tokens: 15 }),
+    {
+      unsupported: "max_tokens",
+    },
+  );
+  assert.ok(
+    "stream" in completionPort.prepare(preset, { ...rest, max_tokens: 16 }),
+  );
+});
+
+test("a cap passed by an agent summary does not lower an Anthropic preset's ceiling", async (t) => {
+  const bodies: Record<string, unknown>[] = [];
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (_input: RequestInfo | URL, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json({ error: { message: "stop" } }, { status: 400 });
+    },
+  );
+  const providers: Provider[] = [];
+  const registry = new ProjectModelPresetRegistry({
+    deployment: new ImmutableModelPresetRegistry([], { hostedEnabled: true }),
+    registerProvider: (provider) => providers.push(provider),
+  });
+  registry.activate({
+    organizationId: "org",
+    projectId: "project",
+    key: "agent",
+    providerId: "provider",
+    providerType: "anthropic",
+    model: "anthropic/claude-sonnet-5",
+    apiKey: "test",
+    credentialVersion: 1,
+    routing: {},
+    settings: { thinking: "adaptive", effort: "high", maxTokens: 64_000 },
+  });
+  const provider = providers[0]!;
+  const call = provider.streamSimple(
+    provider.getModels()[0]!,
+    normalizeContext({
+      systemPrompt: "Summarize",
+      messages: [{ role: "user", content: "history", timestamp: 0 }],
+    }),
+    { apiKey: "test", maxTokens: 16_000, maxRetries: 0 },
+  );
+  assert.equal((await call.result()).stopReason, "error");
+  assert.equal(bodies[0]?.max_tokens, 64_000);
+});
+
 test("the actual pi-ai request keeps EU routing, schema and the preset ceiling, and reports a 400 before start", async (t) => {
   let url = "",
     body: Record<string, unknown> = {};
@@ -233,6 +300,7 @@ test("the actual pi-ai request keeps EU routing, schema and the preset ceiling, 
   });
   assert.equal(events.length, 1);
   assert.match(JSON.stringify(events), /badRequest.*schema refused/u);
+  assert.doesNotMatch(JSON.stringify(events), /project-model-/u);
 });
 
 test("preset reasoning and schema coexist on direct Responses and Messages calls", async (t) => {

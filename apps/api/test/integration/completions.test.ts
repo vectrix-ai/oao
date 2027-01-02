@@ -291,6 +291,26 @@ test(
     assert.equal(calls, 1);
     const nulls = { stop: null, temperature: null, tools: null, stream: null };
     assert.equal((await post(nulls)).status, 200);
+    const history = {
+      messages: [
+        ...messages,
+        { role: "assistant", content: "Hi", refusal: null },
+        ...messages,
+      ],
+      stream: true,
+      stream_options: { include_usage: null },
+      response_format: {
+        type: "json_schema",
+        json_schema: { name: "x", strict: null, schema: { default: null } },
+      },
+    };
+    const resumed = await post(history);
+    assert.equal(resumed.status, 200);
+    await resumed.text();
+    assert.deepEqual((await detail((await list()).data[0].id)).responseFormat, {
+      type: "json_schema",
+      json_schema: { name: "x", schema: { default: null } },
+    });
     for (const include_usage of [true, false]) {
       const chunks = [];
       for await (const chunk of await client.chat.completions.create({
@@ -463,6 +483,38 @@ test(
     assert.equal(dashboard.byAgent[0].agentName, "Completions");
     assert.equal(dashboard.summary.modelCalls, calls);
     assert.equal(dashboard.summary.runsStarted, 0);
+    await pool.query(
+      "INSERT INTO oao.sentry_connections(organization_id,project_id,environment,minimum_level,ciphertext,nonce,tag,key_version,fingerprint) VALUES ($1,$2,'test','error','','','',1,'test')",
+      [actor.organizationId, project.id],
+    );
+    const store = new PostgresApiStore(pool, "completion-test-pepper");
+    const transaction = store.transaction.bind(store);
+    let writes = 0;
+    store.transaction = async (principal, scope, work) => {
+      if (scope === "completion:create" && ++writes === 2)
+        throw new Error("private-record-failure");
+      return transaction(principal, scope, work);
+    };
+    const unrecorded = await post(
+      { stream: true },
+      secret,
+      createApiApp({ ...dependencies, store }),
+    );
+    assert.equal(unrecorded.status, 200);
+    assert.match(await unrecorded.text(), /"internal_error"/u);
+    let problems: unknown[] = [];
+    for (let i = 0; i < 100 && !problems.length; i++) {
+      await delay(10);
+      problems = (
+        await pool.query(
+          "SELECT kind,diagnostic FROM oao.observations WHERE project_id=$1",
+          [project.id],
+        )
+      ).rows;
+    }
+    assert.equal(problems.length, 1);
+    assert.match(JSON.stringify(problems), /api\.internal_error/u);
+    assert.doesNotMatch(JSON.stringify(problems), /private/u);
     const interrupted = randomUUID();
     await pool.query(
       `INSERT INTO oao.completions(organization_id,project_id,id,created_by_principal_id,model_preset,provider_model,streamed,format,content_stored,started_at) VALUES ($1,$2,$3,$4,'small-v1','example',false,'text',false,now()-interval '6 minutes')`,

@@ -287,7 +287,10 @@ export async function* completionEvents(
         ...(status === 400
           ? {
               badRequest:
-                event.error.errorMessage ?? "Invalid provider request",
+                event.error.errorMessage?.replace(
+                  `${model.provider} API error`,
+                  "Provider error",
+                ) ?? "Invalid provider request",
             }
           : {}),
       };
@@ -307,7 +310,25 @@ export const completionPort: CompletionPort<
       deployment: new ImmutableModelPresetRegistry([], { hostedEnabled: true }),
       registerProvider: (provider) => providers.push(provider),
     });
-    const resolved = registry.activate(preset);
+    const requested = request.max_completion_tokens ?? request.max_tokens;
+    const resolved = registry.activate(
+      // The Anthropic adapter sends the preset's own ceiling whatever a call asks
+      // for, which agent summaries rely on. Lower the ceiling for this call only.
+      preset.providerType === "anthropic" && requested !== undefined
+        ? {
+            ...preset,
+            limits: {
+              id: null,
+              contextWindow: null,
+              ...preset.limits,
+              maxOutputTokens: Math.min(
+                requested,
+                preset.limits?.maxOutputTokens ?? requested,
+              ),
+            },
+          }
+        : preset,
+    );
     const provider = providers[0]!;
     const model = provider.getModels()[0]!;
     const unsupported =
@@ -316,6 +337,18 @@ export const completionPort: CompletionPort<
         : model.api !== "openai-completions"
           ? chatOnly.find((key) => request[key] !== undefined)
           : undefined;
+    // pi-ai silently raises a lower cap to the Responses API minimum.
+    if (
+      model.api === "openai-responses" &&
+      requested !== undefined &&
+      requested < 16
+    )
+      return {
+        unsupported:
+          request.max_completion_tokens !== undefined
+            ? "max_completion_tokens"
+            : "max_tokens",
+      };
     if (unsupported) return { unsupported };
     return {
       ...(resolved.catalogPrice ? { catalogPrice: resolved.catalogPrice } : {}),

@@ -18,12 +18,14 @@ import {
   isAuthorized,
   jsonbSafeText,
   modelCallCost,
+  safeDiagnostic,
   type CompletionEvent,
   type CompletionPort,
   type ModelCallUsage,
   type Principal,
 } from "@oao/domain";
 import type { ProjectModelPresetInput } from "@oao/models-openrouter";
+import { enqueueProblem } from "@oao/observability-sentry";
 import * as v from "valibot";
 import type { ApiContext, ApiDependencies, Variables } from "./app.js";
 import { HttpApiError } from "./errors.js";
@@ -98,6 +100,31 @@ function preview(messages: ChatCompletionRequest["messages"]) {
     : null;
 }
 
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+const dropNulls = (value: unknown): unknown =>
+  isObject(value)
+    ? Object.fromEntries(
+        Object.entries(value).filter(([, item]) => item !== null),
+      )
+    : value;
+
+/** OpenAI's optional fields are nullable, and clients send null for "unset". */
+function withoutNulls(raw: unknown) {
+  const body = dropNulls(raw);
+  if (!isObject(body)) return body;
+  if (Array.isArray(body.messages))
+    body.messages = body.messages.map(dropNulls);
+  if (body.stream_options) body.stream_options = dropNulls(body.stream_options);
+  // The schema itself is the caller's data, so only its wrapper is cleaned.
+  if (isObject(body.response_format) && body.response_format.json_schema)
+    body.response_format = {
+      ...body.response_format,
+      json_schema: dropNulls(body.response_format.json_schema),
+    };
+  return body;
+}
+
 async function parseRequest(req: Request) {
   const limit = 1024 * 1024;
   if (
@@ -129,14 +156,7 @@ async function parseRequest(req: Request) {
     const raw: unknown = JSON.parse(
       new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)),
     );
-    // OpenAI's optional fields are nullable, and clients send null for "unset".
-    const body =
-      raw && typeof raw === "object" && !Array.isArray(raw)
-        ? Object.fromEntries(
-            Object.entries(raw).filter(([, value]) => value !== null),
-          )
-        : raw;
-    const result = v.safeParse(ChatCompletionRequestSchema, body, {
+    const result = v.safeParse(ChatCompletionRequestSchema, withoutNulls(raw), {
       abortEarly: true,
     });
     if (!result.success) {
@@ -541,7 +561,19 @@ async function execute(
       }
       if (request.stream_options?.include_usage) await chunk([], usage);
       await stream.writeSSE({ data: "[DONE]" });
-    } catch {
+    } catch (error) {
+      const requestId = c.get("requestId");
+      // The 200 is already sent, so the middleware that reports a 500 cannot.
+      if (!(error instanceof HttpApiError))
+        void enqueueProblem(
+          dependencies.store.pool,
+          actor,
+          "api.internal_error",
+          safeDiagnostic("api", openai + "/chat/completions", error),
+          undefined,
+          // Callers choose this header, and the column only takes UUIDs.
+          v.is(v.pipe(v.string(), v.uuid()), requestId) ? requestId : undefined,
+        );
       await stream.writeSSE({
         data: JSON.stringify(
           errorBody(500, "internal_error", "Unable to record completion"),

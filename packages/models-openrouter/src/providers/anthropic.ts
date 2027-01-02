@@ -199,9 +199,7 @@ function withAnthropicModelGenerationSettings<T extends Provider>(
     const maxTokens = clampMaxTokensToContext(
       model,
       context,
-      typeof options?.maxTokens === "number"
-        ? Math.min(options.maxTokens, settings.maxTokens)
-        : settings.maxTokens,
+      settings.maxTokens,
     );
     return {
       ...options,
